@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>กำลังรัน</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans+Thai:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.app{--rail:#0B1016;--surface:#111821;--sunken:#161F2A;--code:#1A2431;--track:#1E2835;--hair:#1E2833;--line:#2C3846;--line-strong:#5A6879;--ink:#E7EDF5;--on-ink:#111821;--muted:#95A2B3;--accent:#6A9BFF;--accent-strong:#2962F5;--on-accent:#FFFFFF;--accent-hover:#8DB3FF;--accent-tint:#19294A;--accent-ring:rgba(106,155,255,.5);--ok:#34D07F;--warn:#F2B33D;--err:#FF6B6B;--done:#6C7A8C;--glow:6px;color-scheme:dark}
+.app[data-theme="light"]{--rail:#EEF2F7;--surface:#FFFFFF;--sunken:#F6F8FB;--code:#F1F4F8;--track:#E8EDF3;--hair:#E3E8EF;--line:#CDD5E0;--line-strong:#8792A2;--ink:#142033;--on-ink:#FFFFFF;--muted:#566173;--accent:#2962F5;--accent-strong:#2962F5;--on-accent:#FFFFFF;--accent-hover:#1F4FD1;--accent-tint:#EEF3FF;--accent-ring:rgba(41,98,245,.45);--ok:#12A150;--warn:#C98500;--err:#E03E45;--done:#8792A2;--glow:0px;color-scheme:light}
+a{color:var(--accent)}a:hover{color:var(--accent-hover)}
+button,select,input,textarea{font:inherit;color:inherit}
+sc-for,sc-if{display:contents}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[data-lamp]{box-shadow:0 0 var(--glow) currentColor}
+@keyframes lamp{0%,100%{box-shadow:0 0 0 0 var(--accent-ring)}60%{box-shadow:0 0 0 6px transparent}}
+@media (prefers-reduced-motion:reduce){*{animation:none !important}}
+</style>
+</helmet>
+<div class="app" data-theme="{{ theme }}" style="min-height:100vh;display:flex;flex-wrap:wrap;background:var(--rail);color:var(--ink);font-family:'IBM Plex Sans','IBM Plex Sans Thai',system-ui,sans-serif;font-size:14px;line-height:1.55">
+
+<aside aria-label="รายการงาน" style="flex:1 1 240px;box-sizing:border-box;padding:20px 16px;display:flex;flex-direction:column;gap:20px">
+<div style="padding:0 8px;font-family:'IBM Plex Sans Condensed',sans-serif;font-weight:600;font-size:22px;letter-spacing:-0.01em">Harness</div>
+<a href="NewTask.dc.html" style="display:flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border:1px solid var(--ink);border-radius:8px;color:var(--ink);text-decoration:none;font-weight:500"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>งานใหม่</a>
+<nav aria-label="งาน" style="display:flex;flex-direction:column;gap:2px">
+<sc-for list="{{ tasks }}" as="t" hint-placeholder-count="5">
+<a href="{{ t.href }}" aria-current="{{ t.aria }}" style="display:flex;gap:10px;padding:10px 12px;border-radius:8px;background:{{ t.bgc }};color:var(--ink);text-decoration:none"><span aria-hidden="true" data-lamp style="color:{{ t.bg }};box-sizing:border-box;margin-top:7px;width:10px;height:10px;border-radius:50%;flex:none;background:{{ t.bg }};border:{{ t.lb }};animation:{{ t.an }}"></span><span style="display:flex;flex-direction:column;min-width:0"><span style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ t.name }}</span><span style="font-size:13px;color:var(--muted)">{{ t.sub }}</span></span></a>
+</sc-for>
+</nav>
+<div style="margin-top:auto;display:flex;flex-direction:column;gap:2px">
+<a href="Running.dc.html" style="display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;border-radius:8px;color:var(--ink);text-decoration:none"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5Z"></path><path d="m3 13 9 5 9-5"></path></svg>Agents</a>
+<a href="Usage.dc.html" style="display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;border-radius:8px;color:var(--ink);text-decoration:none"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 20V10M12 20V4M19 20v-7"></path></svg>Usage</a>
+<a href="Running.dc.html" style="display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;border-radius:8px;color:var(--ink);text-decoration:none"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"></path><circle cx="16" cy="7" r="2"></circle><circle cx="10" cy="17" r="2"></circle></svg>Settings</a>
+<div style="margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;gap:10px">
+<div><div style="display:flex;justify-content:space-between;gap:8px;font-size:13px"><span>Limit 5 ชม.</span><span style="font-variant-numeric:tabular-nums"><strong>42%</strong> รีเซ็ต 18:30</span></div><div role="meter" aria-label="Limit 5 ชั่วโมงที่ใช้ไป" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" style="margin-top:6px;height:6px;border-radius:3px;background:var(--line)"><div style="width:42%;height:100%;border-radius:3px;background:var(--ink)"></div></div></div>
+<div><div style="display:flex;justify-content:space-between;gap:8px;font-size:13px"><span>สัปดาห์นี้</span><span style="font-variant-numeric:tabular-nums"><strong>61%</strong> รีเซ็ต พฤ. 09:00</span></div><div role="meter" aria-label="Limit รายสัปดาห์ที่ใช้ไป" aria-valuemin="0" aria-valuemax="100" aria-valuenow="61" style="margin-top:6px;height:6px;border-radius:3px;background:var(--line)"><div style="width:61%;height:100%;border-radius:3px;background:var(--ink)"></div></div></div>
+<div style="display:flex;flex-direction:column;gap:2px;font-size:13px;color:var(--muted)"><span style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" data-lamp style="color:var(--ok);width:8px;height:8px;border-radius:50%;flex:none;background:var(--ok)"></span>Claude พร้อม ใช้ limit ของ plan</span><span style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" data-lamp style="color:var(--ok);width:8px;height:8px;border-radius:50%;flex:none;background:var(--ok)"></span>Ollama พร้อม</span></div>
+</div>
+</div>
+</aside>
+
+<main style="flex:999 1 640px;min-width:0;background:var(--surface);display:flex;flex-direction:column">
+<header style="padding:24px 32px 16px;display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;align-items:flex-start">
+<div style="min-width:0;flex:1 1 420px">
+<h1 style="margin:0;font-family:'IBM Plex Sans Condensed','IBM Plex Sans Thai',sans-serif;font-weight:600;font-size:32px;line-height:1.15;letter-spacing:-0.015em">Refactor auth module to JWT</h1>
+<p style="margin:6px 0 0;color:var(--muted);max-width:72ch">เปลี่ยน login ของ api-server จาก session cookie เป็น JWT แบบ access + refresh token ให้ test เดิมผ่านทั้งหมด และเพิ่ม test ของ refresh flow</p>
+<p style="margin:4px 0 0;font-size:13px;color:var(--muted)">workspace api-server</p>
+</div>
+<div style="display:flex;align-items:center;gap:12px">
+<div style="text-align:right;line-height:1.35"><div style="font-size:13px;color:var(--muted)">ใช้ไป เทียบราคา API</div><div style="font-variant-numeric:tabular-nums;white-space:nowrap"><strong style="font-size:16px">$0.71</strong> <span style="color:var(--muted)">จาก $2.00</span></div></div>
+<button type="button" style="display:flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border:1px solid var(--ink);border-radius:8px;background:var(--surface);cursor:pointer;font-weight:500"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"></rect></svg>หยุดงาน</button>
+<button type="button" onClick="{{ toggleDrawer }}" aria-pressed="{{ drawer }}" aria-label="{{ drawerLabel }}" style="width:44px;height:44px;display:grid;place-items:center;border:1px solid var(--line);border-radius:8px;background:var(--surface);cursor:pointer"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M15 4v16"></path></svg></button>
+</div>
+</header>
+
+<section aria-label="Session ของงานนี้" style="padding:4px 32px 20px;border-bottom:1px solid var(--hair);overflow-x:auto">
+<div style="display:flex;align-items:center;width:max-content">
+<button type="button" onClick="{{ nP.pick }}" aria-pressed="{{ nP.pressed }}" style="display:flex;align-items:center;gap:10px;min-height:52px;padding:6px 16px 6px 12px;border:{{ nP.border }};box-shadow:{{ nP.ring }};border-radius:10px;background:var(--surface);cursor:pointer;text-align:left"><span aria-hidden="true" data-lamp style="color:{{ nP.bg }};box-sizing:border-box;width:10px;height:10px;border-radius:50%;flex:none;background:{{ nP.bg }};border:{{ nP.lb }};animation:{{ nP.an }}"></span><span style="display:flex;flex-direction:column;line-height:1.45"><span style="font-weight:600">Planner</span><span style="font-size:13px;color:var(--muted)">{{ nP.sub }}</span></span></button>
+<span aria-hidden="true" style="width:40px;height:2px;flex:none;background:var(--line-strong)"></span>
+<button type="button" onClick="{{ nM.pick }}" aria-pressed="{{ nM.pressed }}" style="display:flex;align-items:center;gap:10px;min-height:52px;padding:6px 16px 6px 12px;border:{{ nM.border }};box-shadow:{{ nM.ring }};border-radius:10px;background:var(--surface);cursor:pointer;text-align:left"><span aria-hidden="true" data-lamp style="color:{{ nM.bg }};box-sizing:border-box;width:10px;height:10px;border-radius:50%;flex:none;background:{{ nM.bg }};border:{{ nM.lb }};animation:{{ nM.an }}"></span><span style="display:flex;flex-direction:column;line-height:1.45"><span><strong>main</strong> orchestrator</span><span style="font-size:13px;color:var(--muted)">{{ nM.sub }}</span></span></button>
+<span aria-hidden="true" style="width:24px;height:2px;flex:none;background:var(--line-strong)"></span>
+<div style="position:relative;display:flex;flex-direction:column;gap:10px">
+<span aria-hidden="true" style="position:absolute;left:0;top:26px;bottom:26px;width:2px;background:var(--line-strong)"></span>
+<div style="display:flex;align-items:center"><span aria-hidden="true" style="width:28px;height:2px;flex:none;background:var(--line-strong)"></span><button type="button" onClick="{{ n1.pick }}" aria-pressed="{{ n1.pressed }}" style="display:flex;align-items:center;gap:10px;min-height:52px;padding:6px 16px 6px 12px;border:{{ n1.border }};box-shadow:{{ n1.ring }};border-radius:10px;background:var(--surface);cursor:pointer;text-align:left"><span aria-hidden="true" data-lamp style="color:{{ n1.bg }};box-sizing:border-box;width:10px;height:10px;border-radius:50%;flex:none;background:{{ n1.bg }};border:{{ n1.lb }};animation:{{ n1.an }}"></span><span style="display:flex;flex-direction:column;line-height:1.45"><span><strong>w1</strong> researcher</span><span style="font-size:13px;color:var(--muted)">{{ n1.sub }}</span></span></button></div>
+<div style="display:flex;align-items:center"><span aria-hidden="true" style="width:28px;height:2px;flex:none;background:var(--line-strong)"></span><button type="button" onClick="{{ n2.pick }}" aria-pressed="{{ n2.pressed }}" style="display:flex;align-items:center;gap:10px;min-height:52px;padding:6px 16px 6px 12px;border:{{ n2.border }};box-shadow:{{ n2.ring }};border-radius:10px;background:var(--surface);cursor:pointer;text-align:left"><span aria-hidden="true" data-lamp style="color:{{ n2.bg }};box-sizing:border-box;width:10px;height:10px;border-radius:50%;flex:none;background:{{ n2.bg }};border:{{ n2.lb }};animation:{{ n2.an }}"></span><span style="display:flex;flex-direction:column;line-height:1.45"><span><strong>w2</strong> coder</span><span style="font-size:13px;color:var(--muted)">{{ n2.sub }}</span></span></button></div>
+</div>
+</div>
+</section>
+
+<div style="flex:1;display:flex;flex-wrap:wrap;align-items:stretch">
+<div style="flex:999 1 520px;min-width:0;max-width:880px;box-sizing:border-box;padding:24px 32px;display:flex;flex-direction:column;gap:20px">
+
+<sc-if value="{{ isPlanner }}" hint-placeholder-val="{{ false }}">
+<article aria-labelledby="pv-h" style="border:1px solid var(--line);border-radius:12px;padding:20px 24px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"><span aria-hidden="true" data-lamp style="color:var(--done);width:10px;height:10px;border-radius:50%;background:var(--done);flex:none"></span><h2 id="pv-h" style="margin:0;font-size:18px;font-weight:600;line-height:1.3">แผน v2 ยืนยันเมื่อ 14:36</h2><span style="margin-left:auto;font-size:13px;color:var(--muted)">budget รวม <strong style="font-size:14px;color:var(--ink);font-variant-numeric:tabular-nums">$1.60</strong></span></div>
+<p style="margin:0;font-size:16px;line-height:1.65;max-width:68ch">researcher เทียบไลบรารี JWT และวิธีหมุน refresh token ก่อน จากนั้น coder แก้โค้ดตามข้อสรุปและเขียน test เพิ่ม ส่วน main รวมผลแล้วสรุปให้คุณ</p>
+<div style="overflow-x:auto">
+<table style="width:100%;border-collapse:collapse">
+<thead><tr style="text-align:left;font-size:13px;color:var(--muted)"><th scope="col" style="font-weight:500;padding:0 12px 6px 0">Session</th><th scope="col" style="font-weight:500;padding:0 12px 6px 0">Agent</th><th scope="col" style="font-weight:500;padding:0 12px 6px 0">Model</th><th scope="col" style="font-weight:500;padding:0 12px 6px 0">Effort</th><th scope="col" style="font-weight:500;padding:0 0 6px 0;text-align:right">Budget</th></tr></thead>
+<tbody>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:8px 12px 8px 0;font-weight:600">main</td><td style="padding:8px 12px 8px 0">orchestrator</td><td style="padding:8px 12px 8px 0">Opus 5.5</td><td style="padding:8px 12px 8px 0">high</td><td style="padding:8px 0;text-align:right;font-variant-numeric:tabular-nums">$0.60</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:8px 12px 8px 0;font-weight:600">w1</td><td style="padding:8px 12px 8px 0">researcher</td><td style="padding:8px 12px 8px 0">Sonnet 5.5</td><td style="padding:8px 12px 8px 0">medium</td><td style="padding:8px 0;text-align:right;font-variant-numeric:tabular-nums">$0.40</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:8px 12px 8px 0;font-weight:600">w2</td><td style="padding:8px 12px 8px 0">coder</td><td style="padding:8px 12px 8px 0">Sonnet 5.5</td><td style="padding:8px 12px 8px 0">high</td><td style="padding:8px 0;text-align:right;font-variant-numeric:tabular-nums">$0.60</td></tr>
+</tbody>
+</table>
+</div>
+<p style="margin:0;font-size:13px;color:var(--muted)">Planner ถามว่า test ใหม่ควรครอบคลุมแค่ไหน คุณยืนยันโดยไม่ตอบ แผนจึงใช้ unit + integration ตามที่สมมติไว้</p>
+</article>
+</sc-if>
+
+<sc-for list="{{ rows }}" as="r" hint-placeholder-count="7">
+<sc-if value="{{ r.isUser }}">
+<div style="display:flex;flex-direction:column;gap:4px">
+<div style="font-size:13px;color:var(--muted)"><strong style="color:var(--ink);font-weight:600">{{ r.who }}</strong> {{ r.time }}</div>
+<p style="margin:0;font-size:16px;line-height:1.65;max-width:68ch">{{ r.text }}</p>
+</div>
+</sc-if>
+<sc-if value="{{ r.isAgent }}">
+<div style="display:flex;flex-direction:column;gap:4px">
+<div style="font-size:13px;color:var(--muted)"><strong style="color:var(--ink);font-weight:600">{{ r.who }}</strong> {{ r.time }}</div>
+<p style="margin:0;font-size:16px;line-height:1.65;max-width:68ch">{{ r.text }}</p>
+</div>
+</sc-if>
+<sc-if value="{{ r.isNote }}">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-height:44px;font-size:13px;color:var(--muted);border-top:1px solid var(--hair);border-bottom:1px solid var(--hair)">
+<span>{{ r.text }}</span>
+<sc-if value="{{ r.hasLink }}"><button type="button" onClick="{{ r.go }}" style="min-height:44px;padding:0 4px;border:0;background:none;color:var(--accent);cursor:pointer;text-decoration:underline">{{ r.link }}</button></sc-if>
+</div>
+</sc-if>
+<sc-if value="{{ r.isTools }}">
+<ul aria-label="เครื่องมือที่ใช้" style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px">
+<sc-for list="{{ r.items }}" as="i" hint-placeholder-count="3">
+<li style="display:flex;align-items:center;gap:10px;min-height:28px;font-size:13px;color:var(--muted)"><span aria-hidden="true" data-lamp style="color:{{ i.dot }};width:8px;height:8px;border-radius:50%;flex:none;background:{{ i.dot }};animation:{{ i.an }}"></span><span style="font-weight:500;color:var(--ink);min-width:112px">{{ i.name }}</span><code style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">{{ i.arg }}</code><span style="margin-left:auto;padding-left:12px;white-space:nowrap">{{ i.res }}</span></li>
+</sc-for>
+</ul>
+</sc-if>
+<sc-if value="{{ r.isPrompt }}">
+<div style="display:flex;flex-direction:column;gap:6px">
+<div style="font-size:13px;color:var(--muted)"><strong style="color:var(--ink);font-weight:600">{{ r.who }}</strong> {{ r.time }}</div>
+<pre style="margin:0;padding:14px 16px;background:var(--code);border-radius:8px;font-family:'IBM Plex Mono',monospace;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere">{{ r.text }}</pre>
+</div>
+</sc-if>
+<sc-if value="{{ r.isReport }}">
+<article style="background:var(--sunken);border-radius:12px;padding:16px 20px;display:flex;flex-direction:column;gap:10px">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"><span aria-hidden="true" data-lamp style="color:var(--done);width:10px;height:10px;border-radius:50%;background:var(--done);flex:none"></span><h2 style="margin:0;font-size:16px;font-weight:600;line-height:1.3">report จาก {{ r.who }}</h2><span style="margin-left:auto;font-size:13px;color:var(--muted)">{{ r.time }}</span></div>
+<p style="margin:0;font-size:16px;line-height:1.65;max-width:68ch">{{ r.summary }}</p>
+<div style="font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums">{{ r.meta }}</div>
+<sc-if value="{{ r.open }}"><pre style="margin:0;padding:14px 16px;background:var(--surface);border:1px solid var(--hair);border-radius:8px;font-family:'IBM Plex Mono',monospace;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere">{{ r.full }}</pre></sc-if>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<button type="button" onClick="{{ r.toggle }}" aria-expanded="{{ r.open }}" style="min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);cursor:pointer">{{ r.toggleLabel }}</button>
+<button type="button" onClick="{{ r.go }}" style="min-height:44px;padding:0 12px;border:0;background:none;cursor:pointer;color:var(--accent);text-decoration:underline">{{ r.link }}</button>
+</div>
+</article>
+</sc-if>
+</sc-for>
+
+<div style="margin-top:auto;position:sticky;bottom:0;background:var(--surface);padding-top:12px;display:flex;flex-direction:column;gap:12px">
+<sc-if value="{{ pending }}" hint-placeholder-val="{{ true }}">
+<article aria-labelledby="ap-h" style="border:1px solid var(--line);border-radius:12px;padding:16px 20px;display:flex;flex-direction:column;gap:12px;background:var(--surface)">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"><span aria-hidden="true" data-lamp style="color:var(--accent);width:10px;height:10px;border-radius:50%;background:var(--accent);flex:none;animation:lamp 2.4s ease-in-out infinite"></span><h2 id="ap-h" style="margin:0;font-size:16px;font-weight:600;line-height:1.3">w2 coder ขอรันคำสั่ง</h2><span style="margin-left:auto;font-size:13px;color:var(--muted)">14:48</span></div>
+<pre style="margin:0;padding:10px 14px;background:var(--code);border-radius:8px;font-family:'IBM Plex Mono',monospace;font-size:14px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere">npm install jose</pre>
+<p style="margin:0;color:var(--muted)">ติดตั้ง library ที่ w1 แนะนำ ใน workspace api-server</p>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<button type="button" onClick="{{ allowOnce }}" style="min-height:44px;padding:0 18px;border:0;border-radius:8px;background:var(--accent-strong);color:var(--on-accent);cursor:pointer;font-weight:600">อนุญาตครั้งนี้</button>
+<button type="button" onClick="{{ allowAlways }}" style="min-height:44px;padding:0 16px;border:1px solid var(--ink);border-radius:8px;background:var(--surface);cursor:pointer;font-weight:500">อนุญาต npm install เสมอสำหรับ coder</button>
+<button type="button" onClick="{{ deny }}" style="min-height:44px;padding:0 12px;border:0;background:none;cursor:pointer;color:var(--muted)">ไม่อนุญาต</button>
+</div>
+</article>
+</sc-if>
+<sc-if value="{{ resolved }}" hint-placeholder-val="{{ false }}">
+<p role="status" style="margin:0;font-size:13px;color:var(--muted)">{{ resolvedText }}</p>
+</sc-if>
+<div>
+<label for="say" style="display:block;font-size:13px;color:var(--muted);margin-bottom:6px">{{ sendLabel }}</label>
+<div style="display:flex;gap:8px;align-items:flex-end;border:1px solid var(--line);border-radius:12px;padding:6px 6px 6px 14px">
+<textarea id="say" rows="2" placeholder="{{ sendHint }}" style="flex:1;min-width:0;border:0;resize:none;background:transparent;font-size:16px;line-height:1.5;padding:8px 0"></textarea>
+<button type="button" aria-label="{{ sendLabel }}" style="width:44px;height:44px;flex:none;display:grid;place-items:center;border:0;border-radius:8px;background:var(--ink);color:var(--on-ink);cursor:pointer"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"></path></svg></button>
+</div>
+</div>
+</div>
+</div>
+
+<sc-if value="{{ drawer }}" hint-placeholder-val="{{ true }}">
+<aside aria-label="รายละเอียด session" style="flex:1 1 280px;box-sizing:border-box;padding:24px;border-left:1px solid var(--hair);background:var(--sunken);display:flex;flex-direction:column;gap:28px">
+<section style="display:flex;flex-direction:column;gap:10px">
+<div style="display:flex;align-items:center;gap:10px"><span aria-hidden="true" data-lamp style="color:{{ d.bg }};box-sizing:border-box;width:10px;height:10px;border-radius:50%;flex:none;background:{{ d.bg }};border:{{ d.lb }};animation:{{ d.an }}"></span><h2 style="margin:0;font-size:18px;font-weight:600;line-height:1.3">{{ d.title }}</h2><span style="color:var(--muted)">{{ d.agent }}</span></div>
+<p style="margin:0;color:var(--muted)">{{ d.state }}</p>
+<dl style="margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 16px">
+<dt style="color:var(--muted)">Model</dt><dd style="margin:0">{{ d.model }}</dd>
+<dt style="color:var(--muted)">Effort</dt><dd style="margin:0">{{ d.effort }}</dd>
+<dt style="color:var(--muted)">Permission</dt><dd style="margin:0">{{ d.perm }}</dd>
+<dt style="color:var(--muted)">Tools</dt><dd style="margin:0;overflow-wrap:anywhere">{{ d.tools }}</dd>
+</dl>
+</section>
+<section style="display:flex;flex-direction:column;gap:8px">
+<div style="display:flex;justify-content:space-between;gap:8px"><h3 style="margin:0;font-size:14px;font-weight:600">Context</h3><span style="font-variant-numeric:tabular-nums">{{ d.ctx }} จาก 200K</span></div>
+<div role="meter" aria-label="Context ที่ใช้" aria-valuetext="{{ d.ctx }} จาก 200K" style="height:6px;border-radius:3px;background:var(--hair)"><div style="width:{{ d.ctxPct }};height:100%;border-radius:3px;background:var(--ink)"></div></div>
+<p style="margin:0;font-size:13px;color:var(--muted)">{{ d.ctxNote }}</p>
+</section>
+<section style="display:flex;flex-direction:column;gap:8px">
+<div style="display:flex;justify-content:space-between;gap:8px"><h3 style="margin:0;font-size:14px;font-weight:600">ค่าใช้จ่าย เทียบราคา API</h3><span style="font-variant-numeric:tabular-nums;white-space:nowrap"><strong>{{ d.cost }}</strong> <span style="color:var(--muted)">{{ d.capText }}</span></span></div>
+<div role="meter" aria-label="ค่าใช้จ่ายเทียบ budget" aria-valuetext="{{ d.cost }} {{ d.capText }}" style="height:6px;border-radius:3px;background:var(--hair)"><div style="width:{{ d.costPct }};height:100%;border-radius:3px;background:var(--ink)"></div></div>
+<div style="display:flex;flex-direction:column;gap:2px;margin-top:4px;font-size:13px">
+<sc-for list="{{ d.tokens }}" as="k" hint-placeholder-count="4">
+<div style="display:flex;gap:12px;font-variant-numeric:tabular-nums"><span style="flex:1;color:var(--muted)">{{ k.label }}</span><span style="min-width:56px;text-align:right">{{ k.n }}</span><span style="min-width:52px;text-align:right">{{ k.c }}</span></div>
+</sc-for>
+</div>
+</section>
+<section style="display:flex;flex-direction:column;gap:4px">
+<h3 style="margin:0;font-size:14px;font-weight:600">ไฟล์ที่แก้</h3>
+<sc-if value="{{ d.noFiles }}" hint-placeholder-val="{{ false }}"><p style="margin:0;font-size:13px;color:var(--muted)">ยังไม่มี</p></sc-if>
+<sc-for list="{{ d.files }}" as="f" hint-placeholder-count="1"><button type="button" style="display:flex;justify-content:space-between;gap:12px;min-height:36px;padding:0;border:0;background:none;cursor:pointer;text-align:left;font-size:13px"><code style="font-family:'IBM Plex Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">{{ f.path }}</code><span style="color:var(--muted);white-space:nowrap">{{ f.diff }}</span></button></sc-for>
+</section>
+<sc-if value="{{ d.canStop }}" hint-placeholder-val="{{ true }}">
+<button type="button" style="align-self:flex-start;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);cursor:pointer">หยุด session นี้</button>
+</sc-if>
+</aside>
+</sc-if>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1560},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { sel: 'main', drawer: true, approval: 'pending', report: false };
+  }
+  renderVals() {
+    const s = this.state;
+    const L = {
+      need: { bg: 'var(--accent)', lb: '2px solid var(--accent)', an: 'lamp 2.4s ease-in-out infinite' },
+      run: { bg: 'var(--ok)', lb: '2px solid var(--ok)', an: 'none' },
+      hold: { bg: 'var(--warn)', lb: '2px solid var(--warn)', an: 'none' },
+      err: { bg: 'var(--err)', lb: '2px solid var(--err)', an: 'none' },
+      queue: { bg: 'transparent', lb: '2px solid var(--line-strong)', an: 'none' },
+      done: { bg: 'var(--done)', lb: '2px solid var(--done)', an: 'none' }
+    };
+    const pending = s.approval === 'pending';
+    const denied = s.approval === 'denied';
+    const st = {
+      planner: { lamp: 'done', sub: 'แผน v2, $0.24' },
+      main: { lamp: 'run', sub: 'รอ report จาก w2' },
+      w1: { lamp: 'done', sub: 'ส่ง report แล้ว' },
+      w2: pending ? { lamp: 'need', sub: 'รอคุณอนุมัติ' } : { lamp: 'run', sub: denied ? 'ทำต่อโดยไม่ติดตั้ง' : 'ทำงานอยู่' }
+    };
+    const node = (id) => Object.assign({}, L[st[id].lamp], {
+      sub: st[id].sub,
+      pressed: s.sel === id,
+      border: s.sel === id ? '1px solid var(--ink)' : '1px solid var(--line)',
+      ring: s.sel === id ? '0 0 0 1px var(--ink)' : 'none',
+      pick: () => this.setState({ sel: id })
+    });
+    const tasks = [
+      { name: 'Refactor auth module to JWT', sub: pending ? 'w2 ขออนุมัติคำสั่ง' : 'ทำงานอยู่ 2 session', lamp: pending ? 'need' : 'run', cur: true },
+      { name: 'สรุปเปเปอร์ RAG chunking 3 ฉบับ', sub: 'ทำงานอยู่ 1 session', lamp: 'run' },
+      { name: 'เขียน Sigma rule จาก log ตัวอย่าง', sub: 'หยุดที่ budget ของงาน', lamp: 'need' },
+      { name: 'ตั้งค่า Suricata ใน lab', sub: 'เสร็จเมื่อวาน', lamp: 'done' },
+      { name: 'แปล README เป็นภาษาไทย', sub: 'เสร็จ 3 ธ.ค.', lamp: 'done' }
+    ].map((t) => Object.assign({}, t, L[t.lamp], {
+      href: 'Running.dc.html',
+      bgc: t.cur ? 'var(--surface)' : 'transparent',
+      aria: t.cur ? 'page' : 'false'
+    }));
+    const T = (name, arg, res) => ({ name, arg, res, dot: 'transparent', an: 'none' });
+    const R = (type, o) => Object.assign({ isUser: false, isAgent: false, isNote: false, isTools: false, isPrompt: false, isReport: false, hasLink: false }, o, { ['is' + type]: true });
+    const bash = pending
+      ? { name: 'Bash', arg: 'npm install jose', res: 'รอคุณอนุมัติ', dot: 'var(--accent)', an: 'lamp 2.4s ease-in-out infinite' }
+      : T('Bash', 'npm install jose', denied ? 'ไม่ได้รับอนุญาต' : 'added 1 package');
+    const rows = {
+      planner: [],
+      main: [
+        R('User', { who: 'คุณ', time: '14:32', text: 'เปลี่ยน auth ของ api-server จาก session cookie เป็น JWT แบบ access + refresh token ให้ test เดิมผ่านทั้งหมด และเพิ่ม test ของ refresh flow' }),
+        R('Note', { text: 'ยืนยันแผน v2 เมื่อ 14:36, 3 session, budget รวม $1.60', hasLink: true, link: 'ดูแผน', go: () => this.setState({ sel: 'planner' }) }),
+        R('Agent', { who: 'main', time: '14:36', text: "Starting w1 on the library comparison. While it runs I'll map the current auth code so w2 gets an exact file list." }),
+        R('Tools', { items: [T('spawn_worker', 'w1 researcher', 'เริ่มแล้ว'), T('Read', 'src/auth/session.ts', '182 บรรทัด'), T('Grep', 'req.session', '14 ไฟล์'), T('Read', 'test/auth.test.ts', '26 test')] }),
+        R('Report', {
+          who: 'w1 researcher',
+          time: '14:41',
+          summary: 'Recommendation: jose (v6). Zero dependencies, first-party TypeScript types, runs on Node 24 and edge runtimes. Refresh tokens rotate on every use, hashed in Redis per family, whole family revoked on reuse.',
+          meta: 'done, $0.18, 5 นาที, 4 แหล่ง, ไม่มี open issue',
+          full: 'status: done\n\nsummary:\nRecommendation: jose (v6). Zero dependencies, first-party TypeScript types, runs on Node 24 and edge runtimes.\njsonwebtoken still works but pulls about ten dependencies and relies on @types/jsonwebtoken.\nRefresh pattern: rotate on every use, store SHA-256 hashes in Redis keyed by token family, revoke the whole family when an old token is reused (RFC 9700, section 4.14).\nAccess token 15 min, HS256 with a 32-byte secret from env. Refresh token 7 days in an httpOnly, Secure, SameSite=Strict cookie.\nSources: jose docs, jsonwebtoken docs, RFC 9700, RFC 8725.\n\nartifacts: none\nopen_issues: none',
+          open: s.report,
+          toggleLabel: s.report ? 'ซ่อน report ฉบับเต็ม' : 'ดู report ฉบับเต็ม',
+          toggle: () => this.setState({ report: !s.report }),
+          link: 'เปิด w1',
+          go: () => this.setState({ sel: 'w1' })
+        }),
+        R('Agent', { who: 'main', time: '14:42', text: 'Going with jose as w1 recommends. Sent w2 the 6-file list and the rotation pattern.' }),
+        R('Tools', { items: [T('spawn_worker', 'w2 coder', 'เริ่มแล้ว')] }),
+        R('Note', { text: 'w2 แจ้งความคืบหน้า 14:47: jwt.ts done, moving to middleware and tests' })
+      ],
+      w1: [
+        R('Prompt', { who: 'prompt จาก main', time: '14:36', text: 'Compare jsonwebtoken and jose for an Express API on Node 24.\nRecommend one, with a refresh-token rotation pattern that detects reuse.\nReport: recommendation, reasons, pattern, sources. Under 300 words.' }),
+        R('Tools', { items: [T('WebSearch', 'jose vs jsonwebtoken', '10 ผลลัพธ์'), T('WebFetch', 'github.com/panva/jose', '9.8K tokens'), T('WebFetch', 'github.com/auth0/node-jsonwebtoken', '7.1K tokens'), T('WebSearch', 'refresh token rotation reuse detection', '10 ผลลัพธ์'), T('WebFetch', 'rfc-editor.org/rfc/rfc9700', '24K tokens'), T('WebFetch', 'rfc-editor.org/rfc/rfc8725', '11K tokens'), T('submit_report', 'main', 'ส่งแล้ว')] }),
+        R('Note', { text: 'session จบแล้ว 14:41, ใช้ $0.18 จาก $0.40' })
+      ],
+      w2: [
+        R('Prompt', { who: 'prompt จาก main', time: '14:42', text: 'Implement JWT auth in api-server with jose.\nAccess token 15 min. Refresh token 7 days in an httpOnly, Secure, SameSite=Strict cookie.\nRotate the refresh token on every use, keep SHA-256 hashes in Redis by family, revoke the family on reuse.\nFiles: src/auth/session.ts, src/auth/jwt.ts (new), src/middleware/auth.ts, src/routes/auth.ts, test/auth.test.ts, test/refresh.test.ts (new).\nKeep every existing test green. Add tests for login, refresh, reuse and logout.\nReport: diff summary and test results.' }),
+        R('Tools', { items: [T('Read', 'src/auth/session.ts', '182 บรรทัด'), T('Write', 'src/auth/jwt.ts', '+86 บรรทัด'), T('report_progress', 'main', 'jwt.ts เสร็จ'), bash] })
+      ]
+    };
+    const tok = (label, n, c) => ({ label, n, c });
+    const D = {
+      planner: { title: 'Planner', agent: 'ร่างแผน', state: 'ร่าง 2 ครั้ง ยืนยัน v2 เมื่อ 14:36', model: 'Opus 5.5', effort: 'xhigh', perm: 'ไม่มี', tools: 'ไม่มี', files: [], ctx: '13K', ctxPct: '7%', ctxNote: 'ขนาด request ร่างล่าสุด', cost: '$0.24', capText: 'นับใน budget ของงาน', costPct: '12%', tokens: [tok('Input', '3.7K', '$0.01'), tok('Cache write', '9.6K', '$0.05'), tok('Cache read', '9.6K', '<$0.01'), tok('Output', '8.8K', '$0.18')], canStop: false },
+      main: { title: 'main', agent: 'orchestrator', state: 'ทำงานอยู่ รอ report จาก w2', model: 'Opus 5.5', effort: 'high', perm: 'default', tools: 'Read, Glob, Grep, AskUserQuestion, spawn_worker, message_worker, list_workers', files: [], ctx: '38K', ctxPct: '19%', ctxNote: 'compact อัตโนมัติเมื่อถึง 200K', cost: '$0.21', capText: 'จาก $0.60', costPct: '35%', tokens: [tok('Input', '12.4K', '$0.05'), tok('Cache write', '9.8K', '$0.05'), tok('Cache read', '61.2K', '$0.01'), tok('Output', '4.9K', '$0.10')], canStop: true },
+      w1: { title: 'w1', agent: 'researcher', state: 'ส่ง report ให้ main แล้วเมื่อ 14:41', model: 'Sonnet 5.5', effort: 'medium', perm: 'dontAsk', tools: 'WebSearch, WebFetch, Read, Write, Glob, Grep, report_progress, submit_report, ask_parent', files: [], ctx: '41K', ctxPct: '21%', ctxNote: 'compact อัตโนมัติเมื่อถึง 200K', cost: '$0.18', capText: 'จาก $0.40', costPct: '45%', tokens: [tok('Input', '15.0K', '$0.03'), tok('Cache write', '12.0K', '$0.03'), tok('Cache read', '110K', '$0.01'), tok('Output', '9.0K', '$0.09'), tok('WebSearch', '2 ครั้ง', '$0.02')], canStop: false },
+      w2: { title: 'w2', agent: 'coder', state: pending ? 'รอคุณอนุมัติ npm install jose' : (denied ? 'ทำต่อโดยไม่ติดตั้ง jose' : 'ทำงานอยู่ กำลังแก้ middleware'), model: 'Sonnet 5.5', effort: 'high', perm: 'acceptEdits', tools: 'claude_code ยกเว้น WebSearch, WebFetch และ report_progress, submit_report, ask_parent', files: [{ path: 'src/auth/jwt.ts', diff: '+86' }], ctx: '31K', ctxPct: '16%', ctxNote: 'compact อัตโนมัติเมื่อถึง 200K', cost: '$0.08', capText: 'จาก $0.60', costPct: '13%', tokens: [tok('Input', '8.2K', '$0.02'), tok('Cache write', '10.1K', '$0.03'), tok('Cache read', '42.0K', '<$0.01'), tok('Output', '3.4K', '$0.03')], canStop: true }
+    };
+    const resolvedText = {
+      once: 'อนุญาต npm install jose ครั้งนี้แล้ว',
+      always: 'อนุญาต npm install เสมอสำหรับ coder แล้ว แก้ได้ที่หน้า Agents',
+      denied: 'ไม่อนุญาต npm install jose แล้ว w2 จะหาวิธีอื่นหรือถาม main'
+    }[s.approval] || '';
+    return {
+      theme: this.props.theme ?? 'dark',
+      tasks,
+      nP: node('planner'),
+      nM: node('main'),
+      n1: node('w1'),
+      n2: node('w2'),
+      isPlanner: s.sel === 'planner',
+      rows: rows[s.sel],
+      sendLabel: s.sel === 'w1' ? 'ส่งถึง w1 ซึ่งจบแล้ว ข้อความจะ resume session นี้' : 'ส่งถึง ' + (s.sel === 'planner' ? 'main' : s.sel),
+      sendHint: { planner: 'เช่น ให้ w2 ใช้ RS256 แทน HS256', main: 'เช่น ให้ w2 ใช้ RS256 แทน HS256', w1: 'เช่น ขอแหล่งอ้างอิงเรื่อง refresh token เพิ่ม', w2: 'เช่น เขียน test ของ logout ก่อน' }[s.sel],
+      pending,
+      resolved: !pending,
+      resolvedText,
+      allowOnce: () => this.setState({ approval: 'once' }),
+      allowAlways: () => this.setState({ approval: 'always' }),
+      deny: () => this.setState({ approval: 'denied' }),
+      drawer: s.drawer,
+      drawerLabel: s.drawer ? 'ซ่อนแผงรายละเอียด' : 'แสดงแผงรายละเอียด',
+      toggleDrawer: () => this.setState({ drawer: !s.drawer }),
+      d: Object.assign({}, D[s.sel], L[st[s.sel].lamp], { noFiles: D[s.sel].files.length === 0 })
+    };
+  }
+}
+</script>
+</body>
+</html>

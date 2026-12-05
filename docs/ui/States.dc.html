@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>สถานะและการ์ด</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans+Thai:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.app{--rail:#0B1016;--surface:#111821;--sunken:#161F2A;--code:#1A2431;--track:#1E2835;--hair:#1E2833;--line:#2C3846;--line-strong:#5A6879;--ink:#E7EDF5;--on-ink:#111821;--muted:#95A2B3;--accent:#6A9BFF;--accent-strong:#2962F5;--on-accent:#FFFFFF;--accent-hover:#8DB3FF;--accent-tint:#19294A;--accent-ring:rgba(106,155,255,.5);--ok:#34D07F;--warn:#F2B33D;--err:#FF6B6B;--done:#6C7A8C;--glow:6px;color-scheme:dark}
+.app[data-theme="light"]{--rail:#EEF2F7;--surface:#FFFFFF;--sunken:#F6F8FB;--code:#F1F4F8;--track:#E8EDF3;--hair:#E3E8EF;--line:#CDD5E0;--line-strong:#8792A2;--ink:#142033;--on-ink:#FFFFFF;--muted:#566173;--accent:#2962F5;--accent-strong:#2962F5;--on-accent:#FFFFFF;--accent-hover:#1F4FD1;--accent-tint:#EEF3FF;--accent-ring:rgba(41,98,245,.45);--ok:#12A150;--warn:#C98500;--err:#E03E45;--done:#8792A2;--glow:0px;color-scheme:light}
+a{color:var(--accent)}a:hover{color:var(--accent-hover)}
+button,select,input,textarea{font:inherit;color:inherit}
+sc-for,sc-if{display:contents}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[data-lamp]{box-shadow:0 0 var(--glow) currentColor}
+@keyframes lamp{0%,100%{box-shadow:0 0 0 0 var(--accent-ring)}60%{box-shadow:0 0 0 6px transparent}}
+@media (prefers-reduced-motion:reduce){*{animation:none !important}}
+</style>
+</helmet>
+<div class="app" data-theme="{{ theme }}" style="min-height:100vh;box-sizing:border-box;background:var(--surface);color:var(--ink);font-family:'IBM Plex Sans','IBM Plex Sans Thai',system-ui,sans-serif;font-size:14px;line-height:1.55;padding:40px clamp(20px,4vw,48px) 48px">
+
+<header style="max-width:760px;margin-bottom:36px">
+<h1 style="margin:0;font-family:'IBM Plex Sans Condensed','IBM Plex Sans Thai',sans-serif;font-weight:600;font-size:32px;line-height:1.15;letter-spacing:-0.015em">สถานะและการ์ด</h1>
+<p style="margin:8px 0 0;font-size:16px;line-height:1.65;color:var(--muted)">ไฟสถานะใช้ความหมายสีแบบแผงควบคุมตาม IEC 60073 สีน้ำเงินแปลว่าต้องการคุณ จึงใช้กับปุ่มที่คุณต้องกดเท่านั้น สีอื่นบอกสภาพของ session</p>
+</header>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:40px 56px;align-items:start">
+
+<div style="display:flex;flex-direction:column;gap:36px;min-width:0">
+<section aria-labelledby="lamps-h">
+<h2 id="lamps-h" style="margin:0 0 8px;font-size:18px;font-weight:600">ไฟสถานะ</h2>
+<ul style="list-style:none;margin:0;padding:0">
+<li style="display:grid;grid-template-columns:16px 104px minmax(0,1fr);gap:12px;align-items:start;padding:10px 0;border-top:1px solid var(--hair)"><span aria-hidden="true" data-lamp style="color:var(--accent);margin-top:5px;width:12px;height:12px;border-radius:50%;background:var(--accent);animation:lamp 2.4s ease-in-out infinite"></span><strong style="font-weight:600">ต้องการคุณ</strong><span style="color:var(--muted)">แผนรอยืนยัน คำขออนุมัติ คำถาม หรืองบหมด (waiting) กะพริบช้า ๆ และนิ่งเมื่อเปิด reduced motion</span></li>
+<li style="display:grid;grid-template-columns:16px 104px minmax(0,1fr);gap:12px;align-items:start;padding:10px 0;border-top:1px solid var(--hair)"><span aria-hidden="true" data-lamp style="color:var(--ok);margin-top:5px;width:12px;height:12px;border-radius:50%;background:var(--ok)"></span><strong style="font-weight:600">ทำงานอยู่</strong><span style="color:var(--muted)">session กำลังรัน หรือว่างรอ report จาก worker (running, idle)</span></li>
+<li style="display:grid;grid-template-columns:16px 104px minmax(0,1fr);gap:12px;align-items:start;padding:10px 0;border-top:1px solid var(--hair)"><span aria-hidden="true" data-lamp style="color:var(--warn);margin-top:5px;width:12px;height:12px;border-radius:50%;background:var(--warn)"></span><strong style="font-weight:600">หยุดชั่วคราว</strong><span style="color:var(--muted)">ถูกขัดจังหวะ หรือรอ limit ของ plan reset ทำต่อได้โดยไม่เสียงาน (interrupted, limited)</span></li>
+<li style="display:grid;grid-template-columns:16px 104px minmax(0,1fr);gap:12px;align-items:start;padding:10px 0;border-top:1px solid var(--hair)"><span aria-hidden="true" data-lamp style="color:var(--err);margin-top:5px;width:12px;height:12px;border-radius:50%;background:var(--err)"></span><strong style="font-weight:600">ผิดพลาด</strong><span style="color:var(--muted)">API ไม่ตอบซ้ำหลายครั้ง tool error ซ้ำ หรือ runner หลุด (error)</span></li>
+<li style="display:grid;grid-template-columns:16px 104px minmax(0,1fr);gap:12px;align-items:start;padding:10px 0;border-top:1px solid var(--hair)"><span aria-hidden="true" style="box-sizing:border-box;margin-top:5px;width:12px;height:12px;border-radius:50%;border:2px solid var(--line-strong)"></span><strong style="font-weight:600">รอคิว</strong><span style="color:var(--muted)">อยู่ในแผนแต่ยังไม่เริ่ม รอ depends_on หรือรอคิว concurrency (queued)</span></li>
+<li style="display:grid;grid-template-columns:16px 104px minmax(0,1fr);gap:12px;align-items:start;padding:10px 0;border-top:1px solid var(--hair);border-bottom:1px solid var(--hair)"><span aria-hidden="true" data-lamp style="color:var(--done);margin-top:5px;width:12px;height:12px;border-radius:50%;background:var(--done)"></span><strong style="font-weight:600">เสร็จ</strong><span style="color:var(--muted)">ส่ง report แล้ว หรือจบงาน (done, cancelled)</span></li>
+</ul>
+</section>
+
+<section aria-labelledby="tools-h">
+<h2 id="tools-h" style="margin:0 0 4px;font-size:18px;font-weight:600">แถวเครื่องมือ</h2>
+<p style="margin:0 0 12px;color:var(--muted)">หนึ่งบรรทัดต่อการเรียกหนึ่งครั้ง จุดสีขึ้นเฉพาะแถวที่ต้องสนใจ</p>
+<ul style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px">
+<li style="display:flex;align-items:center;gap:10px;min-height:28px;font-size:13px;color:var(--muted)"><span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;flex:none"></span><span style="font-weight:500;color:var(--ink);min-width:112px">Read</span><code style="font-family:'IBM Plex Mono',monospace;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">src/auth/session.ts</code><span style="margin-left:auto;padding-left:12px;white-space:nowrap">182 บรรทัด</span></li>
+<li style="display:flex;align-items:center;gap:10px;min-height:28px;font-size:13px;color:var(--muted)"><span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;flex:none"></span><span style="font-weight:500;color:var(--ink);min-width:112px">Bash</span><code style="font-family:'IBM Plex Mono',monospace;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">npm test</code><span style="margin-left:auto;padding-left:12px;white-space:nowrap">31 passed</span></li>
+<li style="display:flex;align-items:center;gap:10px;min-height:28px;font-size:13px;color:var(--muted)"><span aria-hidden="true" data-lamp style="color:var(--accent);width:8px;height:8px;border-radius:50%;flex:none;background:var(--accent);animation:lamp 2.4s ease-in-out infinite"></span><span style="font-weight:500;color:var(--ink);min-width:112px">Bash</span><code style="font-family:'IBM Plex Mono',monospace;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">npm install jose</code><span style="margin-left:auto;padding-left:12px;white-space:nowrap">รอคุณอนุมัติ</span></li>
+<li style="display:flex;align-items:center;gap:10px;min-height:28px;font-size:13px;color:var(--muted)"><span aria-hidden="true" data-lamp style="color:var(--err);width:8px;height:8px;border-radius:50%;flex:none;background:var(--err)"></span><span style="font-weight:500;color:var(--ink);min-width:112px">WebFetch</span><code style="font-family:'IBM Plex Mono',monospace;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">example.com/old-spec</code><span style="margin-left:auto;padding-left:12px;white-space:nowrap">404 Not Found</span></li>
+<li style="display:flex;align-items:center;gap:10px;min-height:28px;font-size:13px;color:var(--muted)"><span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;flex:none"></span><span style="font-weight:500;color:var(--ink);min-width:112px">Ollama</span><span style="color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">ย่อ report ยาวของ w2 ก่อนส่งให้ main</span><span style="margin-left:auto;padding-left:12px;white-space:nowrap">$0</span></li>
+<li style="display:flex;align-items:center;gap:10px;min-height:28px;font-size:13px;color:var(--muted)"><span aria-hidden="true" data-lamp style="color:var(--warn);width:8px;height:8px;border-radius:50%;flex:none;background:var(--warn)"></span><span style="font-weight:500;color:var(--ink);min-width:112px">Haiku 5.5</span><span style="color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">Ollama ไม่ตอบ จึงตั้งชื่องานด้วย Haiku แทน</span><span style="margin-left:auto;padding-left:12px;white-space:nowrap">&lt;$0.01</span></li>
+</ul>
+</section>
+
+<section aria-labelledby="report-h">
+<h2 id="report-h" style="margin:0 0 12px;font-size:18px;font-weight:600">Report จาก worker</h2>
+<article style="background:var(--sunken);border-radius:12px;padding:16px 20px;display:flex;flex-direction:column;gap:10px">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"><span aria-hidden="true" data-lamp style="color:var(--done);width:10px;height:10px;border-radius:50%;background:var(--done);flex:none"></span><h3 style="margin:0;font-size:16px;font-weight:600;line-height:1.3">report จาก w1 researcher</h3><span style="margin-left:auto;font-size:13px;color:var(--muted)">14:41</span></div>
+<p style="margin:0;font-size:16px;line-height:1.65">Recommendation: jose (v6). Zero dependencies, first-party TypeScript types, runs on Node 24 and edge runtimes.</p>
+<div style="font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums">done, $0.18, 5 นาที, 4 แหล่ง, ไม่มี open issue</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" style="min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);cursor:pointer">ดู report ฉบับเต็ม</button><button type="button" style="min-height:44px;padding:0 12px;border:0;background:none;cursor:pointer;color:var(--accent);text-decoration:underline">เปิด w1</button></div>
+</article>
+</section>
+</div>
+
+<div style="display:flex;flex-direction:column;gap:20px;min-width:0">
+<h2 style="margin:0;font-size:18px;font-weight:600">การ์ดที่ต้องการคุณ</h2>
+
+<article aria-labelledby="c1" style="border:1px solid var(--line);border-radius:12px;padding:16px 20px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"><span aria-hidden="true" data-lamp style="color:var(--accent);width:10px;height:10px;border-radius:50%;background:var(--accent);flex:none;animation:lamp 2.4s ease-in-out infinite"></span><h3 id="c1" style="margin:0;font-size:16px;font-weight:600;line-height:1.3">w2 coder ขอรันคำสั่ง</h3><span style="margin-left:auto;font-size:13px;color:var(--muted)">14:48</span></div>
+<pre style="margin:0;padding:10px 14px;background:var(--code);border-radius:8px;font-family:'IBM Plex Mono',monospace;font-size:14px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere">npm install jose</pre>
+<p style="margin:0;color:var(--muted)">ติดตั้ง library ที่ w1 แนะนำ ใน workspace api-server</p>
+<div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" style="min-height:44px;padding:0 18px;border:0;border-radius:8px;background:var(--accent-strong);color:var(--on-accent);cursor:pointer;font-weight:600">อนุญาตครั้งนี้</button><button type="button" style="min-height:44px;padding:0 16px;border:1px solid var(--ink);border-radius:8px;background:var(--surface);cursor:pointer;font-weight:500">อนุญาต npm install เสมอสำหรับ coder</button><button type="button" style="min-height:44px;padding:0 12px;border:0;background:none;cursor:pointer;color:var(--muted)">ไม่อนุญาต</button></div>
+</article>
+
+<article aria-labelledby="c2" style="border:1px solid var(--line);border-radius:12px;padding:16px 20px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"><span aria-hidden="true" data-lamp style="color:var(--accent);width:10px;height:10px;border-radius:50%;background:var(--accent);flex:none;animation:lamp 2.4s ease-in-out infinite"></span><h3 id="c2" style="margin:0;font-size:16px;font-weight:600;line-height:1.3">main ถาม</h3><span style="margin-left:auto;font-size:13px;color:var(--muted)">15:02</span></div>
+<p style="margin:0;font-size:16px;line-height:1.65">w2 พบว่า test เดิม 2 ตัวอ่านค่าจาก req.session โดยตรง จะให้แก้ test ให้ใช้ JWT หรือเก็บ session ไว้คู่กันชั่วคราว</p>
+<div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" style="min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--surface);cursor:pointer">แก้ test ให้ใช้ JWT</button><button type="button" style="min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--surface);cursor:pointer">เก็บ session ไว้ชั่วคราว</button><input aria-label="ตอบเอง" placeholder="หรือพิมพ์คำตอบเอง" style="flex:1 1 180px;min-height:40px;padding:0 12px;border:1px solid var(--line);border-radius:999px;box-sizing:border-box"></div>
+<p style="margin:0;font-size:13px;color:var(--muted)">คำตอบส่งถึง main แล้ว main ส่งต่อให้ w2</p>
+</article>
+
+<article aria-labelledby="c3" style="border:1px solid var(--line);border-radius:12px;padding:16px 20px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"><span aria-hidden="true" data-lamp style="color:var(--accent);width:10px;height:10px;border-radius:50%;background:var(--accent);flex:none;animation:lamp 2.4s ease-in-out infinite"></span><h3 id="c3" style="margin:0;font-size:16px;font-weight:600;line-height:1.3">หยุดที่ budget ของงาน</h3><span style="margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap"><strong>$2.03</strong> <span style="color:var(--muted)">จาก $2.00</span></span></div>
+<p style="margin:0;font-size:16px;line-height:1.65">w2 เขียน test ไปแล้ว 3 จาก 5 ไฟล์ งานที่ทำแล้วเก็บไว้ครบ</p>
+<p style="margin:0;font-size:13px;color:var(--muted)">นับเป็นราคาเทียบ API message สุดท้ายทำให้เกินมา $0.03</p>
+<div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" style="min-height:44px;padding:0 18px;border:0;border-radius:8px;background:var(--accent-strong);color:var(--on-accent);cursor:pointer;font-weight:600">เพิ่ม $1.00 แล้วทำต่อ</button><button type="button" style="min-height:44px;padding:0 16px;border:1px solid var(--ink);border-radius:8px;background:var(--surface);cursor:pointer;font-weight:500">สรุปเท่าที่ทำได้บนเครื่อง</button><button type="button" style="min-height:44px;padding:0 12px;border:0;background:none;cursor:pointer;color:var(--muted)">หยุดงาน</button></div>
+</article>
+
+<article aria-labelledby="c5" style="border:1px solid var(--line);border-radius:12px;padding:16px 20px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"><span aria-hidden="true" data-lamp style="color:var(--warn);width:10px;height:10px;border-radius:50%;background:var(--warn);flex:none"></span><h3 id="c5" style="margin:0;font-size:16px;font-weight:600;line-height:1.3">ชน limit 5 ชั่วโมงของ plan</h3><span style="margin-left:auto;font-size:13px;color:var(--muted)">รีเซ็ต 18:30</span></div>
+<p style="margin:0;font-size:16px;line-height:1.65">w2 และ worker ที่รอคิวหยุดไว้ก่อน งานที่ทำแล้วเก็บไว้ครบ ระบบจะทำต่อเองเมื่อ limit reset</p>
+<div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" style="min-height:44px;padding:0 16px;border:1px solid var(--ink);border-radius:8px;background:var(--surface);cursor:pointer;font-weight:500">ไม่ต้องทำต่อเอง</button><button type="button" style="min-height:44px;padding:0 12px;border:0;background:none;cursor:pointer;color:var(--muted)">หยุดงาน</button></div>
+</article>
+
+<article aria-labelledby="c4" style="border:1px solid var(--line);border-radius:12px;padding:16px 20px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"><span aria-hidden="true" data-lamp style="color:var(--err);width:10px;height:10px;border-radius:50%;background:var(--err);flex:none"></span><h3 id="c4" style="margin:0;font-size:16px;font-weight:600;line-height:1.3">w2 coder หยุดเพราะ API ไม่ตอบ</h3><span style="margin-left:auto;font-size:13px;color:var(--muted)">15:10</span></div>
+<p style="margin:0;font-size:16px;line-height:1.65">Anthropic API ตอบ 529 overloaded 3 ครั้งติดกัน งานที่ทำแล้วยังอยู่ครบ</p>
+<div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" style="min-height:44px;padding:0 18px;border:0;border-radius:8px;background:var(--accent-strong);color:var(--on-accent);cursor:pointer;font-weight:600">ลองต่อ</button><button type="button" style="min-height:44px;padding:0 16px;border:1px solid var(--ink);border-radius:8px;background:var(--surface);cursor:pointer;font-weight:500">หยุด w2</button></div>
+</article>
+</div>
+</div>
+
+<div style="margin-top:48px;padding-top:32px;border-top:1px solid var(--hair);display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:40px 56px;align-items:start">
+<section aria-labelledby="col-h">
+<h2 id="col-h" style="margin:0 0 4px;font-size:18px;font-weight:600">สี</h2>
+<p style="margin:0 0 12px;color:var(--muted)">{{ modeNote }}</p>
+<ul style="list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:14px 12px">
+<sc-for list="{{ tokens }}" as="k" hint-placeholder-count="13"><li><div style="box-sizing:border-box;height:40px;border-radius:8px;border:1px solid var(--hair);background:{{ k.css }}"></div><div style="margin-top:6px;font-weight:500">{{ k.name }}</div><div style="font-size:13px;color:var(--muted)">{{ k.hex }} {{ k.role }}</div></li></sc-for>
+</ul>
+</section>
+<section aria-labelledby="type-h">
+<h2 id="type-h" style="margin:0 0 12px;font-size:18px;font-weight:600">ตัวอักษร</h2>
+<ul style="list-style:none;margin:0;padding:0">
+<li style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:12px;align-items:baseline;padding:10px 0;border-top:1px solid var(--hair)"><span style="font-family:'IBM Plex Sans Condensed','IBM Plex Sans Thai',sans-serif;font-weight:600;font-size:32px;line-height:1.15;letter-spacing:-0.015em">Refactor auth</span><span style="font-size:13px;color:var(--muted)">Plex Sans Condensed 600, 32 ชื่องาน</span></li>
+<li style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:12px;align-items:baseline;padding:10px 0;border-top:1px solid var(--hair)"><span style="font-weight:600;font-size:18px;line-height:1.3">แผนรอยืนยัน</span><span style="font-size:13px;color:var(--muted)">Plex Sans 600, 18 หัวการ์ด</span></li>
+<li style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:12px;align-items:baseline;padding:10px 0;border-top:1px solid var(--hair)"><span style="font-size:16px;line-height:1.65">ข้อความจาก agent และคำตอบสุดท้าย</span><span style="font-size:13px;color:var(--muted)">Plex Sans Thai 400, 16 เนื้อความ</span></li>
+<li style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:12px;align-items:baseline;padding:10px 0;border-top:1px solid var(--hair)"><span>ปุ่ม เมนู ตาราง</span><span style="font-size:13px;color:var(--muted)">14 UI ทั่วไป</span></li>
+<li style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:12px;align-items:baseline;padding:10px 0;border-top:1px solid var(--hair)"><span style="font-size:13px;color:var(--muted)">เวลา สถานะ และคำอธิบาย</span><span style="font-size:13px;color:var(--muted)">13 ข้อความรอง</span></li>
+<li style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:12px;align-items:baseline;padding:10px 0;border-top:1px solid var(--hair);border-bottom:1px solid var(--hair)"><code style="font-family:'IBM Plex Mono',monospace;font-size:13px">src/auth/jwt.ts</code><span style="font-size:13px;color:var(--muted)">Plex Mono 13 code และ prompt</span></li>
+</ul>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":1860},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const dark = theme !== 'light';
+    const T = [
+      ['Surface', '--surface', '#111821', '#FFFFFF', 'พื้นงาน'],
+      ['Rail', '--rail', '#0B1016', '#EEF2F7', 'แถบซ้าย'],
+      ['Sunken', '--sunken', '#161F2A', '#F6F8FB', 'แผงรายละเอียด'],
+      ['Line', '--line', '#2C3846', '#CDD5E0', 'เส้นขอบ'],
+      ['Hairline', '--hair', '#1E2833', '#E3E8EF', 'เส้นแบ่ง'],
+      ['Ink', '--ink', '#E7EDF5', '#142033', 'ข้อความหลัก'],
+      ['Muted', '--muted', '#95A2B3', '#566173', 'ข้อความรอง'],
+      ['Accent', '--accent', '#6A9BFF', '#2962F5', 'ต้องการคุณ ลิงก์'],
+      ['Accent strong', '--accent-strong', '#2962F5', '#2962F5', 'ปุ่มที่ตอบสิ่งที่รอคุณ'],
+      ['OK', '--ok', '#34D07F', '#12A150', 'ทำงานอยู่'],
+      ['Warn', '--warn', '#F2B33D', '#C98500', 'ถูกขัดจังหวะ'],
+      ['Error', '--err', '#FF6B6B', '#E03E45', 'ผิดพลาด'],
+      ['Done', '--done', '#6C7A8C', '#8792A2', 'เสร็จ']
+    ];
+    return {
+      theme,
+      modeNote: dark ? 'โหมดมืด (Midnight) สลับเป็นโหมดสว่างได้ที่ Tweaks' : 'โหมดสว่าง (Daylight) สลับเป็นโหมดมืดได้ที่ Tweaks',
+      tokens: T.map((t) => ({ name: t[0], css: 'var(' + t[1] + ')', hex: dark ? t[2] : t[3], role: t[4] }))
+    };
+  }
+}
+</script>
+</body>
+</html>

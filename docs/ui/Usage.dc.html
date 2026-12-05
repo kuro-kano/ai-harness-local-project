@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>Usage</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans+Thai:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.app{--rail:#0B1016;--surface:#111821;--sunken:#161F2A;--code:#1A2431;--track:#1E2835;--hair:#1E2833;--line:#2C3846;--line-strong:#5A6879;--ink:#E7EDF5;--on-ink:#111821;--muted:#95A2B3;--accent:#6A9BFF;--accent-strong:#2962F5;--on-accent:#FFFFFF;--accent-hover:#8DB3FF;--accent-tint:#19294A;--accent-ring:rgba(106,155,255,.5);--ok:#34D07F;--warn:#F2B33D;--err:#FF6B6B;--done:#6C7A8C;--glow:6px;color-scheme:dark}
+.app[data-theme="light"]{--rail:#EEF2F7;--surface:#FFFFFF;--sunken:#F6F8FB;--code:#F1F4F8;--track:#E8EDF3;--hair:#E3E8EF;--line:#CDD5E0;--line-strong:#8792A2;--ink:#142033;--on-ink:#FFFFFF;--muted:#566173;--accent:#2962F5;--accent-strong:#2962F5;--on-accent:#FFFFFF;--accent-hover:#1F4FD1;--accent-tint:#EEF3FF;--accent-ring:rgba(41,98,245,.45);--ok:#12A150;--warn:#C98500;--err:#E03E45;--done:#8792A2;--glow:0px;color-scheme:light}
+a{color:var(--accent)}a:hover{color:var(--accent-hover)}
+button,select,input,textarea{font:inherit;color:inherit}
+sc-for,sc-if{display:contents}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[data-lamp]{box-shadow:0 0 var(--glow) currentColor}
+@keyframes lamp{0%,100%{box-shadow:0 0 0 0 var(--accent-ring)}60%{box-shadow:0 0 0 6px transparent}}
+@media (prefers-reduced-motion:reduce){*{animation:none !important}}
+</style>
+</helmet>
+<div class="app" data-theme="{{ theme }}" style="min-height:100vh;display:flex;flex-wrap:wrap;background:var(--rail);color:var(--ink);font-family:'IBM Plex Sans','IBM Plex Sans Thai',system-ui,sans-serif;font-size:14px;line-height:1.55">
+
+<aside aria-label="รายการงาน" style="flex:1 1 240px;box-sizing:border-box;padding:20px 16px;display:flex;flex-direction:column;gap:20px">
+<div style="padding:0 8px;font-family:'IBM Plex Sans Condensed',sans-serif;font-weight:600;font-size:22px;letter-spacing:-0.01em">Harness</div>
+<a href="NewTask.dc.html" style="display:flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border:1px solid var(--ink);border-radius:8px;color:var(--ink);text-decoration:none;font-weight:500"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>งานใหม่</a>
+<nav aria-label="งาน" style="display:flex;flex-direction:column;gap:2px">
+<sc-for list="{{ tasks }}" as="t" hint-placeholder-count="5">
+<a href="Running.dc.html" style="display:flex;gap:10px;padding:10px 12px;border-radius:8px;color:var(--ink);text-decoration:none"><span aria-hidden="true" data-lamp style="color:{{ t.bg }};box-sizing:border-box;margin-top:7px;width:10px;height:10px;border-radius:50%;flex:none;background:{{ t.bg }};border:{{ t.lb }};animation:{{ t.an }}"></span><span style="display:flex;flex-direction:column;min-width:0"><span style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ t.name }}</span><span style="font-size:13px;color:var(--muted)">{{ t.sub }}</span></span></a>
+</sc-for>
+</nav>
+<div style="margin-top:auto;display:flex;flex-direction:column;gap:2px">
+<a href="Usage.dc.html" style="display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;border-radius:8px;color:var(--ink);text-decoration:none"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5Z"></path><path d="m3 13 9 5 9-5"></path></svg>Agents</a>
+<a href="Usage.dc.html" aria-current="page" style="display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;border-radius:8px;background:var(--surface);color:var(--ink);text-decoration:none;font-weight:500"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 20V10M12 20V4M19 20v-7"></path></svg>Usage</a>
+<a href="Usage.dc.html" style="display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;border-radius:8px;color:var(--ink);text-decoration:none"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"></path><circle cx="16" cy="7" r="2"></circle><circle cx="10" cy="17" r="2"></circle></svg>Settings</a>
+<div style="margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;gap:10px">
+<div><div style="display:flex;justify-content:space-between;gap:8px;font-size:13px"><span>Limit 5 ชม.</span><span style="font-variant-numeric:tabular-nums"><strong>42%</strong> รีเซ็ต 18:30</span></div><div role="meter" aria-label="Limit 5 ชั่วโมงที่ใช้ไป" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" style="margin-top:6px;height:6px;border-radius:3px;background:var(--line)"><div style="width:42%;height:100%;border-radius:3px;background:var(--ink)"></div></div></div>
+<div><div style="display:flex;justify-content:space-between;gap:8px;font-size:13px"><span>สัปดาห์นี้</span><span style="font-variant-numeric:tabular-nums"><strong>61%</strong> รีเซ็ต พฤ. 09:00</span></div><div role="meter" aria-label="Limit รายสัปดาห์ที่ใช้ไป" aria-valuemin="0" aria-valuemax="100" aria-valuenow="61" style="margin-top:6px;height:6px;border-radius:3px;background:var(--line)"><div style="width:61%;height:100%;border-radius:3px;background:var(--ink)"></div></div></div>
+<div style="display:flex;flex-direction:column;gap:2px;font-size:13px;color:var(--muted)"><span style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" data-lamp style="color:var(--ok);width:8px;height:8px;border-radius:50%;flex:none;background:var(--ok)"></span>Claude พร้อม ใช้ limit ของ plan</span><span style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" data-lamp style="color:var(--ok);width:8px;height:8px;border-radius:50%;flex:none;background:var(--ok)"></span>Ollama พร้อม</span></div>
+</div>
+</div>
+</aside>
+
+<main style="flex:999 1 640px;min-width:0;background:var(--surface)">
+<div style="max-width:1080px;box-sizing:border-box;padding:40px clamp(20px,4vw,48px) 48px;display:flex;flex-direction:column;gap:40px">
+
+<header>
+<h1 style="margin:0;font-family:'IBM Plex Sans Condensed','IBM Plex Sans Thai',sans-serif;font-weight:600;font-size:32px;line-height:1.15;letter-spacing:-0.015em">Usage</h1>
+<p style="margin:8px 0 0;color:var(--muted);max-width:72ch">ตัวเลข $ เป็นราคาเทียบ API จาก models.yaml (อัปเดต 1 ธ.ค. 2026) ใช้ดูว่างานไหนกิน limit ของ plan มาก ไม่ได้เรียกเก็บจริง ส่วน Ollama ไม่นับ limit</p>
+</header>
+
+<section aria-label="ตัวเลขหลัก" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:24px 32px">
+<div style="border-top:1px solid var(--hair);padding-top:12px">
+<div style="font-size:13px;color:var(--muted)">Limit 5 ชม.</div>
+<div style="font-family:'IBM Plex Sans Condensed',sans-serif;font-weight:600;font-size:32px;line-height:1.2;font-variant-numeric:tabular-nums">42%</div>
+<div style="font-size:13px;color:var(--muted)">รีเซ็ต 18:30</div>
+<div role="meter" aria-label="Limit 5 ชั่วโมงที่ใช้ไป" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" style="margin-top:8px;height:6px;border-radius:3px;background:var(--hair)"><div style="width:42%;height:100%;border-radius:3px;background:var(--ink)"></div></div>
+</div>
+<div style="border-top:1px solid var(--hair);padding-top:12px">
+<div style="font-size:13px;color:var(--muted)">สัปดาห์นี้</div>
+<div style="font-family:'IBM Plex Sans Condensed',sans-serif;font-weight:600;font-size:32px;line-height:1.2;font-variant-numeric:tabular-nums">61%</div>
+<div style="font-size:13px;color:var(--muted)">รีเซ็ต พฤ. 09:00</div>
+<div role="meter" aria-label="Limit รายสัปดาห์ที่ใช้ไป" aria-valuemin="0" aria-valuemax="100" aria-valuenow="61" style="margin-top:8px;height:6px;border-radius:3px;background:var(--hair)"><div style="width:61%;height:100%;border-radius:3px;background:var(--ink)"></div></div>
+</div>
+<div style="border-top:1px solid var(--hair);padding-top:12px">
+<div style="font-size:13px;color:var(--muted)">ธันวาคม</div>
+<div style="font-family:'IBM Plex Sans Condensed',sans-serif;font-weight:600;font-size:32px;line-height:1.2;font-variant-numeric:tabular-nums">$12.28</div>
+<div style="font-size:13px;color:var(--muted)">เทียบราคา API เฉลี่ยวันละ $2.46</div>
+</div>
+<div style="border-top:1px solid var(--hair);padding-top:12px">
+<div style="font-size:13px;color:var(--muted)">Cache อ่านซ้ำ</div>
+<div style="font-family:'IBM Plex Sans Condensed',sans-serif;font-weight:600;font-size:32px;line-height:1.2;font-variant-numeric:tabular-nums">3.1M token</div>
+<div style="font-size:13px;color:var(--muted)">ประหยัดราว $7.05 เทียบกับไม่ใช้ cache</div>
+</div>
+<div style="border-top:1px solid var(--hair);padding-top:12px">
+<div style="font-size:13px;color:var(--muted)">Ollama บนเครื่อง</div>
+<div style="font-family:'IBM Plex Sans Condensed',sans-serif;font-weight:600;font-size:32px;line-height:1.2;font-variant-numeric:tabular-nums">412K token</div>
+<div style="font-size:13px;color:var(--muted)">งานเบา 63 ครั้ง ไม่นับ limit ของ plan</div>
+</div>
+</section>
+
+<section aria-labelledby="daily-h">
+<h2 id="daily-h" style="margin:0;font-size:18px;font-weight:600;line-height:1.3">14 วันล่าสุดใช้เทียบเท่า $31.40 หนักสุดวันที่ 2 ธ.ค.</h2>
+<p role="status" style="margin:6px 0 0;color:var(--muted);font-variant-numeric:tabular-nums">{{ readout }}</p>
+<div style="position:relative;height:200px;margin-top:28px">
+<div style="position:absolute;inset:0;display:flex;align-items:flex-end;gap:6px;border-bottom:1px solid var(--line-strong)">
+<sc-for list="{{ days }}" as="b" hint-placeholder-count="14"><button type="button" onClick="{{ b.pick }}" onMouseEnter="{{ b.pick }}" onFocus="{{ b.pick }}" aria-label="{{ b.aria }}" aria-pressed="{{ b.on }}" style="flex:1 1 0;min-width:0;height:100%;display:flex;align-items:flex-end;padding:0;border:0;background:transparent;cursor:pointer"><span style="display:block;width:100%;height:{{ b.h }};border-radius:4px 4px 0 0;background:{{ b.c }}"></span></button></sc-for>
+</div>
+</div>
+<div aria-hidden="true" style="display:flex;gap:6px;margin-top:6px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums">
+<sc-for list="{{ days }}" as="b" hint-placeholder-count="14"><span style="flex:1 1 0;min-width:0;text-align:center;font-weight:{{ b.w }};color:{{ b.tc }}">{{ b.d }}</span></sc-for>
+</div>
+<p style="margin:4px 0 0;font-size:13px;color:var(--muted)">22 พ.ย. ถึง 5 ธ.ค. 2026 แตะแท่งเพื่อดูยอดของวันนั้น</p>
+<details style="margin-top:12px">
+<summary style="display:inline-flex;align-items:center;min-height:44px;cursor:pointer;color:var(--accent)">ดูเป็นตาราง</summary>
+<div style="overflow-x:auto;max-width:420px">
+<table style="width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums">
+<thead><tr style="text-align:left;font-size:13px;color:var(--muted)"><th scope="col" style="font-weight:500;padding:0 12px 6px 0">วันที่</th><th scope="col" style="font-weight:500;padding:0 12px 6px 0;text-align:right">ค่าใช้จ่าย</th><th scope="col" style="font-weight:500;padding:0 0 6px 0;text-align:right">งาน</th></tr></thead>
+<tbody>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">22 พ.ย.</td><td style="padding:6px 12px 6px 0;text-align:right">$0.42</td><td style="padding:6px 0;text-align:right">1</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">23 พ.ย.</td><td style="padding:6px 12px 6px 0;text-align:right">$2.18</td><td style="padding:6px 0;text-align:right">3</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">24 พ.ย.</td><td style="padding:6px 12px 6px 0;text-align:right">$3.05</td><td style="padding:6px 0;text-align:right">4</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">25 พ.ย.</td><td style="padding:6px 12px 6px 0;text-align:right">$1.47</td><td style="padding:6px 0;text-align:right">2</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">26 พ.ย.</td><td style="padding:6px 12px 6px 0;text-align:right">$4.62</td><td style="padding:6px 0;text-align:right">5</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">27 พ.ย.</td><td style="padding:6px 12px 6px 0;text-align:right">$2.73</td><td style="padding:6px 0;text-align:right">3</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">28 พ.ย.</td><td style="padding:6px 12px 6px 0;text-align:right">$0.96</td><td style="padding:6px 0;text-align:right">1</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">29 พ.ย.</td><td style="padding:6px 12px 6px 0;text-align:right">$0.31</td><td style="padding:6px 0;text-align:right">1</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">30 พ.ย.</td><td style="padding:6px 12px 6px 0;text-align:right">$3.38</td><td style="padding:6px 0;text-align:right">4</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">1 ธ.ค.</td><td style="padding:6px 12px 6px 0;text-align:right">$2.09</td><td style="padding:6px 0;text-align:right">3</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">2 ธ.ค.</td><td style="padding:6px 12px 6px 0;text-align:right">$4.96</td><td style="padding:6px 0;text-align:right">6</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">3 ธ.ค.</td><td style="padding:6px 12px 6px 0;text-align:right">$1.12</td><td style="padding:6px 0;text-align:right">2</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">4 ธ.ค.</td><td style="padding:6px 12px 6px 0;text-align:right">$2.25</td><td style="padding:6px 0;text-align:right">3</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:6px 12px 6px 0">5 ธ.ค.</td><td style="padding:6px 12px 6px 0;text-align:right">$1.86</td><td style="padding:6px 0;text-align:right">3</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+</section>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:40px 48px;align-items:start">
+<section aria-labelledby="model-h">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:8px 16px;margin-bottom:4px">
+<h2 id="model-h" style="margin:0;font-size:18px;font-weight:600;line-height:1.3;flex:1 1 240px">{{ grpTitle }}</h2>
+<div role="group" aria-label="แยกค่าใช้จ่ายตาม" style="display:inline-flex;gap:3px;padding:3px;border:1px solid var(--line);border-radius:8px">
+<sc-for list="{{ grps }}" as="g" hint-placeholder-count="2"><button type="button" onClick="{{ g.pick }}" aria-pressed="{{ g.on }}" style="min-height:36px;padding:0 14px;border:0;border-radius:6px;background:{{ g.bg }};color:{{ g.fg }};cursor:pointer;font-weight:500">{{ g.label }}</button></sc-for>
+</div>
+</div>
+<p style="margin:0 0 16px;color:var(--muted)">{{ grpLead }}</p>
+<ul style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:16px">
+<sc-for list="{{ bars }}" as="m" hint-placeholder-count="4">
+<li>
+<div style="display:flex;justify-content:space-between;gap:12px;align-items:baseline"><strong style="font-weight:600">{{ m.label }}</strong><strong style="font-variant-numeric:tabular-nums">{{ m.cost }}</strong></div>
+<div aria-hidden="true" style="margin-top:6px;height:8px;border-radius:4px;background:var(--track)"><div style="width:{{ m.w }};height:100%;border-radius:4px;background:var(--ink)"></div></div>
+<div style="margin-top:4px;font-size:13px;color:var(--muted)">{{ m.sub }}</div>
+</li>
+</sc-for>
+</ul>
+</section>
+
+<section aria-labelledby="task-h">
+<h2 id="task-h" style="margin:0 0 4px;font-size:18px;font-weight:600;line-height:1.3">งานตั้งค่า Suricata ใช้มากที่สุด</h2>
+<p style="margin:0 0 16px;color:var(--muted)">ธันวาคม 14 งาน 33 session</p>
+<div style="overflow-x:auto">
+<table style="width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums">
+<thead><tr style="text-align:left;font-size:13px;color:var(--muted)"><th scope="col" style="font-weight:500;padding:0 12px 6px 0">งาน</th><th scope="col" style="font-weight:500;padding:0 12px 6px 0;text-align:right">Session</th><th scope="col" style="font-weight:500;padding:0 0 6px 0;text-align:right">ค่าใช้จ่าย</th></tr></thead>
+<tbody>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:8px 12px 8px 0"><span style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" data-lamp style="color:var(--done);width:8px;height:8px;border-radius:50%;flex:none;background:var(--done)"></span>ตั้งค่า Suricata ใน lab</span></td><td style="padding:8px 12px 8px 0;text-align:right">5</td><td style="padding:8px 0;text-align:right">$3.62</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:8px 12px 8px 0"><span style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" data-lamp style="color:var(--accent);width:8px;height:8px;border-radius:50%;flex:none;background:var(--accent);animation:lamp 2.4s ease-in-out infinite"></span>เขียน Sigma rule จาก log ตัวอย่าง</span></td><td style="padding:8px 12px 8px 0;text-align:right">3</td><td style="padding:8px 0;text-align:right">$2.03</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:8px 12px 8px 0"><span style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" data-lamp style="color:var(--ok);width:8px;height:8px;border-radius:50%;flex:none;background:var(--ok)"></span>สรุปเปเปอร์ RAG chunking 3 ฉบับ</span></td><td style="padding:8px 12px 8px 0;text-align:right">3</td><td style="padding:8px 0;text-align:right">$1.15</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:8px 12px 8px 0"><span style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" data-lamp style="color:var(--accent);width:8px;height:8px;border-radius:50%;flex:none;background:var(--accent);animation:lamp 2.4s ease-in-out infinite"></span>Refactor auth module to JWT</span></td><td style="padding:8px 12px 8px 0;text-align:right">3</td><td style="padding:8px 0;text-align:right">$0.71</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:8px 12px 8px 0"><span style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" data-lamp style="color:var(--done);width:8px;height:8px;border-radius:50%;flex:none;background:var(--done)"></span>แปล README เป็นภาษาไทย</span></td><td style="padding:8px 12px 8px 0;text-align:right">2</td><td style="padding:8px 0;text-align:right">$0.38</td></tr>
+<tr style="border-top:1px solid var(--hair)"><td style="padding:8px 12px 8px 0;color:var(--muted)">อีก 9 งาน</td><td style="padding:8px 12px 8px 0;text-align:right;color:var(--muted)">17</td><td style="padding:8px 0;text-align:right;color:var(--muted)">$4.39</td></tr>
+<tr style="border-top:1px solid var(--ink)"><td style="padding:8px 12px 8px 0;font-weight:600">รวม</td><td style="padding:8px 12px 8px 0;text-align:right;font-weight:600">33</td><td style="padding:8px 0;text-align:right;font-weight:600">$12.28</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</div>
+<p style="margin:0;font-size:13px;color:var(--muted)">ตัวเลขในหน้านี้เป็นตัวอย่างสำหรับออกแบบ</p>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1380},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { day: 13, group: 'model' };
+  }
+  renderVals() {
+    const s = this.state;
+    const L = {
+      need: { bg: 'var(--accent)', lb: '2px solid var(--accent)', an: 'lamp 2.4s ease-in-out infinite' },
+      run: { bg: 'var(--ok)', lb: '2px solid var(--ok)', an: 'none' },
+      hold: { bg: 'var(--warn)', lb: '2px solid var(--warn)', an: 'none' },
+      done: { bg: 'var(--done)', lb: '2px solid var(--done)', an: 'none' }
+    };
+    const tasks = [
+      { name: 'Refactor auth module to JWT', sub: 'w2 ขออนุมัติคำสั่ง', lamp: 'need' },
+      { name: 'สรุปเปเปอร์ RAG chunking 3 ฉบับ', sub: 'ทำงานอยู่ 1 session', lamp: 'run' },
+      { name: 'เขียน Sigma rule จาก log ตัวอย่าง', sub: 'หยุดที่ budget ของงาน', lamp: 'need' },
+      { name: 'ตั้งค่า Suricata ใน lab', sub: 'เสร็จเมื่อวาน', lamp: 'done' },
+      { name: 'แปล README เป็นภาษาไทย', sub: 'เสร็จ 3 ธ.ค.', lamp: 'done' }
+    ].map((t) => Object.assign({}, t, L[t.lamp]));
+    const vals = [0.42, 2.18, 3.05, 1.47, 4.62, 2.73, 0.96, 0.31, 3.38, 2.09, 4.96, 1.12, 2.25, 1.86];
+    const counts = [1, 3, 4, 2, 5, 3, 1, 1, 4, 3, 6, 2, 3, 3];
+    const dates = [22, 23, 24, 25, 26, 27, 28, 29, 30, 1, 2, 3, 4, 5];
+    const mon = (i) => (i < 9 ? 'พ.ย.' : 'ธ.ค.');
+    const days = vals.map((v, i) => {
+      const on = i === s.day;
+      return {
+        d: String(dates[i]),
+        h: (v / 5.5 * 100).toFixed(1) + '%',
+        c: on ? 'var(--ink)' : 'var(--line-strong)',
+        w: on ? '600' : '400',
+        tc: on ? 'var(--ink)' : 'var(--muted)',
+        on,
+        aria: dates[i] + ' ' + mon(i) + ' ใช้ $' + v.toFixed(2),
+        pick: () => this.setState({ day: i })
+      };
+    });
+    const i = s.day;
+    const v = vals[i];
+    const readout = dates[i] + ' ' + mon(i) + (i === 13 ? ' วันนี้' : '') + ' ใช้เทียบเท่า $' + v.toFixed(2) + ' จาก ' + counts[i] + ' งาน';
+    const G = {
+      model: {
+        title: 'Opus 5.5 คิดเป็น 55% ของเดือนนี้',
+        lead: 'ค่าใช้จ่ายของ Opus ส่วนใหญ่มาจาก output ของ Planner และ orchestrator',
+        rows: [
+          ['Opus 5.5', 6.71, 'Planner $2.66 จาก 19 ร่าง, orchestrator $4.05 จาก 9 session, cache 72% ของ input'],
+          ['Sonnet 5.5', 5.32, '22 session, cache 76% ของ input'],
+          ['Haiku 5.5', 0.25, 'งานเบาช่วงที่ Ollama ไม่พร้อม 2 ธ.ค.'],
+          ['Ollama', 0, '412K token บนเครื่อง ตั้งชื่องาน สรุป workspace ย่อ report และ local-helper 2 session']
+        ]
+      },
+      agent: {
+        title: 'orchestrator ใช้ 33% ของเดือนนี้',
+        lead: 'Planner อยู่อันดับสาม เฉลี่ย $0.14 ต่อร่าง',
+        rows: [
+          ['orchestrator', 4.05, '9 session, Opus 5.5'],
+          ['coder', 2.94, '9 session, Sonnet 5.5'],
+          ['Planner', 2.66, '19 ร่าง, Opus 5.5'],
+          ['researcher', 1.61, '6 session, Sonnet 5.5'],
+          ['reviewer', 0.52, '3 session, Sonnet 5.5'],
+          ['assistant และ writer', 0.25, '4 session, Sonnet 5.5'],
+          ['งานเบา', 0.25, 'Haiku 5.5 ช่วงที่ Ollama ไม่พร้อม'],
+          ['local-helper', 0, '2 session บน Ollama']
+        ]
+      }
+    };
+    const g = G[s.group];
+    const max = g.rows[0][1];
+    const bars = g.rows.map((r) => ({ label: r[0], cost: '$' + (r[1] === 0 ? '0' : r[1].toFixed(2)), w: Math.round(r[1] / max * 100) + '%', sub: r[2] }));
+    const grps = [['model', 'Model'], ['agent', 'Agent']].map(([id, label]) => {
+      const on = s.group === id;
+      return { label, on, bg: on ? 'var(--ink)' : 'transparent', fg: on ? 'var(--on-ink)' : 'var(--ink)', pick: () => this.setState({ group: id }) };
+    });
+    return { theme: this.props.theme ?? 'dark', tasks, days, readout, bars, grps, grpTitle: g.title, grpLead: g.lead };
+  }
+}
+</script>
+</body>
+</html>
