@@ -1,0 +1,35 @@
+import type { Logger } from 'pino';
+import type { AppConfig } from './config.ts';
+import type { Db } from './db/client.ts';
+import type { EventsHub } from './services/events-hub.ts';
+import type { HealthService } from './services/health.ts';
+import type { ModelsService } from './services/models.ts';
+import type { OllamaClient } from './services/ollama.ts';
+import type { RunnerHub } from './services/runner-hub.ts';
+import type { SettingsService } from './services/settings.ts';
+import type { TasksService } from './services/tasks.ts';
+import type { UsageService } from './services/usage.ts';
+import type { WorkspacesService } from './services/workspaces.ts';
+
+/** Everything the servers and routes need, built once in createHarness(). */
+export type AppContext = {
+  config: AppConfig;
+  log: Logger;
+  db: Db;
+  models: ModelsService;
+  settings: SettingsService;
+  runner: RunnerHub;
+  events: EventsHub;
+  ollama: OllamaClient;
+  health: HealthService;
+  workspaces: WorkspacesService;
+  tasks: TasksService;
+  usage: UsageService;
+};
+
+declare module 'fastify' {
+  interface FastifyContextConfig {
+    /** Reachable without a session cookie. */
+    public?: boolean;
+  }
+}

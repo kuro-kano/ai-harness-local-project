@@ -1,0 +1,45 @@
+import type { SessionStatus, TaskStatus } from './enums.ts';
+
+/**
+ * Status lamps (DESIGN.md "UI/UX design", IEC 60073 colours):
+ * need = blue, slow blink (needs you) · run = green · hold = amber · err = red ·
+ * queue = hollow ring (not started) · done = grey.
+ */
+export type Lamp = 'need' | 'run' | 'hold' | 'err' | 'queue' | 'done';
+
+export const LAMPS: readonly Lamp[] = ['need', 'run', 'hold', 'err', 'queue', 'done'];
+
+export function sessionLamp(status: SessionStatus): Lamp {
+  switch (status) {
+    case 'waiting':
+      return 'need';
+    case 'running':
+    case 'idle':
+      return 'run';
+    case 'interrupted':
+    case 'limited':
+      return 'hold';
+    case 'error':
+      return 'err';
+    case 'queued':
+      return 'queue';
+    case 'done':
+      return 'done';
+  }
+}
+
+/** A planning task is blue once its plan waits for confirmation, green while the Planner drafts. */
+export function taskLamp(status: TaskStatus, hasProposedPlan: boolean): Lamp {
+  switch (status) {
+    case 'waiting':
+      return 'need';
+    case 'planning':
+      return hasProposedPlan ? 'need' : 'run';
+    case 'running':
+    case 'idle':
+      return 'run';
+    case 'done':
+    case 'cancelled':
+      return 'done';
+  }
+}

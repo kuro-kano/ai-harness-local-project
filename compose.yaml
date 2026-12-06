@@ -1,0 +1,41 @@
+name: harness
+services:
+  app:
+    build: { context: ., dockerfile: apps/app/Dockerfile }
+    ports: ["127.0.0.1:${HARNESS_PORT:-3000}:3000"]   # 3001 ไม่ publish
+    # ไม่ใช้ env_file: แต่ละค่าจาก .env ถูกส่งเข้ามาทีละตัวด้านล่าง CLAUDE_CODE_OAUTH_TOKEN จึงไปถึงแค่ runner
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}   # โหมด API key เท่านั้น
+      HARNESS_PASSWORD: ${HARNESS_PASSWORD}
+      SESSION_SECRET: ${SESSION_SECRET}
+      RUNNER_SECRET: ${RUNNER_SECRET}
+      OLLAMA_URL: http://host.docker.internal:11434
+      TZ: Asia/Bangkok
+    volumes: ["./data:/data", "./config:/config", "./agents:/agents"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [internal, public]
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+  runner:
+    build: { context: ., dockerfile: apps/runner/Dockerfile }
+    environment:   # ไม่มี ANTHROPIC_API_KEY
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN}   # โหมด subscription
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+      APP_INTERNAL_URL: ws://app:3001/internal
+      RUNNER_SECRET: ${RUNNER_SECRET}
+      CLAUDE_CONFIG_DIR: /sessions
+      TZ: Asia/Bangkok
+    volumes: ["./workspaces:/workspaces", "./sessions:/sessions"]
+    networks: [internal, public]   # P5: internal + egress เท่านั้น
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 4g
+    pids_limit: 512
+    restart: unless-stopped
+    depends_on: [app]
+networks:
+  internal: { internal: true }
+  public: {}

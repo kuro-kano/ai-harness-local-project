@@ -1,0 +1,135 @@
+import type { ReactNode } from 'react';
+import { sessionLamp } from '@harness/shared';
+import type { Lamp as LampKind, SessionDto, TaskDetail } from '@harness/shared';
+import { modelLabel } from '@/lib/format.ts';
+import { cn } from '@/lib/utils.ts';
+import { Lamp } from './lamp.tsx';
+
+export const PLANNER_NODE = 'planner';
+
+const SESSION_STATUS_TEXT: Record<SessionDto['status'], string> = {
+  queued: 'ยังไม่เริ่ม',
+  running: 'ทำงานอยู่',
+  waiting: 'รอคุณ',
+  idle: 'รอ report',
+  limited: 'รอ limit ของ plan reset',
+  done: 'เสร็จแล้ว',
+  error: 'ผิดพลาด',
+  interrupted: 'ถูกขัดจังหวะ',
+};
+
+function plannerState(detail: TaskDetail): { lamp: LampKind; text: string } {
+  const { task, plan } = detail;
+  if (task.status === 'planning') {
+    return plan?.status === 'proposed' ? { lamp: 'need', text: 'รอคุณยืนยัน' } : { lamp: 'run', text: 'กำลังร่างแผน' };
+  }
+  if (plan) return { lamp: 'done', text: `แผน v${plan.version}` };
+  return { lamp: 'done', text: 'ข้าม Planner' };
+}
+
+function Node({
+  label,
+  sub,
+  lamp,
+  selected,
+  onSelect,
+}: {
+  label: ReactNode;
+  sub: string;
+  lamp: LampKind;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const notStarted = lamp === 'queue';
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onSelect}
+      className={cn(
+        'flex min-h-[52px] cursor-pointer items-center gap-2.5 rounded-[10px] bg-surface py-1.5 pr-4 pl-3 text-left',
+        notStarted ? 'border border-dashed border-line-strong' : 'border border-line',
+        selected && 'border-2 border-solid border-ink',
+      )}
+    >
+      <Lamp lamp={lamp} />
+      <span className="flex flex-col leading-[1.45]">
+        <span>{label}</span>
+        <span className="text-small text-muted">{sub}</span>
+      </span>
+    </button>
+  );
+}
+
+/**
+ * Planner → main → workers as a single-line diagram (DESIGN.md "Session line"). Dashed
+ * wires and borders mean the session has not started.
+ */
+export function SessionLine({
+  detail,
+  selected,
+  onSelect,
+}: {
+  detail: TaskDetail;
+  selected: string;
+  onSelect: (id: string) => void;
+}) {
+  const main = detail.sessions.find((s) => s.role === 'main');
+  const workers = detail.sessions.filter((s) => s.role === 'worker');
+  const planner = plannerState(detail);
+
+  const sessionNode = (s: SessionDto, name: string) => (
+    <Node
+      key={s.id}
+      label={
+        <>
+          <strong>{name}</strong> {s.agent}
+        </>
+      }
+      sub={s.status === 'queued' || s.status === 'running' ? `${modelLabel(s.model)}${s.effort ? `, effort ${s.effort}` : ''}` : SESSION_STATUS_TEXT[s.status]}
+      lamp={sessionLamp(s.status)}
+      selected={selected === s.id}
+      onSelect={() => onSelect(s.id)}
+    />
+  );
+
+  return (
+    <section aria-label="Session ของงานนี้" className="overflow-x-auto border-b border-hair px-8 pt-1 pb-5">
+      <div className="flex w-max items-center">
+        <Node
+          label={<span className="font-semibold">Planner</span>}
+          sub={planner.text}
+          lamp={planner.lamp}
+          selected={selected === PLANNER_NODE}
+          onSelect={() => onSelect(PLANNER_NODE)}
+        />
+        <span aria-hidden="true" className="wire-h w-10" />
+        {main ? (
+          sessionNode(main, 'main')
+        ) : (
+          <div className="flex min-h-[52px] items-center gap-2.5 rounded-[10px] border border-dashed border-line-strong bg-surface py-1.5 pr-4 pl-3">
+            <Lamp lamp="queue" />
+            <span className="flex flex-col leading-[1.45]">
+              <strong>main</strong>
+              <span className="text-small text-muted">เริ่มหลังยืนยันแผน</span>
+            </span>
+          </div>
+        )}
+        {workers.length > 0 ? (
+          <>
+            <span aria-hidden="true" className="wire-h w-6" />
+            <div className="relative flex flex-col gap-2.5">
+              {workers.length > 1 ? <span aria-hidden="true" className="wire-v absolute top-[26px] bottom-[26px] left-0" /> : null}
+              {workers.map((w) => (
+                <div key={w.id} className="flex items-center">
+                  <span aria-hidden="true" className="wire-h w-7" />
+                  {sessionNode(w, w.key ?? 'worker')}
+                </div>
+              ))}
+            </div>
+          </>
+        ) : null}
+      </div>
+    </section>
+  );
+}

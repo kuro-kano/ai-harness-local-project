@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest';
+import { Plan, Report, countWords, findDependencyCycle, validatePlan } from '../src/index.ts';
+import type { PlanValidationContext } from '../src/index.ts';
+
+const basePlan = (): Plan => ({
+  title: 'Refactor auth module to JWT',
+  summary_th: 'researcher เทียบไลบรารีก่อน จากนั้น coder แก้โค้ด',
+  mode: 'orchestrated',
+  main: { agent: 'orchestrator', model: 'claude-opus-5-5', effort: 'high', budget_usd: 0.6, prompt: 'Do it.' },
+  workers: [
+    {
+      key: 'w1',
+      agent: 'researcher',
+      model: 'claude-sonnet-5-5',
+      effort: 'medium',
+      budget_usd: 0.4,
+      brief: 'Compare libraries.',
+      depends_on: [],
+      run: 'auto',
+    },
+    {
+      key: 'w2',
+      agent: 'coder',
+      model: 'claude-sonnet-5-5',
+      effort: 'high',
+      budget_usd: 0.6,
+      brief: 'Implement.',
+      depends_on: ['w1'],
+      run: 'auto',
+    },
+  ],
+  questions: [],
+  assumptions: ['Redis stays'],
+});
+
+const ctx: PlanValidationContext = {
+  agents: [
+    { name: 'orchestrator', role: 'main' },
+    { name: 'researcher', role: 'worker' },
+    { name: 'coder', role: 'both' },
+  ],
+  modelIds: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+  maxWorkers: 5,
+  taskBudgetCapUsd: 2,
+};
+
+describe('Plan schema', () => {
+  it('accepts a complete plan', () => {
+    expect(Plan.parse(basePlan())).toEqual(basePlan());
+  });
+
+  it('rejects extra properties on any object (additionalProperties: false)', () => {
+    expect(Plan.safeParse({ ...basePlan(), extra: 1 }).success).toBe(false);
+    const p = basePlan();
+    expect(Plan.safeParse({ ...p, main: { ...p.main, notes: 'x' } }).success).toBe(false);
+  });
+
+  it('rejects missing required fields', () => {
+    const { assumptions: _omit, ...rest } = basePlan();
+    expect(Plan.safeParse(rest).success).toBe(false);
+  });
+
+  it('rejects an unknown effort', () => {
+    const p = basePlan();
+    expect(Plan.safeParse({ ...p, main: { ...p.main, effort: 'extreme' } }).success).toBe(false);
+  });
+});
+
+describe('validatePlan', () => {
+  it('passes a valid plan', () => {
+    expect(validatePlan(basePlan(), ctx)).toEqual([]);
+  });
+
+  it('checks the title length', () => {
+    expect(validatePlan({ ...basePlan(), title: 'x'.repeat(61) }, ctx)).toContain('title is longer than 60 characters');
+  });
+
+  it('checks agents and their roles', () => {
+    const p = basePlan();
+    p.main.agent = 'researcher';
+    p.workers[0]!.agent = 'ghost';
+    p.workers[1]!.agent = 'orchestrator';
+    const errors = validatePlan(p, ctx);
+    expect(errors).toContain('main: agent "researcher" cannot run as main');
+    expect(errors).toContain('w1: agent "ghost" does not exist');
+    expect(errors).toContain('w2: agent "orchestrator" cannot run as a worker');
+  });
+
+  it('checks models against models.yaml', () => {
+    const p = basePlan();
+    p.workers[0]!.model = 'gpt-9';
+    expect(validatePlan(p, ctx)).toContain('w1: model "gpt-9" is not in models.yaml');
+  });
+
+  it('checks duplicate keys, unknown dependencies and cycles', () => {
+    const p = basePlan();
+    p.workers[1]!.key = 'w1';
+    expect(validatePlan(p, ctx)).toContain('worker key "w1" is used more than once');
+
+    const q = basePlan();
+    q.workers[1]!.depends_on = ['w9'];
+    expect(validatePlan(q, ctx)).toContain('w2: depends_on "w9" is not a worker key');
+
+    const r = basePlan();
+    r.workers[0]!.depends_on = ['w2'];
+    expect(validatePlan(r, ctx).some((e) => e.startsWith('depends_on has a cycle'))).toBe(true);
+  });
+
+  it('checks the worker count and the total budget', () => {
+    expect(validatePlan(basePlan(), { ...ctx, maxWorkers: 1 })).toContain('2 workers exceed the maximum of 1');
+    expect(validatePlan(basePlan(), { ...ctx, taskBudgetCapUsd: 1 })).toContain(
+      'total budget $1.60 exceeds the task cap $1.00',
+    );
+  });
+
+  it('checks mode against workers', () => {
+    expect(validatePlan({ ...basePlan(), mode: 'single' }, ctx)).toContain('mode is "single" but workers is not empty');
+    expect(validatePlan({ ...basePlan(), workers: [] }, ctx)).toContain(
+      'mode is "orchestrated" but there are no workers',
+    );
+  });
+});
+
+describe('findDependencyCycle', () => {
+  it('finds a cycle and ignores acyclic graphs', () => {
+    expect(
+      findDependencyCycle([
+        { key: 'a', depends_on: ['b'] },
+        { key: 'b', depends_on: ['c'] },
+        { key: 'c', depends_on: ['a'] },
+      ]),
+    ).toEqual(['a', 'b', 'c', 'a']);
+    expect(
+      findDependencyCycle([
+        { key: 'a', depends_on: [] },
+        { key: 'b', depends_on: ['a'] },
+        { key: 'c', depends_on: ['a', 'b'] },
+      ]),
+    ).toBeNull();
+  });
+});
+
+describe('Report', () => {
+  it('is strict and counts words', () => {
+    const report = { status: 'done', summary: 'All good.', artifacts: ['src/a.ts'], open_issues: [] };
+    expect(Report.parse(report)).toEqual(report);
+    expect(Report.safeParse({ ...report, status: 'ok' }).success).toBe(false);
+    expect(countWords('  one two\nthree ')).toBe(3);
+    expect(countWords('')).toBe(0);
+  });
+});

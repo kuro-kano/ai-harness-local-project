@@ -1,0 +1,123 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { ReactElement } from 'react';
+import { RouterProvider, createMemoryRouter } from 'react-router';
+import { vi } from 'vitest';
+import { SETTINGS_DEFAULTS } from '@harness/shared';
+import type { HealthResponse, Settings, SettingsResponse, UsageSummary } from '@harness/shared';
+import { routes } from '@/App.tsx';
+
+export type FakeRequest = { method: string; path: string; body: unknown };
+type Route = unknown | ((req: FakeRequest) => unknown);
+
+/**
+ * Replaces fetch with fakes keyed by "METHOD /path" (without the /api prefix, query
+ * string optional). Unknown routes answer 404. Returns the list of requests made.
+ */
+export function mockApi(routes: Record<string, Route>): FakeRequest[] {
+  const calls: FakeRequest[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const url = new URL(raw, 'http://localhost:3000');
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      const pathname = url.pathname.replace(/^\/api/, '');
+      const req = { method, path: pathname + url.search, body };
+      calls.push(req);
+      const route = routes[`${method} ${req.path}`] ?? routes[`${method} ${pathname}`];
+      if (route === undefined) return Response.json({ error: { code: 'not_found', message: 'no fake' } }, { status: 404 });
+      const out = typeof route === 'function' ? await (route as (r: FakeRequest) => unknown)(req) : route;
+      return out instanceof Response ? out : Response.json(out);
+    }),
+  );
+  return calls;
+}
+
+export const errorResponse = (status: number, code = 'error', message = 'error') =>
+  Response.json({ error: { code, message } }, { status });
+
+export const me = { authenticated: true as const, expiresAt: Date.now() + 86_400_000 };
+
+export function settingsResponse(values: Partial<Settings> = {}, meta: Partial<SettingsResponse['meta']> = {}): SettingsResponse {
+  return {
+    values: { ...SETTINGS_DEFAULTS, 'setup.completed': true, ...values },
+    meta: {
+      anthropicApiKeySet: false,
+      passwordSource: 'env',
+      writersPerWorkspace: 1,
+      plannerModels: [
+        { id: 'claude-opus-5-5', label: 'Opus 5.5' },
+        { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
+        { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
+      ],
+      ollamaModels: [],
+      ...meta,
+    },
+  };
+}
+
+export function healthResponse(
+  claude: Partial<HealthResponse['claude']> = {},
+  ollama: Partial<HealthResponse['ollama']> = {},
+): HealthResponse {
+  return {
+    checkedAt: Date.now(),
+    runner: { connected: true, connectedAt: Date.now(), runnerVersion: '0.0.0', sdkVersion: '0.3.0' },
+    claude: { mode: 'subscription', state: 'ok', code: 'token_found', authMethod: 'oauth_token', detail: 'token found', ...claude },
+    ollama: {
+      state: 'ok',
+      code: 'ok',
+      url: 'http://host.docker.internal:11434',
+      version: '0.14.2',
+      minVersion: '0.14.0',
+      detail: 'ok',
+      ...ollama,
+    },
+  };
+}
+
+export function usageResponse(overrides: Partial<UsageSummary> = {}): UsageSummary {
+  return {
+    authMode: 'subscription',
+    today: { date: '2026-12-06', costUsd: 0, capUsd: 5 },
+    planLimits: [],
+    ...overrides,
+  };
+}
+
+/** The fakes every signed-in screen needs; pass more to add or override. */
+export function signedInApi(extra: Record<string, Route> = {}): FakeRequest[] {
+  return mockApi({
+    'GET /auth/me': me,
+    'GET /tasks': { tasks: [] },
+    'GET /health': healthResponse(),
+    'GET /usage': usageResponse(),
+    'GET /settings': settingsResponse(),
+    'GET /workspaces': { workspaces: [] },
+    'GET /ollama/models': { models: [] },
+    ...extra,
+  });
+}
+
+export function testQueryClient(): QueryClient {
+  return new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
+}
+
+/** Renders the real routes in a memory router at `path`. */
+export function renderApp(path: string) {
+  const router = createMemoryRouter(routes, { initialEntries: [path] });
+  const user = userEvent.setup();
+  const view = render(
+    <QueryClientProvider client={testQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return { ...view, router, user };
+}
+
+export function renderWithClient(ui: ReactElement) {
+  return render(<QueryClientProvider client={testQueryClient()}>{ui}</QueryClientProvider>);
+}

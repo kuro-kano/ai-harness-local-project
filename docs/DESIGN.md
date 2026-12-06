@@ -263,12 +263,14 @@ UI ออกแบบเป็นแผงควบคุม: ไฟสถาน
 | Agents | รายการ agent, แก้ AGENT.md ใน Monaco พร้อม validate |
 | Workspaces | สร้าง/ลบ, ดู summary, แก้ `CLAUDE.md` |
 | Usage | การใช้ limit 5 ชั่วโมงและรายสัปดาห์, เดือนนี้, กราฟ 14 วัน, แยกตาม model หรือ agent, แยกตามงาน, token ที่อ่านจาก cache, token ของ Ollama |
-| Settings | Claude auth (subscription หรือ API key), budget, Planner effort, concurrency, Ollama models, MCP servers, theme, รหัสผ่าน |
+| Settings | Claude auth (subscription หรือ API key), budget, Planner effort, concurrency, Ollama models, MCP servers, theme, รหัสผ่าน (อ่านอย่างเดียว: มาจาก `HARNESS_PASSWORD` ใน `.env` แก้แล้ว restart) และ Writer ต่อ workspace (อ่านอย่างเดียว: 1 เพราะ write lock อาศัยค่านี้) |
 | First-run | เช็ค Claude auth และ Ollama, เลือก Ollama model, สร้าง workspace แรก |
+
+**Health ของ Claude**: โหมด subscription ถาม runner ให้รัน `claude auth status` ซึ่งตอบ `authMethod: "oauth_token"` เมื่อมี `CLAUDE_CODE_OAUTH_TOKEN` แต่ไม่ได้ตรวจว่า token ใช้ได้จริง (token ปลอมก็ได้ `loggedIn: true`) UI จึงเขียนว่า "token found; validity is confirmed at the first session" (ภาษาไทยในหน้าจอ: "พบ token จะรู้ว่าใช้ได้จริงเมื่อเริ่ม session แรก") โหมด API key ยิง `GET /v1/models` ด้วย key จริงเพิ่ม ส่วน Ollama ใช้ `GET /api/version` และเตือนเมื่อต่ำกว่า 0.14.0 ตั้งแต่ P1 เมื่อ session จริงล้มด้วย auth error ให้ health ของ Claude เป็นสีแดงจนกว่าจะมี session ที่สำเร็จครั้งถัดไป
 
 Task view:
 
-- **Rail ซ้าย**: ปุ่มงานใหม่ งานล่าสุดอยู่บน แต่ละงานมีไฟสถานะและบรรทัดสถานะ ล่างสุดคือ Agents, Usage, Settings, การใช้ limit 5 ชั่วโมงและรายสัปดาห์ (โหมด API key แสดง budget วันนี้แทน) และสถานะ Claude กับ Ollama
+- **Rail ซ้าย**: ปุ่มงานใหม่ งานล่าสุดอยู่บน แต่ละงานมีไฟสถานะและบรรทัดสถานะ ล่างสุดคือ Agents, Usage, Settings, meter ตามโหมด auth (โหมด subscription: การใช้ limit 5 ชั่วโมงและรายสัปดาห์ · โหมด API key: ค่าใช้จ่ายวันนี้เทียบ budget ต่อวัน) และสถานะ Claude กับ Ollama
 - **หัวงาน**: ชื่องาน คำขอแบบย่อ workspace ค่าใช้จ่ายของงานเทียบ budget ปุ่มหยุดงาน และปุ่มซ่อนแผงรายละเอียด
 - **Session line**: แถวบนสุดวาด Planner → main → workers แต่ละ node มีไฟสถานะและบรรทัดสถานะ เส้นประคือยังไม่เริ่ม กด node เพื่อเปิด transcript และรายละเอียดของ session นั้น
 - **Transcript**: ข้อความ stream แบบ real-time, tool call เป็นแถวบรรทัดเดียว (`Read src/auth.ts`, `Bash npm test`) กดเพื่อดู input และ output, จุดสีขึ้นเฉพาะแถวที่รอคุณหรือ error, mailbox (prompt จาก parent, progress, report) เป็นแถวตามเวลา
@@ -284,7 +286,7 @@ Task view:
 | --- | --- | --- |
 | น้ำเงิน กะพริบช้า | ต้องการคุณ: แผนรอยืนยัน, approval, คำถาม, งบหมด | session `waiting`, task `waiting`, task `planning` ที่มีแผนรอยืนยัน |
 | เขียว | ทำงานอยู่ หรือว่างรอ report | session `running`, `idle`, task `running`, `idle`, `planning` ระหว่างร่าง |
-| อำพัน | ถูกขัดจังหวะ หรือรอ limit ของ plan reset (limited) | session `interrupted` |
+| อำพัน | ถูกขัดจังหวะ หรือรอ limit ของ plan reset (limited) | session `interrupted`, `limited` |
 | แดง | ผิดพลาด | session `error` |
 | วงกลวง | ยังไม่เริ่ม | session `queued` |
 | เทา | เสร็จ | session `done`, task `done`, `cancelled` |
@@ -331,12 +333,12 @@ Task view:
 
 | ตาราง | field หลัก |
 | --- | --- |
-| `tasks` | id, title, workspace\_id, status (planning/running/waiting/idle/done/cancelled), budget\_cap\_usd, planner\_effort (xhigh/high), created\_at |
+| `tasks` | id, title, request (ข้อความที่ user พิมพ์ตอน New task แสดงเป็นคำขอแบบย่อในหัวงาน และใช้ได้แม้ข้าม Planner), workspace\_id, status (planning/running/waiting/idle/done/cancelled), budget\_cap\_usd, planner\_effort (xhigh/high), created\_at |
 | `planner_turns` | id, task\_id, role (user/assistant), content, plan\_id, created\_at |
 | `plans` | id, task\_id, version, json, edited\_json, status (proposed/approved/superseded/cancelled), created\_at |
-| `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash, created\_at |
+| `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama/mock: mock ใช้ใน test เท่านั้น), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash, created\_at |
 | `events` | id, session\_id, seq, type, payload\_json, created\_at (SDK message ที่ normalize แล้ว ไม่เก็บ delta) |
-| `mailbox` | id, task\_id, from\_session, to\_session, type (brief/instruction/report/question/answer/approval\_result), body\_json, delivered\_at |
+| `mailbox` | id, task\_id, from\_session, to\_session, type (brief/instruction/report/question/answer/approval\_result), body\_json, created\_at, delivered\_at |
 | `approvals` | id, session\_id, kind (tool/question/plan\_delta/budget), request\_json, decision\_json, created\_at, decided\_at |
 | `permission_rules` | id, agent, rule, decision (allow/deny), created\_at |
 | `usage` | id, task\_id, session\_id (ว่าง = Planner หรือ local job), provider, model, input, cache\_write\_5m, cache\_write\_1h, cache\_read, output, web\_searches, cost\_usd (โหมด subscription = ราคาเทียบ API), created\_at |
@@ -351,6 +353,7 @@ Task view:
 | Endpoint | หน้าที่ |
 | --- | --- |
 | `POST /api/auth/login`, `POST /api/auth/logout` | รหัสผ่าน → cookie |
+| `GET /api/auth/me` | เช็คว่า cookie ยังใช้ได้ (UI ใช้ตัดสินว่าจะแสดงหน้า login หรือไม่) |
 | `POST /api/tasks` | สร้าง task แล้วเริ่ม Planner (หรือข้าม) |
 | `GET /api/tasks`, `GET /api/tasks/:id` | รายการ / รายละเอียด + session tree + usage |
 | `POST /api/tasks/:id/stop`, `POST /api/tasks/:id/done` | หยุด / ปิด task |
@@ -362,15 +365,16 @@ Task view:
 | `POST /api/approvals/:id` | ตอบการ์ด approval, question, plan delta, budget |
 | `GET/PUT /api/agents/:name`, `GET/POST/DELETE /api/workspaces` | จัดการ agent และ workspace |
 | `GET /api/usage`, `GET/PUT /api/settings`, `GET /api/health` | อื่นๆ |
+| `GET /api/ollama/models` | รายการ model จาก `GET /api/tags` ของ Ollama ให้ first-run และ Settings เลือก |
 | `WS /ws` | `task.updated`, `session.updated`, `session.event`, `session.delta`, `plan.updated`, `approval.created`, `approval.resolved`, `usage.updated` |
 
 ### runner ↔ app
 
-runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` แล้วคุยแบบ JSON-RPC 2.0 สองทาง (port 3001 อยู่ใน Docker network เท่านั้น)
+runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `Authorization: Bearer`) แล้วคุยแบบ JSON-RPC 2.0 สองทาง (port 3001 อยู่ใน Docker network เท่านั้น) app ถือ runner ได้ทีละตัว ถ้า runner ตัวใหม่ต่อเข้ามาด้วย secret ที่ถูก app ปิด socket เก่าแล้วใช้ตัวใหม่แทน เพื่อให้ reconnect หลัง socket ค้างครึ่งทาง (half-open) ทำงานได้
 
 | ทิศทาง | Method |
 | --- | --- |
-| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.close(id)`, `workspace.create(name)`, `workspace.scan(name)` |
+| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.close(id)`, `workspace.create(name)`, `workspace.scan(name)`, `auth.status()` (รัน `claude auth status` ให้ `/api/health`) |
 | runner → app (แจ้ง) | `runner.hello(liveSessionIds)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype)` |
 | runner → app (รอคำตอบ) | `permission.request(id, toolName, input, suggestions)` จาก `canUseTool`, `harness.call(id, tool, args)` จาก harness tools |
 
@@ -407,7 +411,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` แล้
 
 | ภัย | กันด้วย |
 | --- | --- |
-| เว็บอื่นยิง `localhost:3000` ผ่าน browser (CSRF, DNS rebinding) | รหัสผ่าน, cookie `HttpOnly` + `SameSite=Strict`, ตรวจ `Host` (localhost/127.0.0.1) และ `Origin` ทุก request ที่ไม่ใช่ GET และตอนเปิด WebSocket |
+| เว็บอื่นยิง `localhost:3000` ผ่าน browser (CSRF, DNS rebinding) | รหัสผ่าน, cookie `HttpOnly` + `SameSite=Strict`, ตรวจ `Host` (localhost/127.0.0.1/::1) และ `Origin` ทุก request ที่ไม่ใช่ GET/HEAD และตอนเปิด WebSocket โดย `Origin` ต้องเท่ากับ `http://<Host>` ทุกตัวอักษร (กันหน้าเว็บจาก port อื่นบน localhost ด้วย และใช้ได้กับทุก `HARNESS_PORT`) ส่วน Vite proxy ตอน dev ห้ามตั้ง `changeOrigin` เพื่อให้ Host กับ Origin ยังตรงกัน |
 | agent ขโมย credential | โหมด API key: key อยู่ใน `app` เท่านั้น runner ได้ session token ที่ใช้ได้เฉพาะ Gateway ภายใน Docker network และถูก budget ครอบ โหมด subscription: `CLAUDE_CODE_OAUTH_TOKEN` อยู่ใน env ของ runner เท่านั้น และ `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` ตัด token ออกจาก env ของ Bash, hooks และ MCP stdio |
 | ใช้ plan ผิดเงื่อนไข | ใช้คนเดียวบนเครื่องตัวเอง ไม่เปิดให้คนอื่น login หรือใช้งานผ่าน harness และให้ request ของ Claude ทุกตัวผ่าน Claude Code (Agent SDK) ไม่เรียก API ตรงด้วย OAuth token |
 | agent แก้ไฟล์นอกงาน | runner mount แค่ `workspaces/` และ `sessions/` |
@@ -424,7 +428,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` แล้
 | `workspaces/` | – | rw |
 | `sessions/` (transcript ของ SDK) | – | rw |
 
-**Image**: ทั้งสองใช้ `node:24-bookworm-slim` (Debian ไม่ใช่ Alpine เพื่อเลี่ยงปัญหา binary ของ Claude Code บน musl) runner เพิ่ม git, python3, pip, venv, build-essential, ripgrep, jq, curl, unzip และ git identity ของ agent ส่วน agent ติดตั้ง package ได้เฉพาะใน workspace (ไม่มีสิทธิ์ root)
+**Image**: ทั้งสองใช้ `node:24-bookworm-slim` (Debian ไม่ใช่ Alpine เพื่อเลี่ยงปัญหา binary ของ Claude Code บน musl) runner เพิ่ม git, python3, pip, venv, build-essential, ripgrep, jq, curl, unzip, ca-certificates (curl และ git ผ่าน HTTPS ใช้ไม่ได้ถ้าไม่มี เพราะติดตั้งแบบ `--no-install-recommends`), tzdata และ git identity ของ agent ส่วน agent ติดตั้ง package ได้เฉพาะใน workspace (ไม่มีสิทธิ์ root)
 
 **Windows**
 
@@ -504,7 +508,8 @@ HARNESS_PORT=3000
 | ทำต่อเองเมื่อ limit reset | เปิด | session ที่ `limited` กลับเข้าคิว |
 | Worker สูงสุดต่อแผน | 5 |  |
 | Session ที่รันพร้อมกัน | 3 | ลดเป็น 2 ถ้าชน limit บ่อย |
-| Writer ต่อ workspace | 1 | session ที่มี Write, Edit, NotebookEdit หรือ Bash |
+| Writer ต่อ workspace | 1 | session ที่มี Write, Edit, NotebookEdit หรือ Bash อ่านอย่างเดียวใน Settings เพราะ write lock อาศัยค่านี้ |
+| รหัสผ่าน | `HARNESS_PASSWORD` ใน `.env` | อ่านอย่างเดียวใน Settings แก้ใน `.env` แล้ว restart (cookie เดิมใช้ไม่ได้ทันที) |
 | Auto-compact window | 200,000 tokens | ต่ำสุด 100,000 |
 | ปิด input ของ session ที่ว่าง | 10 นาที | resume จาก transcript ได้ |
 | Ollama model สำหรับ local job | เลือกตอน first-run จาก model ที่ pull ไว้ |  |
@@ -574,7 +579,7 @@ You are building "Harness", a single-user local AI agent platform. docs/DESIGN.m
 
 Phase 0: skeleton. No agent logic yet.
 
-Fixed stack: TypeScript everywhere, Node 24 LTS, pnpm workspaces.
+Fixed stack: TypeScript 6.0.3 everywhere (pinned: typescript-eslint does not support TypeScript 7.0), Node 24 LTS, pnpm workspaces.
 - apps/app: Fastify. Port 3000 serves the UI and /api; port 3001 is internal-only (gateway /v1/* and the runner channel /internal). @fastify/websocket, SQLite via Drizzle ORM with drizzle-kit migrations applied at startup, pino logs.
 - apps/web: React + Vite + Tailwind + shadcn/ui + lucide, TanStack Query + Zustand, fonts from @fontsource (IBM Plex Sans, IBM Plex Sans Condensed, IBM Plex Sans Thai, IBM Plex Mono), design tokens from DESIGN.md "UI/UX design" as CSS variables for light and dark. apps/app serves the built files.
 - apps/runner: future host of @anthropic-ai/claude-agent-sdk (pin an exact version). For now it connects to APP_INTERNAL_URL with RUNNER_SECRET, speaks JSON-RPC 2.0 in both directions, reconnects with backoff and sends runner.hello.
@@ -584,8 +589,8 @@ Deliverables:
 1. compose.yaml, both Dockerfiles (node:24-bookworm-slim; the runner image adds the toolbox listed in DESIGN.md) and .env.example, exactly as in DESIGN.md "Security & Docker". Also a .gitignore that ignores .env, node_modules, build output and the contents of data/, workspaces/ and sessions/, and a .gitkeep in data/, config/, agents/, workspaces/ and sessions/ so those bind-mount folders exist and belong to my user before the first docker compose up.
 2. Every table from DESIGN.md with migrations; settings seeded from "Defaults & configuration"; config/models.yaml seeded from DESIGN.md.
 3. Security: password login (HARNESS_PASSWORD, timing-safe compare, rate-limited), signed HttpOnly SameSite=Strict cookie, Host header allowlist, Origin check on every non-GET request and on the WebSocket upgrade.
-4. Model Gateway skeleton on port 3001 with the mock provider (deterministic SSE stream that includes usage). /api/health checks Claude auth through the runner (claude auth status: authMethod oauth_token in subscription mode; in API-key mode also GET /v1/models with the real key), and Ollama with GET /api/version (show a warning below 0.14.0, the first release with the Anthropic-compatible API).
-5. UI shell per DESIGN.md "UI/UX design" (if docs/ui/ holds the Harness UI mockups, match their layout and copy): login page, left rail (tasks with status lamps, daily budget, Anthropic and Ollama status), Task view frame (header, session line, transcript, details panel) with empty states, Settings page backed by the settings table, first-run wizard (health checks, Ollama models from /api/tags, first workspace created by the runner).
+4. Model Gateway skeleton on port 3001 with the mock provider (deterministic SSE stream that includes usage). /api/health checks Claude auth through the runner (auth.status RPC runs claude auth status: authMethod oauth_token in subscription mode, shown as "token found; validity is confirmed at the first session" because the command does not validate the token; in API-key mode also GET /v1/models with the real key), and Ollama with GET /api/version (show a warning below 0.14.0, the first release with the Anthropic-compatible API).
+5. UI shell per DESIGN.md "UI/UX design" (if docs/ui/ holds the Harness UI mockups, match their layout and copy): login page, left rail (tasks with status lamps, meters by auth mode: 5-hour and weekly plan limits in subscription mode, today's spend against the daily budget in API-key mode, Anthropic and Ollama status), Task view frame (header, session line, transcript, details panel) with empty states, Settings page backed by the settings table, first-run wizard (health checks, Ollama models from /api/tags, first workspace created by the runner).
 6. Scripts: dev (hot reload outside Docker), build, lint, typecheck, test (Vitest). Tests never call the real API.
 
 Show me the file tree and plan first, then wait for approval. When done, run typecheck, lint, tests and `docker compose build`, and report the results plus anything in DESIGN.md that looked wrong.
@@ -623,6 +628,8 @@ App:
 - Subscription mode: build the usage ledger from SDK message usage, priced at API rates from models.yaml as an API-equivalent cost. Check session and task caps after each assistant message and interrupt with a budget card when over. Keep plan_limits from rate_limit_event (status, resetsAt, utilization when present, unifiedWindows if the SDK sends it). When the 5-hour window passes the settings threshold, queue new workers instead of starting them. On status rejected, mark sessions limited and resume them after resetsAt if auto-resume is on.
 
 UI: Task view chat with streaming text, collapsible tool rows, approval/question/budget cards, stop and resume; Agents page with Monaco and validation; Workspaces page.
+Health: when a real session fails with an auth error, mark Claude health red until the next successful session.
+CSP: highlighted code needs style-src-attr (or class-based Shiki output); see the TODO in apps/app/src/servers/public.ts.
 Done when: I can ask coder to edit a file, approve a risky Bash command, see the cost in the ledger, hit a tiny budget and get the budget card, then restart both containers and resume the session.
 ```
 
@@ -735,6 +742,8 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
 - ก่อนเปิด egress proxy (P5) agent ใน runner ยังส่งข้อมูลใน workspace ออกเน็ตได้ จึงไม่ควรเก็บ secret จริงใน workspace
 - ราคาใน `models.yaml` ไม่อัปเดตเอง ต้องแก้เมื่อ Anthropic เปลี่ยนราคา
 - Agent SDK pin version ไว้ อัปเดตเมื่อพร้อมแล้วรัน test ก่อนใช้งาน
+- TypeScript pin ที่ 6.0.3 เพราะ typescript-eslint ยังไม่รองรับ TypeScript 7.0
+- `claude auth status` ไม่ได้ตรวจว่า token ใช้ได้จริง health สีเขียวในโหมด subscription จึงแปลว่า "พบ token" เท่านั้น
 - limit ของ plan ใช้ร่วมกับแชตใน claude.ai และ Claude Code แบบ interactive การรันหลาย session พร้อมกันจึงกิน limit 5 ชั่วโมงเร็ว
 - % การใช้ limit มาจาก `rate_limit_event` บาง version ของ SDK ส่งแค่เวลา reset จนกว่าจะใกล้เกณฑ์ หน้าจอจึงอาจแสดงแค่เวลา reset
 - โหมด subscription อิงเงื่อนไขของ Anthropic ที่ให้ Agent SDK ซึ่ง login ด้วย plan นับเข้า limit ของ plan สำหรับการใช้ส่วนตัว ถ้าเงื่อนไขเปลี่ยน ให้สลับเป็นโหมด API key ใน Settings

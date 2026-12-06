@@ -1,0 +1,236 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pino } from 'pino';
+import type { WebSocket } from 'ws';
+import { JsonRpcPeer, RUNNER_CHANNEL_PATH, appApi, runnerApi } from '@harness/shared';
+import type { AppApi, AuthStatusResult, RunnerApi, WorkspaceCreateResult } from '@harness/shared';
+import type { AppConfig } from '../src/config.ts';
+import { createHarness } from '../src/harness.ts';
+import type { Harness } from '../src/harness.ts';
+import { sessions as sessionsTable, tasks as tasksTable, workspaces as workspacesTable } from '../src/db/schema.ts';
+import { newId, sha256Hex } from '../src/ids.ts';
+
+export const TEST_PASSWORD = 'correct horse battery staple';
+export const TEST_SESSION_SECRET = 's'.repeat(64);
+export const TEST_RUNNER_SECRET = 'r'.repeat(64);
+export const OLLAMA_URL = 'http://127.0.0.1:11434';
+/** testConfig's anthropicApiUrl points at a closed port; only fakeFetch answers it. */
+export const ANTHROPIC_API_URL_FOR_TEST = 'http://127.0.0.1:9';
+export const ANTHROPIC_MODELS_URL_FOR_TEST = `${ANTHROPIC_API_URL_FOR_TEST}/v1/models?limit=1`;
+
+export const silentLogger = () => pino({ level: 'silent' });
+
+export function tempDir(prefix = 'harness-test-'): { dir: string; cleanup: () => void } {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+export function testConfig(root: string, overrides: Partial<AppConfig> = {}): AppConfig {
+  return {
+    env: 'test',
+    password: TEST_PASSWORD,
+    sessionSecret: TEST_SESSION_SECRET,
+    runnerSecret: TEST_RUNNER_SECRET,
+    anthropicApiKey: undefined,
+    anthropicApiUrl: ANTHROPIC_API_URL_FOR_TEST,
+    ollamaUrl: OLLAMA_URL,
+    host: '127.0.0.1',
+    port: 0,
+    internalHost: '127.0.0.1',
+    internalPort: 0,
+    dataDir: path.join(root, 'data'),
+    configDir: path.join(root, 'config'),
+    agentsDir: path.join(root, 'agents'),
+    webDistDir: path.join(root, 'web-dist'),
+    logLevel: 'silent',
+    ...overrides,
+  };
+}
+
+export type FakeOllama = {
+  version: string | null;
+  models: { name: string; size?: number; details?: { family?: string; parameter_size?: string } }[];
+  calls: string[];
+};
+
+/**
+ * A fetch that answers for the fake Ollama and fails everything else, so no test ever
+ * reaches a real Ollama on this machine.
+ */
+export function fakeFetch(ollama: FakeOllama, others: Record<string, () => Response> = {}): typeof fetch {
+  return (async (input: Parameters<typeof fetch>[0]) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    ollama.calls.push(url);
+    if (url === `${OLLAMA_URL}/api/version`) {
+      if (ollama.version === null) throw new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') });
+      return Response.json({ version: ollama.version });
+    }
+    if (url === `${OLLAMA_URL}/api/tags`) {
+      if (ollama.version === null) throw new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') });
+      return Response.json({ models: ollama.models });
+    }
+    const other = others[url];
+    if (other) return other();
+    throw new TypeError(`fetch failed: no fake for ${url}`);
+  }) as typeof fetch;
+}
+
+export type TestHarness = Harness & {
+  root: string;
+  ollama: FakeOllama;
+  dispose: () => Promise<void>;
+};
+
+export async function startHarness(
+  options: { config?: Partial<AppConfig>; ollama?: Partial<FakeOllama>; fetch?: typeof fetch; heartbeatMs?: number } = {},
+): Promise<TestHarness> {
+  const { dir, cleanup } = tempDir();
+  const ollama: FakeOllama = { version: '0.14.2', models: [], calls: [], ...options.ollama };
+  const harness = await createHarness(testConfig(dir, options.config), {
+    log: silentLogger(),
+    fetch: options.fetch ?? fakeFetch(ollama),
+    runnerHeartbeatMs: options.heartbeatMs,
+  });
+  return {
+    ...harness,
+    root: dir,
+    ollama,
+    dispose: async () => {
+      await harness.close();
+      cleanup();
+    },
+  };
+}
+
+/** Headers of a same-origin browser request to the public port. */
+export const browser = (host = 'localhost:3000') => ({ host, origin: `http://${host}` });
+
+/** Logs in through the API and returns the Cookie header value. */
+export async function login(h: Harness, host = 'localhost:3000'): Promise<string> {
+  const res = await h.publicServer.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: browser(host),
+    payload: { password: TEST_PASSWORD },
+  });
+  if (res.statusCode !== 200) throw new Error(`login failed: ${res.statusCode} ${res.body}`);
+  const cookie = res.cookies.find((c) => c.name === 'harness_session');
+  if (!cookie) throw new Error('no session cookie');
+  return `harness_session=${cookie.value}`;
+}
+
+export type FakeRunnerOptions = {
+  secret?: string;
+  authStatus?: () => AuthStatusResult | Promise<AuthStatusResult>;
+  workspaceCreate?: (name: string) => WorkspaceCreateResult | Promise<WorkspaceCreateResult>;
+  /** Send runner.hello after connecting (default true). */
+  hello?: boolean;
+  runnerVersion?: string;
+};
+
+export type FakeRunner = {
+  socket: WebSocket;
+  peer: JsonRpcPeer<RunnerApi, AppApi>;
+  /** Resolves with the close code the app sent (or the socket ended with). */
+  closed: Promise<{ code: number; reason: string }>;
+  authStatusCalls: number;
+};
+
+export const OAUTH_STATUS: AuthStatusResult = {
+  loggedIn: true,
+  authMethod: 'oauth_token',
+  apiProvider: 'firstParty',
+  apiKeySource: null,
+};
+
+/**
+ * A runner in the test process: connects to /internal through injectWS (no real port)
+ * and answers the app's JSON-RPC requests with fakes. Nothing spawns `claude`.
+ */
+export async function connectRunner(h: Harness, options: FakeRunnerOptions = {}): Promise<FakeRunner> {
+  await h.internalServer.ready();
+  const runner = { authStatusCalls: 0 } as FakeRunner;
+  const socket = await h.internalServer.injectWS(
+    RUNNER_CHANNEL_PATH,
+    { headers: { authorization: `Bearer ${options.secret ?? TEST_RUNNER_SECRET}` } },
+    {
+      onInit: (ws) => {
+        const peer: JsonRpcPeer<RunnerApi, AppApi> = new JsonRpcPeer({ local: runnerApi, remote: appApi, send: (text) => ws.send(text) });
+        peer.handle('auth.status', () => {
+          runner.authStatusCalls++;
+          return options.authStatus ? options.authStatus() : OAUTH_STATUS;
+        });
+        peer.handle('workspace.create', ({ name }) =>
+          options.workspaceCreate
+            ? options.workspaceCreate(name)
+            : { name, path: `/workspaces/${name}`, created: true, gitInitialized: true },
+        );
+        ws.on('message', (data: Buffer) => void peer.receive(data.toString('utf8')));
+        runner.peer = peer;
+        runner.closed = new Promise((resolve) => {
+          ws.on('close', (code: number, reason: Buffer) => {
+            peer.close();
+            resolve({ code, reason: reason.toString('utf8') });
+          });
+        });
+      },
+    },
+  );
+  runner.socket = socket;
+  if (options.hello ?? true) {
+    runner.peer.notify('runner.hello', {
+      liveSessionIds: [],
+      runnerVersion: options.runnerVersion ?? '0.0.0-test',
+      sdkVersion: '0.0.0-sdk',
+    });
+    const version = options.runnerVersion ?? '0.0.0-test';
+    await waitUntil(() => h.ctx.runner.status.runnerVersion === version);
+  }
+  return runner;
+}
+
+export async function waitUntil(check: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error('waitUntil: timed out');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+/** Inserts a workspace, a task and a session on `provider`; returns the session's gateway token. */
+export function insertGatewaySession(h: Harness, provider: 'mock' | 'anthropic' | 'ollama' = 'mock'): string {
+  const token = `hst_${randomBytes(24).toString('base64url')}`;
+  const workspaceId = newId();
+  const taskId = newId();
+  h.ctx.db.insert(workspacesTable).values({ id: workspaceId, name: `ws-${workspaceId.slice(-8)}`, updatedAt: Date.now() }).run();
+  h.ctx.db
+    .insert(tasksTable)
+    .values({
+      id: taskId,
+      title: 'gateway test',
+      request: 'test',
+      workspaceId,
+      status: 'running',
+      budgetCapUsd: 2,
+      plannerEffort: 'xhigh',
+    })
+    .run();
+  h.ctx.db
+    .insert(sessionsTable)
+    .values({
+      id: newId(),
+      taskId,
+      role: 'main',
+      key: 'main',
+      agent: 'general',
+      provider,
+      model: provider === 'mock' ? 'mock-model' : 'claude-sonnet-5-5',
+      status: 'running',
+      budgetUsd: 2,
+      tokenHash: sha256Hex(token),
+    })
+    .run();
+  return token;
+}

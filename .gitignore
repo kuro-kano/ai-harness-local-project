@@ -1,0 +1,23 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+.vite/
+
+# bind-mount folders: keep the folder, ignore what runs put in it
+data/*
+!data/.gitkeep
+workspaces/*
+!workspaces/.gitkeep
+sessions/*
+!sessions/.gitkeep
+
+# editors and OS
+.DS_Store
+*.log

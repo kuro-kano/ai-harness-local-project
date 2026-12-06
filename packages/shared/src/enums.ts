@@ -1,0 +1,70 @@
+import { z } from 'zod';
+
+/** Every enum in DESIGN.md "Core concepts" and "Data model & interfaces". */
+
+export const Effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
+export type Effort = z.infer<typeof Effort>;
+
+/** The Planner only runs at xhigh or high. */
+export const PlannerEffort = z.enum(['xhigh', 'high']);
+export type PlannerEffort = z.infer<typeof PlannerEffort>;
+
+export const TaskStatus = z.enum(['planning', 'running', 'waiting', 'idle', 'done', 'cancelled']);
+export type TaskStatus = z.infer<typeof TaskStatus>;
+
+export const SessionRole = z.enum(['main', 'worker']);
+export type SessionRole = z.infer<typeof SessionRole>;
+
+/** `mock` is the gateway's test provider; real sessions are anthropic or ollama. */
+export const Provider = z.enum(['anthropic', 'ollama', 'mock']);
+export type Provider = z.infer<typeof Provider>;
+
+export const SessionStatus = z.enum([
+  'queued',
+  'running',
+  'waiting',
+  'idle',
+  'limited',
+  'done',
+  'error',
+  'interrupted',
+]);
+export type SessionStatus = z.infer<typeof SessionStatus>;
+
+export const PlanStatus = z.enum(['proposed', 'approved', 'superseded', 'cancelled']);
+export type PlanStatus = z.infer<typeof PlanStatus>;
+
+export const PlannerTurnRole = z.enum(['user', 'assistant']);
+export type PlannerTurnRole = z.infer<typeof PlannerTurnRole>;
+
+export const MailboxType = z.enum(['brief', 'instruction', 'report', 'question', 'answer', 'approval_result']);
+export type MailboxType = z.infer<typeof MailboxType>;
+
+export const ApprovalKind = z.enum(['tool', 'question', 'plan_delta', 'budget']);
+export type ApprovalKind = z.infer<typeof ApprovalKind>;
+
+export const PermissionDecision = z.enum(['allow', 'deny']);
+export type PermissionDecision = z.infer<typeof PermissionDecision>;
+
+export const PlanLimitWindow = z.enum(['five_hour', 'seven_day', 'seven_day_opus']);
+export type PlanLimitWindow = z.infer<typeof PlanLimitWindow>;
+
+/** `status` of the SDK's rate_limit_event (SDKRateLimitInfo). */
+export const PlanLimitStatus = z.enum(['allowed', 'allowed_warning', 'rejected']);
+export type PlanLimitStatus = z.infer<typeof PlanLimitStatus>;
+
+export const AuthMode = z.enum(['subscription', 'api_key']);
+export type AuthMode = z.infer<typeof AuthMode>;
+
+export const AgentRole = z.enum(['main', 'worker', 'both']);
+export type AgentRole = z.infer<typeof AgentRole>;
+
+/** The permission modes AGENT.md may use (a subset of the SDK's PermissionMode). */
+export const PermissionMode = z.enum(['default', 'acceptEdits', 'dontAsk']);
+export type PermissionMode = z.infer<typeof PermissionMode>;
+
+export const SystemPromptKind = z.enum(['custom', 'claude_code']);
+export type SystemPromptKind = z.infer<typeof SystemPromptKind>;
+
+export const ThemePreference = z.enum(['system', 'dark', 'light']);
+export type ThemePreference = z.infer<typeof ThemePreference>;

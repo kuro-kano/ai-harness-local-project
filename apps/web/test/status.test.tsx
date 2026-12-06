@@ -1,0 +1,104 @@
+import { render, screen, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { taskLamp } from '@harness/shared';
+import type { TaskListItem } from '@harness/shared';
+import { claudeHealthText, healthLamp, ollamaHealthText } from '@/components/health-text.ts';
+import { LAMP_LABEL, Lamp } from '@/components/lamp.tsx';
+import { RailMeters } from '@/components/rail-meters.tsx';
+import { taskStatusText } from '@/components/rail.tsx';
+import { healthResponse, mockApi, renderApp, renderWithClient, signedInApi, usageResponse } from './utils.tsx';
+
+const task = (overrides: Partial<TaskListItem>): TaskListItem => ({
+  id: 't1',
+  title: 'งานทดสอบ',
+  status: 'running',
+  createdAt: 0,
+  workspaceName: 'demo',
+  hasProposedPlan: false,
+  activeSessions: 2,
+  costUsd: 0.4,
+  budgetCapUsd: 2,
+  ...overrides,
+});
+
+describe('status lamps', () => {
+  it('labels every lamp, so colour never carries meaning alone', () => {
+    for (const label of Object.values(LAMP_LABEL)) expect(label.length).toBeGreaterThan(0);
+    const { container } = render(<Lamp lamp="need" />);
+    const lamp = container.querySelector('[data-lamp]');
+    expect(lamp).toHaveAttribute('data-lamp', 'need');
+    expect(lamp).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('maps health states to lamps', () => {
+    expect(healthLamp('ok')).toBe('run');
+    expect(healthLamp('warn')).toBe('hold');
+    expect(healthLamp('error')).toBe('err');
+    expect(healthLamp(undefined)).toBe('queue');
+  });
+
+  it('writes a status line for each task status', () => {
+    expect(taskStatusText(task({ status: 'planning', hasProposedPlan: true }))).toBe('รอคุณยืนยันแผน');
+    expect(taskStatusText(task({ status: 'planning' }))).toBe('Planner กำลังร่างแผน');
+    expect(taskStatusText(task({ status: 'running' }))).toBe('ทำงานอยู่ 2 session');
+    expect(taskStatusText(task({ status: 'done' }))).toBe('เสร็จแล้ว');
+    expect(taskLamp('planning', true)).toBe('need');
+    expect(taskLamp('planning', false)).toBe('run');
+  });
+
+  it('words health in Thai from the code, with the subscription caveat', () => {
+    const h = healthResponse();
+    expect(claudeHealthText(h.claude).long).toContain('จะรู้ว่าใช้ได้จริงเมื่อเริ่ม session แรก');
+    const old = healthResponse({}, { state: 'warn', code: 'too_old', version: '0.13.5' });
+    expect(ollamaHealthText(old.ollama).long).toContain('0.14.0');
+  });
+});
+
+describe('rail', () => {
+  it('lists tasks with a lamp and a status line, and shows Claude and Ollama status', async () => {
+    signedInApi({
+      'GET /tasks': { tasks: [task({ id: 't1', title: 'ตั้ง lab' }), task({ id: 't2', title: 'แก้ bug', status: 'waiting' })] },
+      'GET /health': healthResponse({}, { state: 'error', code: 'unreachable' }),
+    });
+    renderApp('/');
+    const rail = await screen.findByRole('complementary', { name: 'รายการงาน' });
+    expect(await within(rail).findByText('ตั้ง lab')).toBeInTheDocument();
+    expect(within(rail).getByText('รอคุณ')).toBeInTheDocument();
+    expect(await within(rail).findByText('Claude พบ token ใช้ limit ของ plan')).toBeInTheDocument();
+    expect(within(rail).getByText('ต่อ Ollama ไม่ได้')).toBeInTheDocument();
+  });
+});
+
+describe('rail meters by auth mode', () => {
+  it('subscription: 5-hour and weekly plan limits', async () => {
+    mockApi({
+      'GET /usage': usageResponse({
+        authMode: 'subscription',
+        planLimits: [
+          { window: 'five_hour', status: 'allowed', utilization: 0.42, resetsAt: Date.now() + 3_600_000, updatedAt: Date.now() },
+          { window: 'seven_day', status: 'allowed', utilization: 61, resetsAt: null, updatedAt: Date.now() },
+        ],
+      }),
+    });
+    renderWithClient(<RailMeters />);
+    const five = await screen.findByRole('meter', { name: 'Limit 5 ชั่วโมงที่ใช้ไป' });
+    expect(five).toHaveAttribute('aria-valuenow', '42');
+    expect(screen.getByRole('meter', { name: 'Limit รายสัปดาห์ที่ใช้ไป' })).toHaveAttribute('aria-valuenow', '61');
+    expect(screen.queryByText('วันนี้')).not.toBeInTheDocument();
+  });
+
+  it('subscription before the first session: empty meters with a hint', async () => {
+    mockApi({ 'GET /usage': usageResponse() });
+    renderWithClient(<RailMeters />);
+    expect(await screen.findAllByText('รู้หลัง session แรก')).toHaveLength(2);
+  });
+
+  it("API key: today's cost against the daily budget", async () => {
+    mockApi({ 'GET /usage': usageResponse({ authMode: 'api_key', today: { date: '2026-12-06', costUsd: 1.25, capUsd: 5 } }) });
+    renderWithClient(<RailMeters />);
+    const meter = await screen.findByRole('meter', { name: 'ค่าใช้จ่ายวันนี้เทียบ budget ต่อวัน' });
+    expect(meter).toHaveAttribute('aria-valuenow', '25');
+    expect(screen.getByText('วันนี้')).toBeInTheDocument();
+    expect(screen.queryByRole('meter', { name: 'Limit 5 ชั่วโมงที่ใช้ไป' })).not.toBeInTheDocument();
+  });
+});

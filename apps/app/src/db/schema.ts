@@ -1,0 +1,200 @@
+import { sql } from 'drizzle-orm';
+import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
+import type { Plan } from '@harness/shared';
+
+/**
+ * Every table in DESIGN.md "Data model & interfaces". Times are epoch milliseconds.
+ * Entity ids are UUIDv7 text (time-ordered); the append-only tables (events, usage)
+ * use integer ids. Enum columns are typed text; Zod validates values at the edges.
+ */
+
+const now = sql`(cast(unixepoch('subsec') * 1000 as integer))`;
+
+export const workspaces = sqliteTable('workspaces', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull().unique(),
+  summary: text('summary'),
+  treeHash: text('tree_hash'),
+  updatedAt: integer('updated_at').notNull().default(now),
+});
+
+export const tasks = sqliteTable(
+  'tasks',
+  {
+    id: text('id').primaryKey(),
+    title: text('title').notNull(),
+    /** What the user typed in New task (header, and works without the Planner). */
+    request: text('request').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    status: text('status', { enum: ['planning', 'running', 'waiting', 'idle', 'done', 'cancelled'] }).notNull(),
+    budgetCapUsd: real('budget_cap_usd').notNull(),
+    plannerEffort: text('planner_effort', { enum: ['xhigh', 'high'] }).notNull(),
+    createdAt: integer('created_at').notNull().default(now),
+  },
+  (t) => [index('tasks_created_at_idx').on(t.createdAt)],
+);
+
+export const plans = sqliteTable(
+  'plans',
+  {
+    id: text('id').primaryKey(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    json: text('json', { mode: 'json' }).$type<Plan>().notNull(),
+    editedJson: text('edited_json', { mode: 'json' }).$type<Plan>(),
+    status: text('status', { enum: ['proposed', 'approved', 'superseded', 'cancelled'] }).notNull(),
+    createdAt: integer('created_at').notNull().default(now),
+  },
+  (t) => [uniqueIndex('plans_task_version_idx').on(t.taskId, t.version)],
+);
+
+export const plannerTurns = sqliteTable(
+  'planner_turns',
+  {
+    id: text('id').primaryKey(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    role: text('role', { enum: ['user', 'assistant'] }).notNull(),
+    content: text('content').notNull(),
+    planId: text('plan_id').references(() => plans.id),
+    createdAt: integer('created_at').notNull().default(now),
+  },
+  (t) => [index('planner_turns_task_idx').on(t.taskId, t.createdAt)],
+);
+
+export const sessions = sqliteTable(
+  'sessions',
+  {
+    id: text('id').primaryKey(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    parentId: text('parent_id').references((): AnySQLiteColumn => sessions.id),
+    role: text('role', { enum: ['main', 'worker'] }).notNull(),
+    /** "main" for the main session, the plan's worker key (w1, w2, ...) for workers. */
+    key: text('key'),
+    agent: text('agent').notNull(),
+    provider: text('provider', { enum: ['anthropic', 'ollama', 'mock'] }).notNull(),
+    model: text('model').notNull(),
+    effort: text('effort', { enum: ['low', 'medium', 'high', 'xhigh', 'max'] }),
+    status: text('status', {
+      enum: ['queued', 'running', 'waiting', 'idle', 'limited', 'done', 'error', 'interrupted'],
+    }).notNull(),
+    sdkSessionId: text('sdk_session_id'),
+    budgetUsd: real('budget_usd').notNull(),
+    /** SHA-256 (hex) of the gateway session token; the token itself is never stored. */
+    tokenHash: text('token_hash').unique(),
+    createdAt: integer('created_at').notNull().default(now),
+  },
+  (t) => [
+    index('sessions_task_idx').on(t.taskId),
+    uniqueIndex('sessions_task_key_idx').on(t.taskId, t.key),
+  ],
+);
+
+export const events = sqliteTable(
+  'events',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    sessionId: text('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    seq: integer('seq').notNull(),
+    type: text('type').notNull(),
+    payloadJson: text('payload_json', { mode: 'json' }).$type<unknown>().notNull(),
+    createdAt: integer('created_at').notNull().default(now),
+  },
+  (t) => [uniqueIndex('events_session_seq_idx').on(t.sessionId, t.seq)],
+);
+
+export const mailbox = sqliteTable(
+  'mailbox',
+  {
+    id: text('id').primaryKey(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    fromSession: text('from_session').references(() => sessions.id),
+    toSession: text('to_session').references(() => sessions.id),
+    type: text('type', {
+      enum: ['brief', 'instruction', 'report', 'question', 'answer', 'approval_result'],
+    }).notNull(),
+    bodyJson: text('body_json', { mode: 'json' }).$type<unknown>().notNull(),
+    createdAt: integer('created_at').notNull().default(now),
+    deliveredAt: integer('delivered_at'),
+  },
+  (t) => [index('mailbox_to_idx').on(t.toSession, t.deliveredAt)],
+);
+
+export const approvals = sqliteTable(
+  'approvals',
+  {
+    id: text('id').primaryKey(),
+    sessionId: text('session_id').references(() => sessions.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: ['tool', 'question', 'plan_delta', 'budget'] }).notNull(),
+    requestJson: text('request_json', { mode: 'json' }).$type<unknown>().notNull(),
+    decisionJson: text('decision_json', { mode: 'json' }).$type<unknown>(),
+    createdAt: integer('created_at').notNull().default(now),
+    decidedAt: integer('decided_at'),
+  },
+  (t) => [index('approvals_session_idx').on(t.sessionId)],
+);
+
+export const permissionRules = sqliteTable(
+  'permission_rules',
+  {
+    id: text('id').primaryKey(),
+    agent: text('agent').notNull(),
+    rule: text('rule').notNull(),
+    decision: text('decision', { enum: ['allow', 'deny'] }).notNull(),
+    createdAt: integer('created_at').notNull().default(now),
+  },
+  (t) => [uniqueIndex('permission_rules_agent_rule_idx').on(t.agent, t.rule)],
+);
+
+export const usage = sqliteTable(
+  'usage',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    /** Null for local jobs that belong to no task (e.g. a workspace summary). */
+    taskId: text('task_id').references(() => tasks.id, { onDelete: 'set null' }),
+    /** Null = the Planner or a local job. */
+    sessionId: text('session_id').references(() => sessions.id, { onDelete: 'set null' }),
+    provider: text('provider', { enum: ['anthropic', 'ollama', 'mock'] }).notNull(),
+    model: text('model').notNull(),
+    input: integer('input').notNull().default(0),
+    cacheWrite5m: integer('cache_write_5m').notNull().default(0),
+    cacheWrite1h: integer('cache_write_1h').notNull().default(0),
+    cacheRead: integer('cache_read').notNull().default(0),
+    output: integer('output').notNull().default(0),
+    webSearches: integer('web_searches').notNull().default(0),
+    /** Subscription mode: API-equivalent cost from models.yaml. */
+    costUsd: real('cost_usd').notNull().default(0),
+    createdAt: integer('created_at').notNull().default(now),
+  },
+  (t) => [
+    index('usage_created_at_idx').on(t.createdAt),
+    index('usage_task_idx').on(t.taskId),
+    index('usage_session_idx').on(t.sessionId),
+  ],
+);
+
+export const planLimits = sqliteTable('plan_limits', {
+  window: text('window', { enum: ['five_hour', 'seven_day', 'seven_day_opus'] }).primaryKey(),
+  status: text('status').notNull(),
+  utilization: real('utilization'),
+  resetsAt: integer('resets_at'),
+  updatedAt: integer('updated_at').notNull().default(now),
+});
+
+export const settings = sqliteTable('settings', {
+  key: text('key').primaryKey(),
+  /** JSON text of one value; see SettingsSchema in @harness/shared. */
+  valueJson: text('value_json').notNull(),
+});

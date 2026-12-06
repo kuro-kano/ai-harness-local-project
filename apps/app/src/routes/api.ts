@@ -1,0 +1,80 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { CreateWorkspaceRequest } from '@harness/shared';
+import type { SettingsResponse } from '@harness/shared';
+import type { AppContext } from '../context.ts';
+import { HttpError } from '../http-error.ts';
+import { requireSession } from '../security/auth.ts';
+import { OllamaUnreachableError } from '../services/ollama.ts';
+import { authRoutes } from './auth.ts';
+
+/** /api/* on the public port. Every route needs the session cookie unless config.public is set. */
+export async function apiRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext }): Promise<void> {
+  const guard = requireSession({ sessionSecret: ctx.config.sessionSecret, password: ctx.config.password });
+  app.addHook('preHandler', async (request) => {
+    if (request.routeOptions.config.public) return;
+    await guard(request);
+  });
+
+  await app.register(authRoutes, { ctx });
+
+  // --- tasks (read side; creating tasks starts in P1) -----------------------
+  app.get('/tasks', async () => ({ tasks: ctx.tasks.list() }));
+
+  app.get('/tasks/:id', async (request) => {
+    const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
+    const task = ctx.tasks.get(id);
+    if (!task) throw new HttpError(404, 'task_not_found', 'No such task.');
+    return task;
+  });
+
+  // --- settings --------------------------------------------------------------
+  const settingsResponse = (): SettingsResponse => ({
+    values: ctx.settings.getAll(),
+    meta: {
+      anthropicApiKeySet: Boolean(ctx.config.anthropicApiKey),
+      passwordSource: 'env',
+      writersPerWorkspace: 1,
+      plannerModels: ctx.models.byProvider('anthropic').map((m) => ({ id: m.id, label: m.label ?? m.id })),
+      ollamaModels: ctx.models.byProvider('ollama').map((m) => ({ id: m.id, label: m.label ?? m.id })),
+    },
+  });
+
+  app.get('/settings', async () => settingsResponse());
+
+  app.put('/settings', async (request) => {
+    await ctx.settings.update(request.body);
+    return settingsResponse();
+  });
+
+  // --- health ----------------------------------------------------------------
+  app.get('/health', async (request) => {
+    const { refresh } = z.object({ refresh: z.string().optional() }).parse(request.query);
+    return ctx.health.check({ force: refresh === '1' || refresh === 'true' });
+  });
+
+  // --- ollama ----------------------------------------------------------------
+  app.get('/ollama/models', async () => {
+    try {
+      return { models: await ctx.ollama.models() };
+    } catch (error) {
+      const code = error instanceof OllamaUnreachableError ? 'ollama_unreachable' : 'ollama_bad_response';
+      throw new HttpError(502, code, error instanceof Error ? error.message : String(error));
+    }
+  });
+
+  // --- workspaces ------------------------------------------------------------
+  app.get('/workspaces', async () => ({ workspaces: ctx.workspaces.list() }));
+
+  app.post('/workspaces', async (request, reply) => {
+    const body = CreateWorkspaceRequest.safeParse(request.body);
+    if (!body.success) {
+      throw new HttpError(400, 'invalid_workspace_name', body.error.issues[0]?.message ?? 'Invalid workspace name.');
+    }
+    const result = await ctx.workspaces.create(body.data.name);
+    return reply.code(result.created ? 201 : 200).send(result);
+  });
+
+  // --- usage (rail meters) ---------------------------------------------------
+  app.get('/usage', async () => ctx.usage.summary());
+}

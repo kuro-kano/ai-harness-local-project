@@ -1,0 +1,23 @@
+models:
+  - id: claude-opus-5-5
+    provider: anthropic
+    label: Opus 5.5
+    context: 1000000
+    max_output: 128000
+    price: { input: 4, cache_write_5m: 5, cache_write_1h: 8, cache_read: 0.20, output: 20 }
+  - id: claude-sonnet-5-5
+    provider: anthropic
+    label: Sonnet 5.5
+    context: 1000000
+    max_output: 128000
+    price: { input: 2, cache_write_5m: 2.50, cache_write_1h: 4, cache_read: 0.10, output: 10 }
+  - id: claude-haiku-5-5
+    provider: anthropic
+    label: Haiku 5.5
+    context: 1000000
+    max_output: 128000
+    price: { input: 0.10, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01, output: 0.50 }
+    price_over_100k: { input: 0.50, cache_write_5m: 0.625, cache_write_1h: 1, cache_read: 0.05, output: 2.50 }
+web_search_per_1000: 10
+# first-run wizard เพิ่ม Ollama model เช่น
+# - { id: "ollama:<name>", provider: ollama, context: 65536, price: { input: 0, output: 0 } }

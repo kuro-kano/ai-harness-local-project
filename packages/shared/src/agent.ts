@@ -1,0 +1,40 @@
+import { z } from 'zod';
+import { AgentRole, Effort, PermissionMode, SystemPromptKind } from './enums.ts';
+import { OLLAMA_PREFIX } from './models.ts';
+
+export const AGENT_NAME_RE = /^[a-z][a-z0-9-]{0,39}$/;
+
+/**
+ * Front-matter of agents/<name>/AGENT.md (DESIGN.md "AGENT.md").
+ * `tools` is a list of tool names or `claude_code` for the whole built-in set.
+ */
+export const AgentFrontmatter = z
+  .strictObject({
+    name: z.string().regex(AGENT_NAME_RE, 'lowercase letters, digits and "-", starting with a letter'),
+    description: z.string().min(1),
+    role: AgentRole,
+    model: z.string().min(1),
+    effort: Effort.optional(),
+    system_prompt: SystemPromptKind,
+    tools: z.union([z.literal('claude_code'), z.array(z.string().min(1))]),
+    allow: z.array(z.string().min(1)).default([]),
+    deny: z.array(z.string().min(1)).default([]),
+    permission_mode: PermissionMode,
+    mcp: z.array(z.string().min(1)).default([]),
+    max_turns: z.number().int().positive().optional(),
+    budget_usd: z.number().positive(),
+  })
+  .superRefine((agent, ctx) => {
+    const local = agent.model.startsWith(OLLAMA_PREFIX);
+    if (local && agent.effort !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['effort'], message: 'effort is not used with ollama models' });
+    }
+    if (!local && agent.effort === undefined) {
+      // Opus 5.5 defaults to medium, so Claude agents always state their effort.
+      ctx.addIssue({ code: 'custom', path: ['effort'], message: 'effort is required for Claude models' });
+    }
+  });
+export type AgentFrontmatter = z.infer<typeof AgentFrontmatter>;
+
+/** A loaded agent: front-matter plus the Markdown body (the instructions). */
+export type AgentDefinition = AgentFrontmatter & { body: string };

@@ -1,0 +1,160 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AgentFrontmatter,
+  ModelsFile,
+  SETTINGS_DEFAULTS,
+  SessionConfig,
+  SettingsPatch,
+  SettingsSchema,
+  WorkspaceName,
+  WsEvent,
+  sessionLamp,
+  taskLamp,
+} from '../src/index.ts';
+
+describe('AgentFrontmatter', () => {
+  const researcher = {
+    name: 'researcher',
+    description: 'Researches a topic on the web and reports findings with sources.',
+    role: 'worker',
+    model: 'claude-sonnet-5-5',
+    effort: 'medium',
+    system_prompt: 'custom',
+    tools: ['WebSearch', 'WebFetch', 'Read', 'Write', 'Glob', 'Grep'],
+    allow: ['WebSearch', 'WebFetch', 'Read', 'Write', 'Glob', 'Grep'],
+    deny: [],
+    permission_mode: 'dontAsk',
+    mcp: [],
+    max_turns: 40,
+    budget_usd: 0.5,
+  };
+
+  it('parses the DESIGN.md example', () => {
+    expect(AgentFrontmatter.parse(researcher)).toEqual(researcher);
+  });
+
+  it('accepts tools: claude_code and fills list defaults', () => {
+    const { allow: _a, deny: _d, mcp: _m, ...rest } = researcher;
+    const parsed = AgentFrontmatter.parse({ ...rest, tools: 'claude_code' });
+    expect(parsed.tools).toBe('claude_code');
+    expect(parsed.allow).toEqual([]);
+  });
+
+  it('requires effort for Claude and forbids it for Ollama', () => {
+    const { effort: _e, ...noEffort } = researcher;
+    expect(AgentFrontmatter.safeParse(noEffort).success).toBe(false);
+    expect(AgentFrontmatter.safeParse({ ...researcher, model: 'ollama:qwen3:8b' }).success).toBe(false);
+    expect(AgentFrontmatter.safeParse({ ...noEffort, model: 'ollama:qwen3:8b' }).success).toBe(true);
+  });
+
+  it('rejects unknown keys and bad names', () => {
+    expect(AgentFrontmatter.safeParse({ ...researcher, color: 'red' }).success).toBe(false);
+    expect(AgentFrontmatter.safeParse({ ...researcher, name: 'Bad Name' }).success).toBe(false);
+  });
+});
+
+describe('settings', () => {
+  it('defaults match the schema', () => {
+    expect(SettingsSchema.parse(SETTINGS_DEFAULTS)).toEqual(SETTINGS_DEFAULTS);
+  });
+
+  it('seeds the values from DESIGN.md "Defaults & configuration"', () => {
+    expect(SETTINGS_DEFAULTS).toMatchObject({
+      'claude.auth_mode': 'subscription',
+      'planner.model': 'claude-opus-5-5',
+      'planner.effort': 'xhigh',
+      'planner.skip_by_default': false,
+      'budget.task_usd': 2,
+      'budget.daily_usd': 5,
+      'limits.five_hour_pause_pct': 85,
+      'limits.auto_resume': true,
+      'workers.max_per_plan': 5,
+      'sessions.max_concurrent': 3,
+      'sessions.auto_compact_window': 200_000,
+      'sessions.idle_close_minutes': 10,
+      'ollama.worker_model': null,
+      'ollama.fallback_enabled': true,
+      'ui.theme': 'system',
+    });
+  });
+
+  it('patches are partial, strict and validated', () => {
+    expect(SettingsPatch.parse({ 'ui.theme': 'dark' })).toEqual({ 'ui.theme': 'dark' });
+    expect(SettingsPatch.safeParse({ 'ui.color': 'red' }).success).toBe(false);
+    expect(SettingsPatch.safeParse({ 'sessions.auto_compact_window': 50_000 }).success).toBe(false);
+  });
+});
+
+describe('ModelsFile', () => {
+  it('enforces the ollama: prefix and unique ids', () => {
+    const price = { input: 0, output: 0 };
+    expect(
+      ModelsFile.safeParse({ models: [{ id: 'qwen3', provider: 'ollama', context: 65536, price }], web_search_per_1000: 10 })
+        .success,
+    ).toBe(false);
+    const dup = { id: 'ollama:qwen3', provider: 'ollama', context: 65536, price };
+    expect(ModelsFile.safeParse({ models: [dup, dup], web_search_per_1000: 10 }).success).toBe(false);
+    const ok = ModelsFile.parse({ models: [dup], web_search_per_1000: 10 });
+    expect(ok.models[0]?.price.cache_read).toBe(0);
+  });
+});
+
+describe('SessionConfig', () => {
+  it('uses the SDK option names', () => {
+    const config = {
+      sessionId: 's1',
+      model: 'claude-sonnet-5-5',
+      effort: 'high',
+      tools: { type: 'preset', preset: 'claude_code' },
+      allowedTools: ['Read'],
+      disallowedTools: ['Agent'],
+      permissionMode: 'acceptEdits',
+      maxTurns: 40,
+      cwd: '/workspaces/api',
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: 'Harness protocol' },
+      mcpServers: { fs: { command: 'mcp-fs', args: ['--root', '/workspaces'] } },
+      env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' },
+    };
+    expect(SessionConfig.parse(config)).toEqual(config);
+    expect(SessionConfig.safeParse({ ...config, permissionMode: 'bypassPermissions' }).success).toBe(false);
+  });
+});
+
+describe('WorkspaceName', () => {
+  it.each(['api-server', 'notes', 'a', 'soar_lab.v2'])('accepts %s', (name) => {
+    expect(WorkspaceName.safeParse(name).success).toBe(true);
+  });
+  it.each(['', '..', '../etc', 'a/b', '.harness', 'Api', 'x'.repeat(65), 'a b'])('rejects %j', (name) => {
+    expect(WorkspaceName.safeParse(name).success).toBe(false);
+  });
+});
+
+describe('WsEvent', () => {
+  it('discriminates on type', () => {
+    expect(WsEvent.parse({ type: 'task.updated', taskId: 't1' })).toEqual({ type: 'task.updated', taskId: 't1' });
+    expect(WsEvent.safeParse({ type: 'task.deleted', taskId: 't1' }).success).toBe(false);
+  });
+});
+
+describe('lamps', () => {
+  it('maps session statuses as in DESIGN.md', () => {
+    expect(sessionLamp('waiting')).toBe('need');
+    expect(sessionLamp('running')).toBe('run');
+    expect(sessionLamp('idle')).toBe('run');
+    expect(sessionLamp('interrupted')).toBe('hold');
+    expect(sessionLamp('limited')).toBe('hold');
+    expect(sessionLamp('error')).toBe('err');
+    expect(sessionLamp('queued')).toBe('queue');
+    expect(sessionLamp('done')).toBe('done');
+  });
+
+  it('maps task statuses, blue while a plan waits', () => {
+    expect(taskLamp('planning', true)).toBe('need');
+    expect(taskLamp('planning', false)).toBe('run');
+    expect(taskLamp('waiting', false)).toBe('need');
+    expect(taskLamp('running', false)).toBe('run');
+    expect(taskLamp('idle', false)).toBe('run');
+    expect(taskLamp('done', false)).toBe('done');
+    expect(taskLamp('cancelled', false)).toBe('done');
+  });
+});

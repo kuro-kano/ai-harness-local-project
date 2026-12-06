@@ -1,0 +1,160 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { SETTINGS_DEFAULTS, SETTING_KEYS } from '@harness/shared';
+import { openDatabase } from '../src/db/client.ts';
+import { seedSettings } from '../src/db/seed.ts';
+import { DEFAULT_MODELS_FILE, ModelsService } from '../src/services/models.ts';
+import { SettingsService } from '../src/services/settings.ts';
+import { silentLogger, tempDir } from './helpers.ts';
+
+const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+
+const TABLES = [
+  'approvals',
+  'events',
+  'mailbox',
+  'permission_rules',
+  'plan_limits',
+  'planner_turns',
+  'plans',
+  'sessions',
+  'settings',
+  'tasks',
+  'usage',
+  'workspaces',
+];
+
+describe('database', () => {
+  const cleanups: (() => void)[] = [];
+  afterEach(() => {
+    for (const c of cleanups.splice(0)) c();
+  });
+
+  function open() {
+    const { dir, cleanup } = tempDir();
+    const handle = openDatabase(path.join(dir, 'data', 'harness.db'));
+    cleanups.push(() => {
+      handle.sqlite.close();
+      cleanup();
+    });
+    return { ...handle, dir };
+  }
+
+  it('creates every table from DESIGN.md through the migrations', () => {
+    const { sqlite } = open();
+    const rows = sqlite
+      .prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' and name not like '__drizzle%' order by name")
+      .all() as { name: string }[];
+    expect(rows.map((r) => r.name)).toEqual(TABLES);
+  });
+
+  it('turns on WAL and foreign keys', () => {
+    const { sqlite } = open();
+    expect(sqlite.pragma('journal_mode', { simple: true })).toBe('wal');
+    expect(sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
+  });
+
+  it('runs migrations again without changes when reopened', () => {
+    const { dir, sqlite } = open();
+    sqlite.close();
+    const again = openDatabase(path.join(dir, 'data', 'harness.db'));
+    const count = again.sqlite.prepare('select count(*) as n from __drizzle_migrations').get() as { n: number };
+    expect(count.n).toBe(1);
+    again.sqlite.close();
+  });
+
+  it('seeds every default setting once and never overwrites', () => {
+    const { db, sqlite } = open();
+    expect(seedSettings(db)).toBe(SETTING_KEYS.length);
+    sqlite.prepare("update settings set value_json = '7' where key = 'budget.task_usd'").run();
+    expect(seedSettings(db)).toBe(0);
+    const row = sqlite.prepare("select value_json from settings where key = 'budget.task_usd'").get() as { value_json: string };
+    expect(row.value_json).toBe('7');
+  });
+
+  it('reads the seeded defaults back as typed settings', () => {
+    const { db, dir } = open();
+    seedSettings(db);
+    const models = new ModelsService(path.join(dir, 'config', 'models.yaml'));
+    models.ensureSeeded();
+    const settings = new SettingsService(db, models, { models: async () => [] }, silentLogger());
+    expect(settings.getAll()).toEqual(SETTINGS_DEFAULTS);
+    expect(settings.get('sessions.auto_compact_window')).toBe(200_000);
+  });
+
+  it('falls back to the default for a corrupt row', () => {
+    const { db, sqlite, dir } = open();
+    seedSettings(db);
+    sqlite.prepare("update settings set value_json = '\"lots\"' where key = 'workers.max_per_plan'").run();
+    const models = new ModelsService(path.join(dir, 'config', 'models.yaml'));
+    models.ensureSeeded();
+    const settings = new SettingsService(db, models, { models: async () => [] }, silentLogger());
+    expect(settings.get('workers.max_per_plan')).toBe(SETTINGS_DEFAULTS['workers.max_per_plan']);
+  });
+});
+
+describe('models.yaml', () => {
+  it('ships the same file in config/ and in the app image', () => {
+    expect(readFileSync(path.join(REPO_ROOT, 'config', 'models.yaml'), 'utf8')).toBe(
+      readFileSync(DEFAULT_MODELS_FILE, 'utf8'),
+    );
+  });
+
+  it('matches the models.yaml block in DESIGN.md', () => {
+    const design = readFileSync(path.join(REPO_ROOT, 'docs', 'DESIGN.md'), 'utf8');
+    const file = readFileSync(DEFAULT_MODELS_FILE, 'utf8');
+    expect(design).toContain(file.trimEnd());
+  });
+
+  it('seeds config/models.yaml and lists the three Claude models', () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      const models = new ModelsService(path.join(dir, 'models.yaml'));
+      expect(models.ensureSeeded()).toBe(true);
+      expect(models.ensureSeeded()).toBe(false);
+      expect(models.byProvider('anthropic').map((m) => m.id)).toEqual([
+        'claude-opus-5-5',
+        'claude-sonnet-5-5',
+        'claude-haiku-5-5',
+      ]);
+      expect(models.byProvider('ollama')).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('adds Ollama models and keeps the comments', () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      const file = path.join(dir, 'models.yaml');
+      const models = new ModelsService(file);
+      models.ensureSeeded();
+      const before = readFileSync(file, 'utf8');
+      const comments = before.split('\n').filter((l) => l.trim().startsWith('#'));
+
+      expect(models.addOllamaModels(['qwen3-coder:30b'])).toEqual(['ollama:qwen3-coder:30b']);
+      expect(models.addOllamaModels(['qwen3-coder:30b'])).toEqual([]);
+
+      const after = readFileSync(file, 'utf8');
+      for (const line of comments) expect(after).toContain(line);
+      expect(models.has('ollama:qwen3-coder:30b', 'ollama')).toBe(true);
+      const entry = models.byProvider('ollama')[0];
+      expect(entry).toMatchObject({ context: 65536, price: { input: 0, output: 0 } });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('rejects an invalid file instead of guessing', () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      const file = path.join(dir, 'models.yaml');
+      writeFileSync(file, 'models:\n  - id: x\n');
+      expect(() => new ModelsService(file).load()).toThrow();
+    } finally {
+      cleanup();
+    }
+  });
+});
