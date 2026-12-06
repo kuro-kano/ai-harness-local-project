@@ -1,5 +1,18 @@
 {
   "permissions": {
     "deny": ["Read(./.env)"]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'Context was just compacted. Follow \"After context compaction\" in CLAUDE.md: finish the current step, update docs/PROGRESS.md, stop, and reply with the handoff prompt.'"
+          }
+        ]
+      }
+    ]
   }
 }
