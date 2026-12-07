@@ -202,7 +202,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 | เกิน budget ของ session หรือ task (และของวันในโหมด API key) | โหมด API key: Gateway ปฏิเสธ request ถัดไป โหมด subscription: app interrupt session หลัง message ที่ทำให้เกิน ทั้งสองโหมดขึ้นการ์ด budget (ดู "การ์ด budget") |
 | limit 5 ชั่วโมงใช้ไปเกินเกณฑ์ (ค่าเริ่มต้น 85%) | ไม่เริ่ม worker ใหม่ ให้รอในคิว ส่วน session ที่รันอยู่ทำต่อ |
 | ชน limit 5 ชั่วโมงหรือรายสัปดาห์ (`rate_limit_event` เป็น `rejected`) | session เป็น `limited` ไฟอำพัน ขึ้นการ์ดบอกเวลา reset และทำต่อเองเมื่อ reset ถ้าเปิดไว้ |
-| tool ที่ไม่อยู่ใน `allow` (mode `default`) | Approval card: Allow once / Always for this agent / Deny เฉพาะ session นั้นรอ Always เก็บ rule ที่ SDK เสนอ ถ้า SDK ไม่เสนอ เก็บคำสั่ง Bash นั้นตรงตัว หรือชื่อ tool สำหรับ tool อื่น |
+| tool ที่ไม่อยู่ใน `allow` (mode `default`) | Approval card: Allow once / Always for this agent / Deny เฉพาะ session นั้นรอ Always เก็บ rule ที่ SDK เสนอ ถ้า SDK ไม่เสนอ เก็บคำสั่ง Bash นั้นตรงตัว หรือชื่อ tool สำหรับ tool อื่น ยกเว้นเมื่อ SDK ห้าม (ดู "การ์ด approval") |
 | Ollama ไม่ตอบ | local job ใช้ Haiku 5.5 แทน (ปิดได้) worker บน `ollama:*` รอในคิวพร้อมแจ้งใน UI |
 | app หรือ runner restart | session ที่ app คิดว่ารันอยู่แต่ไม่อยู่ใน `runner.hello` เป็น `interrupted` กด Resume เพื่อทำต่อจาก transcript ส่วน session ที่ runner มีแต่ app ไม่ได้รออยู่ถูกปิด |
 | restart ระหว่างมีการ์ด approval หรือคำถามรออยู่ | การ์ดหมดอายุ session เป็น `interrupted` คำสั่งนั้นไม่ได้รัน (ดู "Resume หลัง restart") |
@@ -212,6 +212,13 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 | เปลี่ยนโหมด auth ระหว่างที่มี session อยู่ | ใช้ค่าปัจจุบันเสมอ (ดู "เปลี่ยนโหมด auth") |
 | runner ต่อ app ไม่ได้ | runner เก็บ event ใน buffer ที่จำกัดขนาด ถ้าเต็มทิ้ง `stream_event` ก่อน แล้วส่งต่อหลัง `runner.hello` |
 | กด Stop task | interrupt ทุก session ล้างคิว ปล่อย lock |
+
+### การ์ด approval
+
+SDK แนบคำเตือนมากับ `canUseTool` ได้ 2 แบบ (ตรวจกับ SDK 0.3.337) และ harness ทำตามทั้งคู่:
+
+- **`suppressAlwaysAllowRule`** (rule จะอนุญาตเกินกว่า action นี้ หรือ plugin เป็นคนเริ่ม call): การ์ดไม่มีปุ่ม Always for this agent และ app บังคับซ้ำที่ server: `POST /api/approvals/:id` ที่ตอบ always ให้การ์ดแบบนี้ได้ 400 `always_not_allowed` การ์ดยังรออยู่ ไม่มีอะไรถูกเก็บลง `permission_rules` และห้ามสร้าง rule เองจากคำสั่ง Bash หรือชื่อ tool ไม่ว่า SDK จะเสนอ rule มาหรือไม่
+- **`defaultToNo`** (กดพลาดครั้งเดียวต้องไม่กลายเป็นการอนุญาต): focus เริ่มที่ Deny และ `Ctrl+Enter` ไม่อนุญาตการ์ดนี้
 
 ### การ์ด budget
 
@@ -322,7 +329,7 @@ Task view:
 - **ช่องพิมพ์**: ส่งถึง session ที่เลือกใน session line ค่าเริ่มต้นคือ main ส่งถึง session ที่จบแล้วจะ resume session นั้น ระหว่างมีแผนรอยืนยันจะส่งถึง Planner
 - **แผงรายละเอียด**: model, effort, permission mode, tools, context meter (compact ที่ 200K), ค่าใช้จ่ายเทียบ budget แยก input, cache write, cache read, output, ไฟล์ที่แก้ (diff จาก input ของ Edit/Write) และปุ่มหยุด session ระหว่างวางแผนแสดงข้อมูล Planner และประวัติแผน
 - **แจ้งเตือน**: badge ที่ title ของ tab และ browser notification เมื่อมีการ์ดรอ หรือ task จบ
-- **Keyboard**: `Ctrl+K` command palette, `Ctrl+Enter` = ปุ่มหลักของสิ่งที่ focus อยู่ (ยืนยันแผนในการ์ด, ส่งข้อความในช่องพิมพ์)
+- **Keyboard**: `Ctrl+K` command palette, `Ctrl+Enter` = ปุ่มหลักของสิ่งที่ focus อยู่ (ยืนยันแผนในการ์ด, ส่งข้อความในช่องพิมพ์) ยกเว้นการ์ด approval ที่เป็น `defaultToNo`
 
 ไฟสถานะใช้ความหมายสีตาม IEC 60073 และมีข้อความกำกับเสมอ:
 
@@ -406,7 +413,7 @@ Task view:
 | `POST /api/sessions/:id/messages` | ส่งข้อความเข้า session |
 | `POST /api/sessions/:id/{interrupt,resume,fork,handoff}` | ควบคุม session |
 | `GET /api/sessions/:id/events?after=` | history |
-| `POST /api/approvals/:id` | ตอบการ์ด approval, question, plan delta, budget |
+| `POST /api/approvals/:id` | ตอบการ์ด approval, question, plan delta, budget ตอบ always ให้การ์ดที่ SDK ห้ามได้ 400 `always_not_allowed` |
 | `GET /api/agents`, `GET/PUT /api/agents/:name` | รายการ agent พร้อมสถานะ validate / อ่านและบันทึก AGENT.md (ไม่รับเนื้อหาที่ไม่ผ่าน validate) |
 | `POST /api/agents/validate` | ตรวจ AGENT.md โดยไม่บันทึก ตอบ error และ warning พร้อมเลขบรรทัด |
 | `GET/POST/DELETE /api/workspaces` | จัดการ workspace (`DELETE` ยังไม่ทำใน P1) |
@@ -423,7 +430,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 | --- | --- |
 | app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.close(id)`, `workspace.create(name)`, `workspace.scan(name)`, `auth.status()` (รัน `claude auth status` ให้ `/api/health`) |
 | runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ |
-| runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath ให้การ์ด), `harness.call(id, tool, args)` จาก harness tools |
+| runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath, suppressAlwaysAllowRule, defaultToNo ให้การ์ด), `harness.call(id, tool, args)` จาก harness tools |
 
 `config` ที่ app ส่งมีครบทุกอย่างที่ `query()` ต้องใช้: model, effort, tools, allowedTools, disallowedTools, permissionMode, maxTurns, cwd, systemPrompt ที่ประกอบแล้ว, mcpServers, env, `auth` (`plan` หรือ `gateway`) และ `idleTimeoutMs` runner ไม่ตัดสินใจเอง แต่ตรวจซ้ำในเรื่องความปลอดภัย
 
@@ -480,7 +487,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | 4 | `result.modelUsage` | ยอดที่ SDK นับเอง รวม call ของ auto-compact | P4 ใช้เทียบกับ ledger | ไม่อยู่ใน step 3 |
 | 5 | `rate_limit_event` | field ชั้นบนบอก window เดียวตาม `rateLimitType` ซึ่งเป็น `seven_day_sonnet`, `seven_day_overage_included` หรือ `overage` ได้ด้วย CLI ส่ง `unifiedWindows` จริงแต่ type ของ TypeScript ไม่มี `utilization` เป็น 0 ถึง 1 และ `resetsAt` เป็นวินาที | เก็บทั้งสองทาง ไม่เก็บ window ของ overage | ไม่อยู่ใน step 3 |
 | 6 | `permissionMode` | ถ้าไม่ส่ง อาจเริ่มใน `auto` | ส่งทุกครั้ง | รอ step 3 (`acceptEdits` แก้ไฟล์ได้โดยไม่ถาม และ Bash ที่เสี่ยงถึง `canUseTool`) |
-| 7 | `canUseTool` | มี `toolUseID` เสมอ และปลายทางของ `suggestions` อาจเป็นไฟล์ settings | เขียนปลายทางใหม่เป็น `session` ทุกครั้ง | ไม่อยู่ใน step 3 |
+| 7 | `canUseTool` | มี `toolUseID` เสมอ ปลายทางของ `suggestions` อาจเป็นไฟล์ settings และอาจมี `suppressAlwaysAllowRule` กับ `defaultToNo` | เขียนปลายทางใหม่เป็น `session` ทุกครั้ง และทำตามคำเตือนทั้งสอง (ดู "การ์ด approval") | ไม่อยู่ใน step 3 |
 | 8 | `AskUserQuestion` | `answers` ใช้ข้อความคำถามเป็น key คำตอบแบบเลือกหลายข้อเป็น string เดียวคั่นด้วย comma | ตอบตามรูปแบบนี้ | ไม่อยู่ใน step 3 |
 | 9 | Auth ล้มเหลว | message `assistant` ที่ `error` เป็น `authentication_failed` หรือ result ที่ `api_error_status` เป็น 401 | health ของ Claude เป็นสีแดงจนกว่าจะมี session ที่สำเร็จ | ไม่อยู่ใน step 3 |
 | 10 | Resume ที่มี `tool_use` ค้าง | CLI ตัด call นั้นออกหรือเติมผลลัพธ์แบบ error ให้ก่อนส่ง request | ดู "Resume หลัง restart" | รอ step 3 (kill ระหว่างรออนุมัติแล้ว resume) |
@@ -701,7 +708,7 @@ Runner (apps/runner):
 - SessionService: one query() per session in streaming-input mode (async generator fed by a queue). start(config), send(id, message), interrupt(id), close(id). Close input after the idle timeout; reopen later with resume: sdkSessionId.
 - Build options only from the config app sends: model, effort, tools, allowedTools, disallowedTools (always add the always-denied tools from the DESIGN.md AGENT.md table), permissionMode, maxTurns, cwd, systemPrompt, settingSources: [], includePartialMessages: true, mcpServers, env.
 - env replaces the subprocess environment, so use { ...process.env, ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_AUTO_COMPACT_WINDOW } for gateway sessions. Subscription-mode Claude sessions get { ...process.env, CLAUDE_CODE_AUTO_COMPACT_WINDOW } with no ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY (an API key in the environment wins over the plan login). Remove RUNNER_SECRET, APP_INTERNAL_URL, ANTHROPIC_API_KEY and CLAUDE_CODE_SUBPROCESS_ENV_SCRUB from every session, and CLAUDE_CODE_OAUTH_TOKEN from gateway sessions. For ollama sessions also set ANTHROPIC_DEFAULT_HAIKU_MODEL, ANTHROPIC_DEFAULT_SONNET_MODEL and ANTHROPIC_DEFAULT_OPUS_MODEL to the local model, and do not pass effort. The runner never holds an API key; in subscription mode it holds only CLAUDE_CODE_OAUTH_TOKEN from its environment.
-- canUseTool -> permission.request to app; await the answer even if it takes hours. AskUserQuestion arrives the same way; answer with { behavior: "allow", updatedInput: { questions, answers } }. "Always for this agent" applies the rule to the running session without writing any settings file; app stores it in permission_rules.
+- canUseTool -> permission.request to app; await the answer even if it takes hours. AskUserQuestion arrives the same way; answer with { behavior: "allow", updatedInput: { questions, answers } }. "Always for this agent" applies the rule to the running session without writing any settings file; app stores it in permission_rules. When the SDK sets suppressAlwaysAllowRule, the card has no "always" and app refuses it with 400 without building any rule; when it sets defaultToNo, Deny has the focus and Ctrl+Enter does not approve (DESIGN.md "การ์ด approval").
 - Forward every SDK message to app as session.event, including rate_limit_event; send session.ended with the result subtype.
 - Read the installed SDK's TypeScript types for exact option names and message shapes. Where DESIGN.md disagrees with the SDK, follow the SDK and tell me.
 - Contract test with the real bundled CLI against a loopback fake server (no real token): resume after a kill with a pending approval; acceptEdits and canUseTool; env in Bash shows neither CLAUDE_CODE_OAUTH_TOKEN nor RUNNER_SECRET; one gateway-mode session whose every method and path must be in the gateway's list (if not, stop and tell me). Also record, without pass or fail, whether Bash can read those two variables from /proc/*/environ. Write the results into DESIGN.md.

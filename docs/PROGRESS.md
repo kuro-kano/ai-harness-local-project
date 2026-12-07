@@ -12,9 +12,12 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
   - [ ] Once the contract test has run, update DESIGN.md with the real results: the D3 allowlist, the `/proc` measurement and the contract-test column of the SDK table. Replace every "not measured yet" note (details under "Owed to DESIGN.md after step 3").
 - [ ] Step 4. AGENT.md loader and option mapping
 - [ ] Step 5. Session core
+  - [ ] `suppressAlwaysAllowRule`: store the card with `alwaysRules: null`. `POST /api/approvals/:id` with `allow_always` answers 400 `always_not_allowed`, and the fallback rule (exact Bash command or tool name) is never built for it.
+  - [ ] Approval test for that case, with and without SDK suggestions, for Bash and another tool: 400, the card still pending, no `permission_rules` row, nothing sent to the runner; `allow_once` and `deny` still work.
 - [ ] Step 6. Subscription ledger, caps and plan limits
 - [ ] Step 7. Workspace scan
 - [ ] Step 8. UI
+  - [ ] Approval card: no "always" button when `alwaysRules` is null; with `defaultToNo`, Deny has the focus and Ctrl+Enter does not approve. Test both.
 - [ ] Step 9. CSP, Docker and final check
 
 After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file is updated, and the step is committed on `phase-1` (only its files, never `.env`, nothing pushed).
@@ -62,4 +65,4 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - `session.ended` has reason `idle_timeout`, `closed`, `exited` or `error`; `subtype` is null when there was no result.
   - A `message_delta` gives cache writes as one total: the 1h part known from `message_start` is kept and the rest counts as 5m.
   - Question answers travel as lists (`{ question: [labels] }`); app joins them into the SDK's comma-separated string in step 5.
-- Open for the user, before step 5: the SDK can mark a permission request `suppressAlwaysAllowRule` (do not offer "always") or `defaultToNo` (approving must not be the default action). DESIGN.md does not mention either. The contract carries both; how the Approval card treats them is not decided.
+- Decided by the user after step 1: follow the SDK's `suppressAlwaysAllowRule` and `defaultToNo` (DESIGN.md "การ์ด approval"). The first is enforced on the server too. See the sub-items of steps 5 and 8.
