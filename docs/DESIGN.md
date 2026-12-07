@@ -115,7 +115,7 @@ Harness แปลง AGENT.md เป็น option ของ SDK ตามตา�
 | `model: ollama:*` | provider `ollama` ใน Gateway, ไม่ส่ง `effort`, ไม่มี `WebSearch` |
 | ทุก agent | `settingSources: []` (ไม่โหลด settings/hooks ที่มากับ repo), `maxTurns`, budget ที่ Gateway |
 
-ตอนเริ่ม session app เก็บ config ที่ประกอบแล้วไว้ใน `sessions.config_json` (ไม่เก็บ env และ token) การแก้ AGENT.md จึงมีผลกับ session ใหม่เท่านั้น ส่วน session ที่ resume ใช้ prompt, tools, model และ effort จาก snapshot เดิม
+ตอนเริ่ม session app เก็บ config ที่ประกอบแล้วไว้ใน `sessions.config_json` (ไม่เก็บ env และ token ส่วน MCP server เก็บแค่ชื่อ แล้วอ่านรายละเอียดจาก `config/mcp.json` ใหม่ทุกครั้งที่เริ่ม เพราะในนั้นมี token ได้) การแก้ AGENT.md จึงมีผลกับ session ใหม่เท่านั้น ส่วน session ที่ resume ใช้ prompt, tools, model และ effort จาก snapshot เดิม
 
 Agent เริ่มต้น:
 
@@ -380,7 +380,7 @@ Task view:
 | `tasks` | id, title, request (ข้อความที่ user พิมพ์ตอน New task แสดงเป็นคำขอแบบย่อในหัวงาน และใช้ได้แม้ข้าม Planner), workspace\_id, status (planning/running/waiting/idle/done/cancelled), budget\_cap\_usd, planner\_effort (xhigh/high), created\_at |
 | `planner_turns` | id, task\_id, role (user/assistant), content, plan\_id, created\_at |
 | `plans` | id, task\_id, version, json, edited\_json, status (proposed/approved/superseded/cancelled), created\_at |
-| `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama/mock: mock ใช้ใน test เท่านั้น), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash, config\_json (SessionConfig ตอนเริ่ม ไม่มี env และ token), created\_at |
+| `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama/mock: mock ใช้ใน test เท่านั้น), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash, config\_json (SessionConfig ตอนเริ่ม ไม่มี env และ token เก็บ MCP server แค่ชื่อ), created\_at |
 | `events` | id, session\_id, seq, type, payload\_json, created\_at (SDK message ที่ normalize แล้ว ไม่เก็บ delta ผลลัพธ์ของ tool ตัดที่ 32 KB) |
 | `mailbox` | id, task\_id, from\_session, to\_session, type (brief/instruction/report/question/answer/approval\_result), body\_json, created\_at, delivered\_at |
 | `approvals` | id, session\_id, kind (tool/question/plan\_delta/budget), request\_json, decision\_json, created\_at, decided\_at |

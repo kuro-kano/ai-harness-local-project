@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ALWAYS_DENIED_TOOLS,
   AgentFrontmatter,
   ModelsFile,
   SETTINGS_DEFAULTS,
   SessionConfig,
+  SessionConfigSnapshot,
   SettingsPatch,
   SettingsSchema,
   WorkspaceName,
@@ -100,23 +102,39 @@ describe('ModelsFile', () => {
 });
 
 describe('SessionConfig', () => {
+  const config = {
+    sessionId: 's1',
+    auth: 'plan',
+    model: 'claude-sonnet-5-5',
+    effort: 'high',
+    tools: { type: 'preset', preset: 'claude_code' },
+    allowedTools: ['Read'],
+    disallowedTools: [...ALWAYS_DENIED_TOOLS],
+    permissionMode: 'acceptEdits',
+    maxTurns: 40,
+    cwd: '/workspaces/api',
+    systemPrompt: { type: 'preset', preset: 'claude_code', append: 'Harness protocol' },
+    mcpServers: { fs: { command: 'mcp-fs', args: ['--root', '/workspaces'], env: { FS_TOKEN: 'secret' } } },
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' },
+    idleTimeoutMs: 600_000,
+  };
+
   it('uses the SDK option names', () => {
-    const config = {
-      sessionId: 's1',
-      model: 'claude-sonnet-5-5',
-      effort: 'high',
-      tools: { type: 'preset', preset: 'claude_code' },
-      allowedTools: ['Read'],
-      disallowedTools: ['Agent'],
-      permissionMode: 'acceptEdits',
-      maxTurns: 40,
-      cwd: '/workspaces/api',
-      systemPrompt: { type: 'preset', preset: 'claude_code', append: 'Harness protocol' },
-      mcpServers: { fs: { command: 'mcp-fs', args: ['--root', '/workspaces'] } },
-      env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' },
-    };
     expect(SessionConfig.parse(config)).toEqual(config);
     expect(SessionConfig.safeParse({ ...config, permissionMode: 'bypassPermissions' }).success).toBe(false);
+  });
+
+  it('requires how the session authenticates', () => {
+    expect(SessionConfig.safeParse({ ...config, auth: undefined }).success).toBe(false);
+    expect(SessionConfig.safeParse({ ...config, auth: 'api_key' }).success).toBe(false);
+  });
+
+  it('has a snapshot that refuses env and MCP definitions, which can hold tokens', () => {
+    const { env, mcpServers, ...rest } = config;
+    const snapshot = { ...rest, mcp: ['fs'] };
+    expect(SessionConfigSnapshot.parse(snapshot)).toEqual(snapshot);
+    expect(SessionConfigSnapshot.safeParse({ ...snapshot, env }).success).toBe(false);
+    expect(SessionConfigSnapshot.safeParse({ ...snapshot, mcpServers }).success).toBe(false);
   });
 });
 

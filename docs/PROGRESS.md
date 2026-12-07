@@ -6,7 +6,7 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 ## Steps
 
 - [x] Step 0. Design doc and progress file
-- [ ] Step 1. Shared contracts (`packages/shared`)
+- [x] Step 1. Shared contracts (`packages/shared`)
 - [ ] Step 2. Model Gateway, usage, approvals and budget services, migration 0001
 - [ ] Step 3. Runner SessionService and the contract test with the real CLI
   - [ ] Once the contract test has run, update DESIGN.md with the real results: the D3 allowlist, the `/proc` measurement and the contract-test column of the SDK table. Replace every "not measured yet" note (details under "Owed to DESIGN.md after step 3").
@@ -22,7 +22,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 ## Now
 
 - In progress: none.
-- Next: step 1.
+- Next: step 2 (Model Gateway, usage, approvals and budget services, migration 0001).
 
 ## Stop points
 
@@ -51,3 +51,15 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - Files: `.gitignore`, `config/models.yaml` (untracked only), `apps/app/test/db.test.ts` (the comparison test removed), `docs/DESIGN.md` (P0 prompt, the ignore list).
 - Tests: typecheck, lint and all 165 tests pass.
 - Careful: `phase-0` still tracks `config/models.yaml`. Checking out that branch and coming back, or merging `phase-1` into a branch that tracks it, removes the local file. Back it up first.
+
+### Step 1
+- Files, shared: `src/usage.ts` (new), `src/api.ts`, `src/agent.ts`, `src/enums.ts`, `src/session-config.ts`, `src/rpc/methods.ts`, `src/rpc/jsonrpc.ts`, `src/index.ts`; tests `usage.test.ts` and `api.test.ts` (new), `schemas.test.ts`, `peer.test.ts`.
+- Files, callers: app `services/runner-hub.ts`, `services/tasks.ts`, `db/schema.ts` (the enum only, no SQL), `test/helpers.ts`; runner `src/index.ts`, `test/connection.test.ts`; web `components/health-text.ts`, `components/rail-meters.tsx`, `lib/format.ts`, `test/status.test.tsx`; `docs/DESIGN.md` (the snapshot keeps MCP servers by name).
+- Tests: typecheck and lint pass; 202 tests pass.
+- Placeholders: `TaskDetail.pendingApprovals` is always `[]` until step 2, and `SessionDto.lastError` is always `null` until step 5.
+- Decisions made on the way:
+  - `SessionConfigSnapshot` (the type of `config_json`) refuses `env` and `mcpServers`. It keeps MCP server names, and each start reads their definitions from `config/mcp.json` again, because those can hold tokens.
+  - `session.ended` has reason `idle_timeout`, `closed`, `exited` or `error`; `subtype` is null when there was no result.
+  - A `message_delta` gives cache writes as one total: the 1h part known from `message_start` is kept and the rest counts as 5m.
+  - Question answers travel as lists (`{ question: [labels] }`); app joins them into the SDK's comma-separated string in step 5.
+- Open for the user, before step 5: the SDK can mark a permission request `suppressAlwaysAllowRule` (do not offer "always") or `defaultToNo` (approving must not be the default action). DESIGN.md does not mention either. The contract carries both; how the Approval card treats them is not decided.

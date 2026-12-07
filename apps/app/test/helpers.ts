@@ -184,6 +184,7 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
       liveSessionIds: [],
       runnerVersion: options.runnerVersion ?? '0.0.0-test',
       sdkVersion: '0.0.0-sdk',
+      workspacesDir: '/workspaces',
     });
     const version = options.runnerVersion ?? '0.0.0-test';
     await waitUntil(() => h.ctx.runner.status.runnerVersion === version);

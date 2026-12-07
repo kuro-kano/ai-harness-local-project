@@ -186,7 +186,7 @@ export const usage = sqliteTable(
 );
 
 export const planLimits = sqliteTable('plan_limits', {
-  window: text('window', { enum: ['five_hour', 'seven_day', 'seven_day_opus'] }).primaryKey(),
+  window: text('window', { enum: ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'] }).primaryKey(),
   status: text('status').notNull(),
   utilization: real('utilization'),
   resetsAt: integer('resets_at'),

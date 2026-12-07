@@ -56,7 +56,7 @@ describe('JsonRpcPeer', () => {
     const { app, runner } = pair();
     app.handle('permission.request', (p) => ({ behavior: 'deny', message: `no ${p.toolName}` }));
     await expect(
-      runner.request('permission.request', { id: 's1', toolName: 'Bash', input: { command: 'rm -rf /' } }),
+      runner.request('permission.request', { id: 's1', toolUseId: 'toolu_1', toolName: 'Bash', input: { command: 'rm -rf /' } }),
     ).resolves.toEqual({ behavior: 'deny', message: 'no Bash' });
   });
 
@@ -64,8 +64,9 @@ describe('JsonRpcPeer', () => {
     const { app, runner } = pair();
     const hello = vi.fn();
     app.on('runner.hello', hello);
-    runner.notify('runner.hello', { liveSessionIds: ['a'], runnerVersion: '0.0.0', sdkVersion: '0.3.337' });
-    await vi.waitFor(() => expect(hello).toHaveBeenCalledWith({ liveSessionIds: ['a'], runnerVersion: '0.0.0', sdkVersion: '0.3.337' }));
+    const params = { liveSessionIds: ['a'], runnerVersion: '0.0.0', sdkVersion: '0.3.337', workspacesDir: '/workspaces' };
+    runner.notify('runner.hello', params);
+    await vi.waitFor(() => expect(hello).toHaveBeenCalledWith(params));
   });
 
   it('answers method-not-found for a method without a handler', async () => {

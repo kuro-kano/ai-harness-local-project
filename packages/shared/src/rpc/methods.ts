@@ -42,9 +42,13 @@ export type WorkspaceCreateResult = z.infer<typeof WorkspaceCreateResult>;
 
 export const WorkspaceScanResult = z.object({
   name: WorkspaceName,
+  /** Relative paths, sorted. */
   files: z.array(z.string()),
   truncated: z.boolean(),
   treeHash: z.string(),
+  /** The root CLAUDE.md, or null. app does not mount workspaces/, so it gets the text here. */
+  claudeMd: z.string().nullable(),
+  claudeMdTruncated: z.boolean(),
 });
 export type WorkspaceScanResult = z.infer<typeof WorkspaceScanResult>;
 
@@ -68,6 +72,8 @@ export const RunnerHello = z.strictObject({
   liveSessionIds: z.array(z.string()),
   runnerVersion: z.string(),
   sdkVersion: z.string(),
+  /** Absolute path of the workspaces root as the runner sees it; app builds `cwd` from it. */
+  workspacesDir: z.string().min(1),
 });
 export type RunnerHello = z.infer<typeof RunnerHello>;
 
@@ -77,9 +83,39 @@ export const PermissionRequestParams = z.strictObject({
   toolName: z.string().min(1),
   input: z.record(z.string(), z.unknown()),
   suggestions: z.array(z.unknown()).optional(),
-  toolUseId: z.string().optional(),
+  /** Identifies the call: a request sent again after a reconnect matches the same card. */
+  toolUseId: z.string().min(1),
+  // Text for the card, when the SDK provides it.
+  title: z.string().optional(),
+  description: z.string().optional(),
+  decisionReason: z.string().optional(),
+  blockedPath: z.string().optional(),
+  /** The SDK asks hosts not to offer "always" for this call. */
+  suppressAlwaysAllowRule: z.boolean().optional(),
+  /** The SDK asks hosts not to make approving the default action for this call. */
+  defaultToNo: z.boolean().optional(),
 });
 export type PermissionRequestParams = z.infer<typeof PermissionRequestParams>;
+
+/** The SDK gave up on a call that was waiting for an answer, so its card has no use any more. */
+export const PermissionCancelledParams = z.strictObject({ id: z.string().min(1), toolUseId: z.string().min(1) });
+export type PermissionCancelledParams = z.infer<typeof PermissionCancelledParams>;
+
+/**
+ * Why a session's query() ended: the idle timer, a session.close from app, an exit on its
+ * own, or a failure (then `error` says what happened).
+ */
+export const SessionEndReason = z.enum(['idle_timeout', 'closed', 'exited', 'error']);
+export type SessionEndReason = z.infer<typeof SessionEndReason>;
+
+export const SessionEndedParams = z.strictObject({
+  id: z.string().min(1),
+  /** Subtype of the last SDK result, or null when the session ended before one. */
+  subtype: z.string().nullable(),
+  reason: SessionEndReason,
+  error: z.string().nullable(),
+});
+export type SessionEndedParams = z.infer<typeof SessionEndedParams>;
 
 export const PermissionResult = z.discriminatedUnion('behavior', [
   z.object({
@@ -117,7 +153,8 @@ export const appApi = {
   notifications: {
     'runner.hello': { params: RunnerHello },
     'session.event': { params: z.strictObject({ id: z.string().min(1), message: z.unknown() }) },
-    'session.ended': { params: z.strictObject({ id: z.string().min(1), subtype: z.string() }) },
+    'session.ended': { params: SessionEndedParams },
+    'permission.cancelled': { params: PermissionCancelledParams },
   },
 } as const satisfies Contract;
 export type AppApi = typeof appApi;

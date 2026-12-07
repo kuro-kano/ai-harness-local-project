@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AgentFrontmatter, AgentName } from './agent.ts';
 import {
   AuthMode,
   PlanLimitWindow,
@@ -9,6 +10,7 @@ import {
   SessionStatus,
   TaskStatus,
 } from './enums.ts';
+import { WorkspaceScanResult } from './rpc/methods.ts';
 import { SettingsSchema } from './settings.ts';
 import { WorkspaceName } from './workspace.ts';
 
@@ -48,7 +50,176 @@ export const CreateWorkspaceResponse = z.object({
 });
 export type CreateWorkspaceResponse = z.infer<typeof CreateWorkspaceResponse>;
 
+/** GET /api/workspaces/:name/scan: what the runner found. */
+export const WorkspaceScanResponse = WorkspaceScanResult;
+export type WorkspaceScanResponse = z.infer<typeof WorkspaceScanResponse>;
+
+// --- approvals ----------------------------------------------------------
+
+const approvalBase = {
+  id: z.string(),
+  taskId: z.string(),
+  sessionId: z.string(),
+  createdAt: z.number(),
+};
+
+export const ToolApprovalRequest = z.object({
+  toolUseId: z.string(),
+  toolName: z.string(),
+  input: z.record(z.string(), z.unknown()),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  decisionReason: z.string().nullable(),
+  blockedPath: z.string().nullable(),
+  /** The rules "always for this agent" would store, or null when it is not offered. */
+  alwaysRules: z.array(z.string()).nullable(),
+  defaultToNo: z.boolean(),
+});
+export type ToolApprovalRequest = z.infer<typeof ToolApprovalRequest>;
+
+/** One question of the SDK's AskUserQuestion tool. */
+export const UserQuestion = z.object({
+  question: z.string(),
+  header: z.string(),
+  multiSelect: z.boolean().default(false),
+  options: z.array(z.object({ label: z.string(), description: z.string().default(''), preview: z.string().optional() })),
+});
+export type UserQuestion = z.infer<typeof UserQuestion>;
+
+export const QuestionApprovalRequest = z.object({ toolUseId: z.string(), questions: z.array(UserQuestion).min(1) });
+export type QuestionApprovalRequest = z.infer<typeof QuestionApprovalRequest>;
+
+export const BudgetScope = z.enum(['session', 'task', 'day']);
+export type BudgetScope = z.infer<typeof BudgetScope>;
+
+/** Every cap that is exceeded. With `day` among them the card has no "add" button. */
+export const BudgetApprovalRequest = z.object({
+  exceeded: z.array(z.object({ scope: BudgetScope, capUsd: z.number(), usedUsd: z.number() })).min(1),
+});
+export type BudgetApprovalRequest = z.infer<typeof BudgetApprovalRequest>;
+
+/** The daily cap is a setting every task shares, so it is raised in Settings, not on a card. */
+export function canAddBudget(request: BudgetApprovalRequest): boolean {
+  return request.exceeded.every((e) => e.scope !== 'day');
+}
+
+/** Amount the budget card offers first. */
+export const BUDGET_ADD_DEFAULT_USD = 1;
+
+/** A card that waits for the user. plan_delta joins in P3. */
+export const PendingApproval = z.discriminatedUnion('kind', [
+  z.object({ ...approvalBase, kind: z.literal('tool'), request: ToolApprovalRequest }),
+  z.object({ ...approvalBase, kind: z.literal('question'), request: QuestionApprovalRequest }),
+  z.object({ ...approvalBase, kind: z.literal('budget'), request: BudgetApprovalRequest }),
+]);
+export type PendingApproval = z.infer<typeof PendingApproval>;
+
+/** Body of POST /api/approvals/:id. `kind` must match the card. */
+export const ApprovalDecision = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('tool'),
+    decision: z.enum(['allow_once', 'allow_always', 'deny']),
+    /** With deny: what to tell the agent. */
+    message: z.string().trim().min(1).max(4000).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('question'),
+    /** Question text to the chosen labels or typed text; more than one only for multi-select. */
+    answers: z.record(z.string(), z.array(z.string().trim().min(1).max(4000)).min(1)),
+  }),
+  z.discriminatedUnion('decision', [
+    z.strictObject({ kind: z.literal('budget'), decision: z.literal('add'), amountUsd: z.number().positive().max(1000) }),
+    z.strictObject({ kind: z.literal('budget'), decision: z.literal('stop') }),
+  ]),
+]);
+export type ApprovalDecision = z.infer<typeof ApprovalDecision>;
+
+// --- agents -------------------------------------------------------------
+
+/** Errors make an agent unusable for new sessions; warnings are shown but do not block saving. */
+export const AgentIssue = z.object({
+  severity: z.enum(['error', 'warning']),
+  message: z.string(),
+  /** 1-based line in AGENT.md, or null when the problem has no single place. */
+  line: z.number().int().positive().nullable(),
+});
+export type AgentIssue = z.infer<typeof AgentIssue>;
+
+export const AgentState = z.enum(['valid', 'warning', 'error']);
+export type AgentState = z.infer<typeof AgentState>;
+
+export function agentState(issues: readonly AgentIssue[]): AgentState {
+  if (issues.some((i) => i.severity === 'error')) return 'error';
+  return issues.length > 0 ? 'warning' : 'valid';
+}
+
+export const AgentDto = z.object({
+  /** Folder name; a broken file may not have a readable one inside. */
+  name: z.string(),
+  state: AgentState,
+  issues: z.array(AgentIssue),
+  /** Null when the front matter cannot be read. */
+  frontmatter: AgentFrontmatter.nullable(),
+});
+export type AgentDto = z.infer<typeof AgentDto>;
+
+export const AgentsResponse = z.object({ agents: z.array(AgentDto) });
+export type AgentsResponse = z.infer<typeof AgentsResponse>;
+
+/** GET and PUT /api/agents/:name */
+export const AgentDetail = AgentDto.extend({ content: z.string() });
+export type AgentDetail = z.infer<typeof AgentDetail>;
+
+const AgentContent = z.string().max(200_000);
+
+export const SaveAgentRequest = z.strictObject({ content: AgentContent });
+export type SaveAgentRequest = z.infer<typeof SaveAgentRequest>;
+
+/** `name` is the folder the content is meant for, because `name` in the file must match it. */
+export const ValidateAgentRequest = z.strictObject({ name: AgentName, content: AgentContent });
+export type ValidateAgentRequest = z.infer<typeof ValidateAgentRequest>;
+
+export const ValidateAgentResponse = z.object({ state: AgentState, issues: z.array(AgentIssue) });
+export type ValidateAgentResponse = z.infer<typeof ValidateAgentResponse>;
+
 // --- tasks and sessions -------------------------------------------------
+
+const MessageText = z.string().trim().min(1).max(100_000);
+
+/** Until P2 every task takes the skip-Planner path, so the agent is always chosen here. */
+export const CreateTaskRequest = z.strictObject({
+  request: MessageText,
+  workspaceId: z.string().min(1),
+  agent: AgentName,
+  /** Omitted: `budget.task_usd` from Settings. */
+  budgetUsd: z.number().positive().max(1000).optional(),
+});
+export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
+
+export const CreateTaskResponse = z.object({ taskId: z.string(), sessionId: z.string() });
+export type CreateTaskResponse = z.infer<typeof CreateTaskResponse>;
+
+export const SendMessageRequest = z.strictObject({ text: MessageText });
+export type SendMessageRequest = z.infer<typeof SendMessageRequest>;
+
+/** GET /api/sessions/:id/events?after=<seq>: events with a higher seq, oldest first. */
+export const SessionEventsQuery = z.object({ after: z.coerce.number().int().nonnegative().default(0) });
+export type SessionEventsQuery = z.infer<typeof SessionEventsQuery>;
+
+export const SessionEventDto = z.object({
+  seq: z.number().int(),
+  type: z.string(),
+  payload: z.unknown(),
+  createdAt: z.number(),
+});
+export type SessionEventDto = z.infer<typeof SessionEventDto>;
+
+export const SessionEventsResponse = z.object({
+  events: z.array(SessionEventDto),
+  /** True when the answer was cut; ask again with `after` = the last seq. */
+  hasMore: z.boolean(),
+});
+export type SessionEventsResponse = z.infer<typeof SessionEventsResponse>;
 
 export const TaskListItem = z.object({
   id: z.string(),
@@ -77,6 +248,8 @@ export const SessionDto = z.object({
   budgetUsd: z.number(),
   costUsd: z.number(),
   createdAt: z.number(),
+  /** Why the session is in `error`. `code` picks the Thai copy; `message` is the English detail. */
+  lastError: z.object({ code: z.string(), message: z.string() }).nullable(),
 });
 export type SessionDto = z.infer<typeof SessionDto>;
 
@@ -92,6 +265,8 @@ export const TaskDetail = z.object({
     workspace: z.object({ id: z.string(), name: z.string() }).nullable(),
   }),
   sessions: z.array(SessionDto),
+  /** Oldest first. */
+  pendingApprovals: z.array(PendingApproval),
   plan: z
     .object({ id: z.string(), version: z.number().int(), status: PlanStatus, createdAt: z.number() })
     .nullable(),
@@ -114,6 +289,8 @@ export const ClaudeHealthCode = z.enum([
   'api_key_missing',
   'api_key_rejected',
   'api_unreachable',
+  /** A real session failed to authenticate; cleared by the next successful one. */
+  'session_auth_failed',
 ]);
 export type ClaudeHealthCode = z.infer<typeof ClaudeHealthCode>;
 

@@ -63,6 +63,8 @@ export class TasksService {
       budgetUsd: s.budgetUsd,
       costUsd,
       createdAt: s.createdAt,
+      // Filled by the session core (P1 step 5).
+      lastError: null,
     }));
 
     const plan = this.#db
@@ -92,6 +94,8 @@ export class TasksService {
         workspace: task.workspace?.id ? { id: task.workspace.id, name: task.workspace.name } : null,
       },
       sessions: sessionDtos,
+      // Filled by the approvals service (P1 step 2).
+      pendingApprovals: [],
       plan: plan ?? null,
       costUsd: total?.cost ?? 0,
     };

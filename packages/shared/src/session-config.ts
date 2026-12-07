@@ -1,11 +1,28 @@
 import { z } from 'zod';
-import { Effort, PermissionMode } from './enums.ts';
+import { Effort, PermissionMode, SessionAuth } from './enums.ts';
 
 /**
  * What app sends with session.start: every query() option the runner needs, already
  * decided by app (DESIGN.md "runner ↔ app"). Names follow the Agent SDK's `Options`
  * (checked against @anthropic-ai/claude-agent-sdk 0.3.337).
  */
+
+/**
+ * Built-in tools that start agents, schedule work or talk to other sessions outside the
+ * harness. Every session denies them: app puts them in disallowedTools and the runner adds
+ * them again.
+ */
+export const ALWAYS_DENIED_TOOLS = [
+  'Agent',
+  'Workflow',
+  'RemoteTrigger',
+  'CronCreate',
+  'CronDelete',
+  'CronList',
+  'ScheduleWakeup',
+  'SendMessage',
+  'ListAgents',
+] as const;
 
 export const SystemPromptConfig = z.union([
   z.string(),
@@ -44,6 +61,7 @@ export const SessionConfig = z.strictObject({
   sessionId: z.string().min(1),
   /** sdk_session_id to resume, when reopening a session. */
   resume: z.string().min(1).optional(),
+  auth: SessionAuth,
   model: z.string().min(1),
   /** Omitted for ollama sessions. */
   effort: Effort.optional(),
@@ -52,14 +70,29 @@ export const SessionConfig = z.strictObject({
   disallowedTools: z.array(z.string()),
   permissionMode: PermissionMode,
   maxTurns: z.number().int().positive().optional(),
+  /** Absolute path, built from `workspacesDir` in runner.hello. */
   cwd: z.string().min(1),
   systemPrompt: SystemPromptConfig,
   mcpServers: z.record(z.string(), McpServerConfig),
   /**
    * Variables app sets for this session (ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN,
    * CLAUDE_CODE_AUTO_COMPACT_WINDOW, ...). The SDK's `env` replaces the subprocess
-   * environment, so the runner passes `{ ...process.env, ...env }`.
+   * environment, so the runner starts from `{ ...process.env, ...env }` and then removes
+   * what a session with this `auth` must not see.
    */
   env: z.record(z.string(), z.string()),
+  /** The runner closes the input after this long without work; the session can be resumed. */
+  idleTimeoutMs: z.number().int().positive(),
 });
 export type SessionConfig = z.infer<typeof SessionConfig>;
+
+/**
+ * sessions.config_json: the config a session started with, so a resume keeps its options
+ * after an AGENT.md edit. It never holds secrets: no env, and MCP servers by name only,
+ * because their definitions in config/mcp.json can carry tokens. `auth` records the last
+ * start; a resume always works it out again from the current setting.
+ */
+export const SessionConfigSnapshot = SessionConfig.omit({ resume: true, env: true, mcpServers: true }).extend({
+  mcp: z.array(z.string().min(1)),
+});
+export type SessionConfigSnapshot = z.infer<typeof SessionConfigSnapshot>;

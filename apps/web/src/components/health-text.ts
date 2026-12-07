@@ -30,6 +30,14 @@ export function claudeHealthText(claude: HealthResponse['claude']): { short: str
       return { short: 'API key ใช้ไม่ได้', long: `Anthropic ปฏิเสธ key นี้ (${claude.detail})` };
     case 'api_unreachable':
       return { short: 'ต่อ Anthropic ไม่ได้', long: claude.detail };
+    case 'session_auth_failed':
+      return {
+        short: 'Claude login ไม่ผ่าน',
+        long:
+          claude.mode === 'subscription'
+            ? 'session ล่าสุด login ไม่ผ่าน token อาจหมดอายุ รัน claude setup-token แล้วใส่ค่าใหม่ใน .env จากนั้น restart'
+            : 'session ล่าสุดถูก Anthropic ปฏิเสธ ตรวจ ANTHROPIC_API_KEY ใน .env จากนั้น restart',
+      };
   }
 }
 

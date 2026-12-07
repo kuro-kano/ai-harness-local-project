@@ -4,13 +4,6 @@ export function formatUsd(value: number): string {
   return usd.format(value);
 }
 
-/** utilization from the SDK: a fraction (0.38) or a percentage (38); both read as 38%. */
-export function toPercent(utilization: number | null | undefined): number | null {
-  if (utilization == null || !Number.isFinite(utilization)) return null;
-  const pct = utilization <= 1 ? utilization * 100 : utilization;
-  return Math.max(0, Math.min(100, Math.round(pct)));
-}
-
 const time = new Intl.DateTimeFormat('th-TH', { hour: '2-digit', minute: '2-digit', hour12: false });
 const weekdayTime = new Intl.DateTimeFormat('th-TH', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
 const dayMonth = new Intl.DateTimeFormat('th-TH', { day: 'numeric', month: 'short' });

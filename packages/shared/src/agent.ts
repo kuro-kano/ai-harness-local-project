@@ -4,13 +4,17 @@ import { OLLAMA_PREFIX } from './models.ts';
 
 export const AGENT_NAME_RE = /^[a-z][a-z0-9-]{0,39}$/;
 
+/** Also the folder name under agents/, so the pattern keeps paths inside it. */
+export const AgentName = z.string().regex(AGENT_NAME_RE, 'lowercase letters, digits and "-", starting with a letter');
+export type AgentName = z.infer<typeof AgentName>;
+
 /**
  * Front-matter of agents/<name>/AGENT.md (DESIGN.md "AGENT.md").
  * `tools` is a list of tool names or `claude_code` for the whole built-in set.
  */
 export const AgentFrontmatter = z
   .strictObject({
-    name: z.string().regex(AGENT_NAME_RE, 'lowercase letters, digits and "-", starting with a letter'),
+    name: AgentName,
     description: z.string().min(1),
     role: AgentRole,
     model: z.string().min(1),

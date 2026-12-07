@@ -55,7 +55,7 @@ async function fakeApp(options: { accept?: () => boolean } = {}) {
   };
 }
 
-const hello = (): RunnerHello => ({ liveSessionIds: [], runnerVersion: '0.0.0', sdkVersion: '0.3.337' });
+const hello = (): RunnerHello => ({ liveSessionIds: [], runnerVersion: '0.0.0', sdkVersion: '0.3.337', workspacesDir: '/workspaces' });
 const fastBackoff = { baseMs: 10, maxMs: 200, jitter: 0 };
 
 let cleanup: (() => Promise<void>)[] = [];

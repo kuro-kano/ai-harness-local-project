@@ -39,7 +39,7 @@ const connection = new RunnerConnection({
   url: config.appUrl,
   secret: config.secret,
   log,
-  hello: () => ({ liveSessionIds: [], runnerVersion, sdkVersion: sdkVersion() }),
+  hello: () => ({ liveSessionIds: [], runnerVersion, sdkVersion: sdkVersion(), workspacesDir: config.workspacesDir }),
   register: (peer) =>
     registerHandlers(peer, {
       config,

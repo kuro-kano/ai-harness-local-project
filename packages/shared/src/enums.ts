@@ -46,7 +46,8 @@ export type ApprovalKind = z.infer<typeof ApprovalKind>;
 export const PermissionDecision = z.enum(['allow', 'deny']);
 export type PermissionDecision = z.infer<typeof PermissionDecision>;
 
-export const PlanLimitWindow = z.enum(['five_hour', 'seven_day', 'seven_day_opus']);
+/** The plan windows we keep. The SDK also names overage windows, which are ignored. */
+export const PlanLimitWindow = z.enum(['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet']);
 export type PlanLimitWindow = z.infer<typeof PlanLimitWindow>;
 
 /** `status` of the SDK's rate_limit_event (SDKRateLimitInfo). */
@@ -55,6 +56,17 @@ export type PlanLimitStatus = z.infer<typeof PlanLimitStatus>;
 
 export const AuthMode = z.enum(['subscription', 'api_key']);
 export type AuthMode = z.infer<typeof AuthMode>;
+
+/**
+ * How a session reaches its model: `plan` = Claude Code with the plan login (subscription
+ * mode), `gateway` = the Model Gateway with a session token (Ollama, and Claude in api_key mode).
+ */
+export const SessionAuth = z.enum(['plan', 'gateway']);
+export type SessionAuth = z.infer<typeof SessionAuth>;
+
+/** Who metered a usage row. The daily cap sums only `gateway` rows. */
+export const UsageSource = z.enum(['gateway', 'sdk']);
+export type UsageSource = z.infer<typeof UsageSource>;
 
 export const AgentRole = z.enum(['main', 'worker', 'both']);
 export type AgentRole = z.infer<typeof AgentRole>;

@@ -97,6 +97,7 @@ export class RunnerHub {
     // Session traffic arrives from Phase 1 on.
     peer.on('session.event', (p) => log.debug({ session: p.id }, 'session.event (not handled before P1)'));
     peer.on('session.ended', (p) => log.debug({ session: p.id }, 'session.ended (not handled before P1)'));
+    peer.on('permission.cancelled', (p) => log.debug({ session: p.id }, 'permission.cancelled (not handled before P1)'));
 
     socket.on('message', (data, isBinary) => {
       if (isBinary) return;

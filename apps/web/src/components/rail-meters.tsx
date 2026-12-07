@@ -1,5 +1,6 @@
+import { toPercent } from '@harness/shared';
 import type { UsageSummary } from '@harness/shared';
-import { formatReset, formatUsd, toPercent } from '@/lib/format.ts';
+import { formatReset, formatUsd } from '@/lib/format.ts';
 import { useUsage } from '@/lib/queries.ts';
 import { Meter } from './meter.tsx';
 

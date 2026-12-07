@@ -14,6 +14,8 @@ export const RPC_ERROR = {
   TIMEOUT: -32000,
   NOT_CONNECTED: -32001,
   INVALID_RESULT: -32002,
+  /** session.send, interrupt or close for a session the runner does not have open. */
+  SESSION_NOT_LIVE: -32003,
 } as const;
 
 export const RpcId = z.union([z.string(), z.number()]);
