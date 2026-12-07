@@ -4,7 +4,7 @@ import { RPC_ERROR, RpcError } from '@harness/shared';
 import type { ApprovalDecision, PendingApproval, PermissionRequestParams, PermissionResult, TaskDetail, WsEvent } from '@harness/shared';
 import { approvals, events, permissionRules, plans, sessions, tasks, workspaces } from '../src/db/schema.ts';
 import { newId, sha256Hex } from '../src/ids.ts';
-import { ANTHROPIC_MODELS_URL_FOR_TEST, browser, connectRunner, fakeFetch, insertUsage, login, recordBroadcasts, startHarness, waitUntil } from './helpers.ts';
+import { ANTHROPIC_MODELS_URL_FOR_TEST, browser, connectRunner, fakeFetch, insertUsage, login, recordBroadcasts, startHarness, usageRows, waitUntil } from './helpers.ts';
 import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
 
 /** The session core through the public API, with a fake runner that plays the SDK's messages. */
@@ -16,7 +16,11 @@ let runner: FakeRunner;
 let cookie: string;
 let sent: WsEvent[];
 
+/** Kept for restart(). */
+let resumeDelay: number | undefined;
+
 async function boot(options: Parameters<typeof startHarness>[0] = {}, runnerOptions: FakeRunnerOptions = {}) {
+  resumeDelay = options.limitResumeDelayMs;
   h = await startHarness(options);
   cookie = await login(h);
   sent = recordBroadcasts(h);
@@ -27,7 +31,7 @@ async function boot(options: Parameters<typeof startHarness>[0] = {}, runnerOpti
 async function restart(options: FakeRunnerOptions & { app?: boolean } = {}) {
   if (options.app) {
     await h.close();
-    h = await startHarness({ root: h.root });
+    h = await startHarness({ root: h.root, limitResumeDelayMs: resumeDelay });
     cookie = await login(h);
     sent = recordBroadcasts(h);
   } else {
@@ -724,5 +728,246 @@ describe('budget cards', () => {
     await h.internalServer.inject({ method: 'POST', url: '/v1/messages', headers: { authorization: `Bearer ${token}` }, payload: {} });
     expect(cards(ids.sessionId)).toHaveLength(1);
     expect(cards(ids.sessionId)[0]!.id).not.toBe(card!.id);
+  });
+});
+
+const USAGE = { input_tokens: 1_000, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+const apiMessage = (id: string) => ({ id, model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'Hi' }], usage: USAGE });
+const stream = (event: object) => ({ type: 'stream_event', event });
+const assistantPart = (id: string) => ({ type: 'assistant', message: apiMessage(id) });
+/** What the SDK sends for one API message that costs $0.002 + $0.01 per 1,000 output tokens. */
+const wholeMessage = (id: string, output = 1_000) => [
+  stream({ type: 'message_start', message: apiMessage(id) }),
+  assistantPart(id),
+  assistantPart(id),
+  stream({ type: 'message_delta', usage: { ...USAGE, output_tokens: output } }),
+  stream({ type: 'message_stop' }),
+];
+
+describe('the subscription ledger', () => {
+  it('has one row per API message, priced at API rates, that does not count as money spent', async () => {
+    await boot();
+    const ids = await createTask();
+    await play(ids.sessionId, INIT, ...wholeMessage('m1'), ...wholeMessage('m2', 2_000), SUCCESS);
+    expect(usageRows(h)).toMatchObject([
+      { ...ids, source: 'sdk', provider: 'anthropic', model: 'claude-sonnet-5-5', input: 1_000, output: 1_000, costUsd: expect.closeTo(0.012, 10) },
+      { ...ids, source: 'sdk', output: 2_000, costUsd: expect.closeTo(0.022, 10) },
+    ]);
+    expect((await get<TaskDetail>(`/tasks/${ids.taskId}`)).costUsd).toBeCloseTo(0.034, 10);
+    expect(h.ctx.usage.dayTotal()).toBe(0);
+    expect(sent).toContainEqual({ type: 'usage.updated', taskId: ids.taskId });
+  });
+
+  it('keeps the row when the connection breaks in the middle of a message', async () => {
+    await boot();
+    const ids = await createTask();
+    await play(ids.sessionId, INIT, stream({ type: 'message_start', message: apiMessage('m1') }));
+    await restart({ liveSessionIds: [ids.sessionId] });
+    await play(ids.sessionId, assistantPart('m1'), ...wholeMessage('m2'));
+    expect(usageRows(h).map((r) => r.output)).toEqual([1, 1_000]);
+  });
+
+  it('leaves gateway sessions to the gateway', async () => {
+    await boot(WITH_KEY);
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    const { sessionId } = await createTask({ budgetUsd: 0.001 });
+    await play(sessionId, INIT, ...wholeMessage('m1'), { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour' } });
+    expect(usageRows(h)).toEqual([]);
+    expect(cards(sessionId)).toEqual([]);
+    expect(h.ctx.usage.summary().planLimits).toEqual([]);
+  });
+});
+
+describe('caps on the plan', () => {
+  it('interrupt once and show one card, and "add" continues', async () => {
+    await boot();
+    const ids = await createTask({ budgetUsd: 0.005 });
+    await play(ids.sessionId, INIT, ...wholeMessage('m1').slice(0, 3));
+    expect(calls('session.interrupt')).toEqual([]);
+    await play(ids.sessionId, ...wholeMessage('m1').slice(3), assistantPart('m1'), ABORTED);
+
+    expect(calls('session.interrupt')).toHaveLength(1);
+    const [card, ...others] = cards(ids.sessionId);
+    expect(others).toEqual([]);
+    const used = expect.closeTo(0.012, 10);
+    expect(card).toMatchObject({ kind: 'budget', request: { exceeded: [{ scope: 'session', capUsd: 0.005, usedUsd: used }, { scope: 'task', capUsd: 0.005, usedUsd: used }] } });
+    expect([row(ids.sessionId).status, taskStatus(ids.taskId)]).toEqual(['waiting', 'waiting']);
+
+    expect((await answer(card!, { kind: 'budget', decision: 'add', amountUsd: 1 })).status).toBe(200);
+    expect(messages().at(-1)).toBe('Budget raised. Continue where you left off.');
+    await play(ids.sessionId, INIT, ...wholeMessage('m2'), SUCCESS);
+    expect(row(ids.sessionId)).toMatchObject({ status: 'idle', budgetUsd: 1.005 });
+    expect(calls('session.interrupt')).toHaveLength(1);
+  });
+
+  it('check again in the next turn when the user goes on without raising them', async () => {
+    await boot();
+    const { sessionId } = await createTask({ budgetUsd: 0.005 });
+    await play(sessionId, INIT, ...wholeMessage('m1'), ABORTED);
+    await post(`/sessions/${sessionId}/messages`, { text: 'Go on' });
+    expect(cards(sessionId)).toEqual([]);
+    await play(sessionId, INIT, ...wholeMessage('m2'), ABORTED);
+    expect(cards(sessionId)).toHaveLength(1);
+    expect(calls('session.interrupt')).toHaveLength(2);
+  });
+
+  it('close the approval card of a call that will not run', async () => {
+    await boot();
+    const { sessionId } = await createTask({ budgetUsd: 0.005 });
+    await play(sessionId, INIT, ...wholeMessage('m1').slice(0, 3));
+    const call = await ask(sessionId);
+    await play(sessionId, ...wholeMessage('m1').slice(3));
+    expect(call.result).toMatchObject({ behavior: 'deny' });
+    expect(cards(sessionId).map((c) => c.kind)).toEqual(['budget']);
+  });
+
+  it('interrupt again when the connection broke before the runner knew', async () => {
+    await boot({}, { onSession: async (method) => (method === 'session.interrupt' ? new Promise(() => {}) : undefined) });
+    const { sessionId } = await createTask({ budgetUsd: 0.005 });
+    await play(sessionId, INIT, ...wholeMessage('m1'));
+    await restart({ liveSessionIds: [sessionId] });
+    await play(sessionId, ...wholeMessage('m2'));
+    expect(calls('session.interrupt')).toHaveLength(1);
+    expect(cards(sessionId)).toHaveLength(1);
+  });
+
+  it('do not include the daily cap, also when the setting changes during the turn', async () => {
+    await boot(WITH_KEY);
+    const ids = await createTask();
+    insertUsage(h, { ...(await createTask()), costUsd: 50 });
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    await play(ids.sessionId, INIT, ...wholeMessage('m1'));
+    expect(cards(ids.sessionId)).toEqual([]);
+  });
+});
+
+describe('plan limits', () => {
+  const HOUR = 3_600;
+  const inSeconds = (s: number) => Math.round(Date.now() / 1000) + s;
+  const limit = (status: string, resetsAt: number, extra: object = {}) => ({ type: 'rate_limit_event', rate_limit_info: { status, rateLimitType: 'five_hour', resetsAt, ...extra } });
+  const REFUSED = [{ type: 'assistant', error: 'rate_limit', message: { id: 'e', model: '<synthetic>', usage: {} } }, apiError(429, "You've hit your 5-hour limit")];
+  const RESET_MESSAGE = 'The plan usage limit has reset. Continue where you left off.';
+  const soon = { limitResumeDelayMs: 20 };
+
+  it('a refused call makes the session limited until the reset', async () => {
+    await boot();
+    const ids = await createTask();
+    const resetsAt = inSeconds(HOUR);
+    await play(ids.sessionId, INIT, limit('rejected', resetsAt), ...REFUSED);
+    expect([row(ids.sessionId).status, taskStatus(ids.taskId)]).toEqual(['limited', 'running']);
+    expect((await get<TaskDetail>(`/tasks/${ids.taskId}`)).sessions[0]).toMatchObject({ lastError: null, limit: { window: 'five_hour', resetsAt: resetsAt * 1000, extraUsage: false } });
+    expect(usageRows(h)).toEqual([]);
+    expect(calls('session.interrupt')).toEqual([]);
+
+    // Too early: Claude Code refuses again, this time without another rate_limit_event.
+    await post(`/sessions/${ids.sessionId}/resume`);
+    expect(messages().at(-1)).toBe('The session was interrupted. Continue where you left off.');
+    await play(ids.sessionId, INIT, ...REFUSED);
+    expect(row(ids.sessionId).status).toBe('limited');
+    expect((await post(`/sessions/${ids.sessionId}/interrupt`)).status).toBe(200);
+    expect(row(ids.sessionId).status).toBe('interrupted');
+  });
+
+  it('continues by itself after the reset', async () => {
+    await boot(soon);
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT, limit('rejected', inSeconds(-1)), ...REFUSED);
+    await waitUntil(() => messages().length === 2);
+    await flush();
+    expect(messages()[1]).toBe(RESET_MESSAGE);
+    await play(sessionId, INIT, ...wholeMessage('m1'), limit('allowed', inSeconds(5 * HOUR)), SUCCESS);
+    expect(row(sessionId).status).toBe('idle');
+    // That limit is over: another failure is an ordinary one.
+    await post(`/sessions/${sessionId}/messages`, { text: 'More' });
+    await play(sessionId, INIT, apiError(429, 'Too many requests'));
+    expect(row(sessionId).status).toBe('error');
+  });
+
+  it.each([true, false])('continues after a restart too (app restarts: %s)', async (app) => {
+    await boot(soon);
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT, limit('rejected', inSeconds(1)), ...REFUSED);
+    runner.live.clear();
+    await restart({ app });
+    expect(row(sessionId).status).toBe('limited');
+    await waitUntil(() => messages().length === 1, 3000);
+    expect(starts()[0]!.resume).toBe('sdk-1');
+    expect(messages()).toEqual([RESET_MESSAGE]);
+  });
+
+  it('waits for the user when auto-resume is off, when Claude now uses the API key, or when the session was stopped', async () => {
+    await boot({ ...WITH_KEY, ...soon });
+    const reach = async () => {
+      const ids = await createTask();
+      await play(ids.sessionId, INIT, limit('rejected', inSeconds(-1)), ...REFUSED);
+      return ids.sessionId;
+    };
+    const quiet = async () => {
+      const before = messages().length;
+      await new Promise((r) => setTimeout(r, 80));
+      expect(messages()).toHaveLength(before);
+    };
+    await h.ctx.settings.update({ 'limits.auto_resume': false });
+    const first = await reach();
+    await quiet();
+    expect(row(first).status).toBe('limited');
+    await post(`/sessions/${first}/resume`);
+    expect(messages().at(-1)).toBe(RESET_MESSAGE);
+
+    await h.ctx.settings.update({ 'limits.auto_resume': true });
+    const second = await reach();
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    await quiet();
+    expect(row(second).status).toBe('limited');
+
+    await h.ctx.settings.update({ 'claude.auth_mode': 'subscription' });
+    const third = await reach();
+    await post(`/sessions/${third}/interrupt`);
+    await quiet();
+    expect(row(third).status).toBe('interrupted');
+  });
+
+  it('shows why a session could not continue by itself', async () => {
+    let refuse = false;
+    await boot(soon, {
+      onSession: (method) => {
+        if (method === 'session.send' && refuse) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'no such folder');
+      },
+    });
+    const { sessionId } = await createTask();
+    refuse = true;
+    await play(sessionId, INIT, limit('rejected', inSeconds(-1)), ...REFUSED);
+    await waitUntil(() => row(sessionId).status === 'error');
+    expect(ofType(sessionId, 'harness.error')).toEqual([{ code: 'start_failed', message: 'no such folder' }]);
+  });
+
+  describe('with extra usage turned on, where Claude Code goes on and spends credit', () => {
+    const PAID = { isUsingOverage: true, overageStatus: 'allowed' };
+    let id: string;
+    beforeEach(async () => {
+      await boot();
+      id = (await createTask()).sessionId;
+      await play(id, INIT, ...wholeMessage('m1'), limit('rejected', inSeconds(HOUR), PAID));
+    });
+
+    it('interrupts the turn, and the session is limited', async () => {
+      expect(calls('session.interrupt')).toHaveLength(1);
+      await play(id, ABORTED);
+      expect(row(id).status).toBe('limited');
+      expect(ofType(id, 'harness.limited')).toMatchObject([{ window: 'five_hour', extraUsage: true }]);
+      // A queued message gets no turn of its own.
+      await play(id, INIT);
+      await waitUntil(() => calls('session.close').length === 1);
+      await flush();
+      expect(row(id).status).toBe('limited');
+    });
+
+    it('leaves a turn that was already finished idle, and opens a new process for the next message', async () => {
+      await play(id, SUCCESS);
+      expect(row(id).status).toBe('idle');
+      await post(`/sessions/${id}/messages`, { text: 'Next' });
+      // The old process would not report the extra usage again.
+      expect(runner.calls.slice(-3).map((c) => c.method)).toEqual(['session.close', 'session.start', 'session.send']);
+    });
   });
 });

@@ -13,6 +13,8 @@ export type SdkMessage = {
   error?: unknown;
   /** On `stream_event`. */
   event?: unknown;
+  /** On `rate_limit_event`. */
+  rate_limit_info?: unknown;
   message?: unknown;
   is_error?: boolean;
   api_error_status?: number | null;
@@ -21,7 +23,7 @@ export type SdkMessage = {
   errors?: unknown;
 };
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export function asSdkMessage(value: unknown): SdkMessage | null {
   return isRecord(value) && typeof value.type === 'string' ? (value as SdkMessage) : null;

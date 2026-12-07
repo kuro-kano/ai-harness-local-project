@@ -17,9 +17,10 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
   - [x] `suppressAlwaysAllowRule`: store the card with `alwaysRules: null`. `POST /api/approvals/:id` with `allow_always` answers 400 `always_not_allowed`, and the fallback rule (exact Bash command or tool name) is never built for it.
   - [x] Approval test for that case, with and without SDK suggestions, for Bash and another tool: 400, the card still pending, no `permission_rules` row, nothing sent to the runner; `allow_once` and `deny` still work.
 - [x] Step 5 follow-up, decided by the user before step 6: "always" on file cards, and `DesignSync`
-- [ ] Step 6. Subscription ledger, caps and plan limits
+- [x] Step 6. Subscription ledger, caps and plan limits
 - [ ] Step 7. Workspace scan
 - [ ] Step 8. UI
+  - [ ] Plan limit card: `SessionDto.limit` has the window, the reset time and `extraUsage`.
   - [ ] Approval card: no "always" button when `alwaysRules` is null; with `defaultToNo`, Deny has the focus and Ctrl+Enter does not approve. Test both.
 - [ ] Step 9. CSP, Docker and final check
   - [ ] api_key mode: when the gateway gets a 401 from Anthropic, mark the session `error` and Claude health red at once, instead of waiting about 3 minutes for the CLI's retries.
@@ -33,7 +34,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 ## Now
 
 - In progress: none.
-- Next: step 6 (subscription ledger, caps and plan limits).
+- Next: step 7 (workspace scan).
 
 ## Stop points
 
@@ -188,3 +189,24 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - Claude Code still asks about files it protects (`.git/config`, `.mcp.json`, `.claude/settings.json`) after `Edit(./**)`, so "always" on such a card does not stop the question. In `acceptEdits` these are the only cards for files in the workspace.
   - "Always" on a Read outside the workspace stores the folder the SDK suggests, for example `Read(//sessions/**)`. Unchanged, not decided.
   - Anthropic can turn on more preset tools with a server-side flag, without an SDK upgrade. The contract test cannot see that.
+
+### Step 6
+- Files, app: `src/sessions/usage-tracker.ts`, `src/services/plan-limits.ts` (new); `src/sessions/manager.ts`, `src/sessions/messages.ts`, `src/services/usage.ts` (`record()` can update a row and returns its id), `src/services/tasks.ts`, `src/gateway/usage.ts`, `src/context.ts`, `src/harness.ts`; tests `usage-tracker.test.ts`, `plan-limits.test.ts` (new), `sessions.test.ts`, `helpers.ts`.
+- Files, other: shared `src/api.ts` (`SessionLimit`, `harness.limited`, `SessionDto.limit`); runner `test/contract.test.ts`, `test/fake-anthropic.ts` (rate limit headers, messages with two blocks); `docs/DESIGN.md` (ledger, "Plan limits", rows 3 to 5 of the SDK table, known limits).
+- Tests: typecheck, lint and build pass; 539 tests pass, 27 of them contract tests. Once by hand, real app, real runner and real CLI with only the API faked: a cap reached during a tool call, at an approval and at the end of a turn, "add", and a limit that resets. Nothing has run against the real Anthropic API, so the real rate limit headers have not been seen.
+- Measured with the CLI and fake headers:
+  - `rate_limit_event` is sent only when something changes. A second refused call has no event.
+  - With extra usage turned on in the claude.ai account, the event also says `rejected`, but the session goes on and spends credit.
+  - Claude Code makes a background call on Haiku that is in `result.modelUsage` and in no message, so the ledger misses it until P4.
+- Decisions made on the way:
+  - `rejected` with extra usage follows DESIGN.md to the letter: app interrupts after the first such message and the session is `limited`. A turn that had just finished stays `idle`. Each message sent before the reset can still use extra usage for one API message.
+  - Otherwise a session becomes `limited` when its turn ends with a 429 while a limit is known, not at the event itself.
+  - The reset time is stored as a `harness.limited` event, and the timers are set again at every `runner.hello`.
+  - A session does not continue by itself once Claude auth is api_key. If it cannot be opened, it shows `start_failed`.
+  - Reaching a cap with the last message of a turn shows the budget card too.
+  - The 5-hour threshold counts as passed when the usage is equal to it or above, like the caps.
+- Known limits:
+  - Caps are checked after a message only, so a message sent without raising the budget runs one more API message before the next card.
+  - If app restarts in the middle of an API message, its input can be counted twice.
+  - Turning auto-resume on after a limit has reset has no effect until the runner reconnects; Resume works.
+- Left for P3: the worker queue calls `planLimits.holdNewWorkers()`.

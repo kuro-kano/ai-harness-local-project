@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import { HARNESS_EVENT, HarnessMessageEvent, HarnessNotRunEvent, PLAN_TITLE_MAX, RPC_ERROR, RpcError } from '@harness/shared';
+import { HARNESS_EVENT, HarnessMessageEvent, HarnessNotRunEvent, PLAN_TITLE_MAX, RPC_ERROR, RpcError, SessionLimit } from '@harness/shared';
 import type {
   ApprovalDecision,
   AuthMode,
@@ -34,29 +34,47 @@ import type { HealthService } from '../services/health.ts';
 import type { McpService } from '../services/mcp.ts';
 import type { ModelsService } from '../services/models.ts';
 import type { PermissionRulesService } from '../services/permission-rules.ts';
+import type { PlanLimitsService } from '../services/plan-limits.ts';
 import type { RunnerHub, SessionTraffic } from '../services/runner-hub.ts';
 import type { SessionEventsService } from '../services/session-events.ts';
 import { ACTIVE } from '../services/session-status.ts';
 import type { SessionStatusService } from '../services/session-status.ts';
 import type { SettingsService } from '../services/settings.ts';
+import type { UsageService } from '../services/usage.ts';
 import type { WorkspacesService } from '../services/workspaces.ts';
 import type { Calls } from './calls.ts';
 import { buildSessionConfig, buildSnapshot, sessionAuth } from './config-builder.ts';
-import { asSdkMessage, storedMessage, turnOutcome } from './messages.ts';
+import { asSdkMessage, isRecord, storedMessage, turnOutcome } from './messages.ts';
 import type { SdkMessage } from './messages.ts';
+import { UsageTracker } from './usage-tracker.ts';
 
 type Row = typeof sessions.$inferSelect;
 /** A session that is open in the runner. */
-type Live = { auth: SessionAuth; authFailed: boolean };
+type Live = {
+  auth: SessionAuth;
+  authFailed: boolean;
+  tracker: UsageTracker;
+  /** The plan limit it has hit. Claude Code reports a limit only when it changes, so this is kept. */
+  limit: SessionLimit | null;
+  /** App has interrupted this turn because of a cap or a limit. */
+  halted: boolean;
+};
+const newLive = (auth: SessionAuth, limit: SessionLimit | null = null): Live => ({ auth, authFailed: false, tracker: new UsageTracker(), limit, halted: false });
 type Prepared = { config: SessionConfig; snapshot: SessionConfigSnapshot; tokenHash: string | null };
 
 /** Statuses in which a session may be open in the runner after a reconnect. */
 const EXPECTED: readonly SessionStatus[] = ['running', 'waiting', 'idle', 'limited'];
 /** Statuses in which a session may still ask for something. */
 const WORKING: readonly SessionStatus[] = ['running', 'waiting', 'idle'];
+/** Statuses in which no new turn may start by itself. */
+const STOPPED: readonly SessionStatus[] = ['interrupted', 'done', 'limited'];
 const RESUMABLE: readonly SessionStatus[] = ['interrupted', 'error', 'limited', 'waiting'];
 
 export const RESUME_MESSAGE = 'The session was interrupted. Continue where you left off.';
+export const LIMIT_RESET_MESSAGE = 'The plan usage limit has reset. Continue where you left off.';
+const LIMIT_RESUME_DELAY_MS = 30_000;
+/** The longest setTimeout can wait. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export type SessionManagerDeps = {
   config: Pick<AppConfig, 'anthropicApiKey' | 'gatewayUrl'>;
@@ -74,8 +92,12 @@ export type SessionManagerDeps = {
   approvals: ApprovalsService;
   calls: Calls;
   rules: Pick<PermissionRulesService, 'forAgent'>;
-  budget: Pick<BudgetService, 'decide'>;
+  budget: Pick<BudgetService, 'decide' | 'check' | 'raiseCard'>;
   health: Pick<HealthService, 'reportSession'>;
+  usage: Pick<UsageService, 'record'>;
+  planLimits: Pick<PlanLimitsService, 'record'>;
+  /** How long after a limit's reset a session continues by itself. */
+  limitResumeDelayMs?: number;
 };
 
 /**
@@ -88,9 +110,16 @@ export class SessionManager implements SessionTraffic {
   /** Written as running, but not yet sent to the runner. */
   readonly #starting = new Set<string>();
   readonly #queues = new Map<string, Promise<unknown>>();
+  /** Sessions that wait for a plan limit to reset. */
+  readonly #resumeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(deps: SessionManagerDeps) {
     this.#deps = deps;
+  }
+
+  close(): void {
+    for (const timer of this.#resumeTimers.values()) clearTimeout(timer);
+    this.#resumeTimers.clear();
   }
 
   // --- what the user does ---------------------------------------------------
@@ -258,12 +287,19 @@ export class SessionManager implements SessionTraffic {
   hello(hello: RunnerHello): void {
     const { db, status, approvals, calls } = this.#deps;
     calls.connectionLost();
+    const before = new Map(this.#live);
     this.#live.clear();
     const listed = new Set(hello.liveSessionIds);
 
     for (const id of listed) {
       const row = db.select().from(sessions).where(eq(sessions.id, id)).get();
-      if (row) this.#live.set(id, { auth: row.configJson?.auth ?? 'plan', authFailed: false });
+      if (row) {
+        const live = before.get(id) ?? newLive(row.configJson?.auth ?? 'plan', row.status === 'limited' ? this.#lastLimit(id) : null);
+        live.tracker.gap();
+        // An interrupt may have been lost with the connection.
+        live.halted = false;
+        this.#live.set(id, live);
+      }
       // Stopped while the runner was away, or of another database.
       if (!row || !EXPECTED.includes(row.status)) this.#closeUnless(id, (now) => EXPECTED.includes(now));
     }
@@ -276,6 +312,7 @@ export class SessionManager implements SessionTraffic {
       approvals.expirePending(id, ['budget']);
       status.set(id, 'interrupted');
     }
+    for (const { id } of db.select({ id: sessions.id }).from(sessions).where(eq(sessions.status, 'limited')).all()) this.#armResume(id);
   }
 
   event(id: string, raw: unknown): void {
@@ -287,12 +324,15 @@ export class SessionManager implements SessionTraffic {
     }
     if (message.type === 'stream_event') {
       this.#deps.hub.broadcast({ type: 'session.delta', sessionId: id, delta: message.event });
+      if (live.auth === 'plan') this.#meter(id, live, message);
       return;
     }
     this.#deps.events.add(id, message.type, storedMessage(message));
     if (message.type === 'system' && message.subtype === 'init') this.#turnStarted(id, live, message);
     else if (message.type === 'assistant' && message.error === 'authentication_failed') live.authFailed = true;
     else if (message.type === 'result') this.#turnEnded(id, live, message);
+    // The gateway meters its own sessions and checks their caps.
+    if (live.auth === 'plan') this.#meter(id, live, message);
   }
 
   ended({ id, reason, error }: SessionEndedParams): void {
@@ -327,12 +367,13 @@ export class SessionManager implements SessionTraffic {
   /** Claude Code sends system/init at the start of every turn. */
   #turnStarted(id: string, live: Live, message: SdkMessage): void {
     live.authFailed = false;
+    live.halted = false;
     const row = this.#row(id);
     if (message.session_id && message.session_id !== row.sdkSessionId) {
       this.#deps.db.update(sessions).set({ sdkSessionId: message.session_id }).where(eq(sessions.id, id)).run();
     }
-    // A message that was queued when the user pressed Stop still gets its turn. Stop means stop.
-    if (row.status === 'interrupted' || row.status === 'done') this.#closeUnless(id, (now) => now !== 'interrupted' && now !== 'done');
+    // A message that was queued at a stop still gets its turn. Stop means stop.
+    if (STOPPED.includes(row.status)) this.#closeUnless(id, (now) => !STOPPED.includes(now));
     else if (row.status === 'idle' || row.status === 'error') this.#deps.status.set(id, 'running');
   }
 
@@ -353,12 +394,95 @@ export class SessionManager implements SessionTraffic {
     }
 
     const waitsForBudget = approvals.pendingForSession(id).some((c) => c.kind === 'budget');
-    if (waitsForBudget || row.status === 'interrupted' || row.status === 'done' || row.status === 'limited') return;
+    if (waitsForBudget || STOPPED.includes(row.status)) return;
+    if (live.limit && (outcome.kind === 'aborted' ? live.halted : outcome.kind === 'error' && outcome.status === 429)) {
+      this.#limited(id, live.limit);
+      return;
+    }
     if (modeChanged) this.#fail(id, 'auth_mode_changed', 'Claude auth changed to subscription. Resume the session to continue on the plan.');
     else if (outcome.kind === 'error') this.#fail(id, outcome.code, outcome.message);
     else if (outcome.kind === 'success') status.set(id, 'idle');
     // Aborted or over budget while running: a newer message is already waiting for its turn.
     else if (row.status === 'waiting') status.set(id, 'interrupted');
+  }
+
+  // --- the plan: ledger, caps and limits ------------------------------------
+
+  /** Reads usage and limits of a plan session, and interrupts the turn when one is used up. */
+  #meter(id: string, live: Live, message: SdkMessage): void {
+    if (message.type === 'rate_limit_event') {
+      const limit = this.#deps.planLimits.record(message.rate_limit_info);
+      if (limit !== undefined) live.limit = limit;
+    }
+    const tracked = live.tracker.read(message);
+    if (tracked) {
+      const { taskId, provider, model } = this.#row(id);
+      const { model: reportedModel, tokens } = tracked;
+      tracked.rowId = this.#deps.usage.record({ taskId, sessionId: id, source: 'sdk', provider, reportedModel, sessionModel: model, tokens }, tracked.rowId);
+    }
+    const isDelta = message.type === 'stream_event' && isRecord(message.event) && message.event.type === 'message_delta';
+    if (isDelta || message.type === 'assistant' || message.type === 'rate_limit_event') this.#enforce(id, live);
+  }
+
+  #enforce(id: string, live: Live): void {
+    const { budget, calls, log, runner } = this.#deps;
+    if (live.halted || !WORKING.includes(this.#row(id).status)) return;
+    // The daily cap is about money spent at the gateway.
+    const exceeded = budget.check(id).filter((cap) => cap.scope !== 'day');
+    if (exceeded.length > 0) budget.raiseCard(id, exceeded);
+    // A refused call ends the turn by itself. With extra usage the session would go on, and cost money.
+    else if (!live.limit?.extraUsage) return;
+
+    live.halted = true;
+    // Not in line behind other operations: it must reach this turn, not one the user starts next.
+    const interrupted = runner.request('session.interrupt', { id });
+    calls.expire(id);
+    interrupted.catch((error: unknown) => {
+      // It is over already, or it is interrupted when the runner is back and reports more.
+      if (isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE) || isRpcError(error, RPC_ERROR.NOT_CONNECTED)) return;
+      log.warn({ err: error, session: id }, 'interrupt failed');
+      live.halted = false;
+    });
+  }
+
+  #limited(id: string, limit: SessionLimit): void {
+    this.#deps.events.add(id, HARNESS_EVENT.limited, limit);
+    this.#deps.status.set(id, 'limited');
+    this.#armResume(id);
+  }
+
+  #lastLimit(id: string): SessionLimit | null {
+    return SessionLimit.safeParse(this.#deps.events.last(id, HARNESS_EVENT.limited)?.payload).data ?? null;
+  }
+
+  /** Continues a limited session a moment after the reset. Also called for every hello, so a restart loses nothing. */
+  #armResume(id: string): void {
+    clearTimeout(this.#resumeTimers.get(id));
+    this.#resumeTimers.delete(id);
+    const resetsAt = this.#lastLimit(id)?.resetsAt ?? null;
+    if (resetsAt === null) return;
+    const delay = Math.max(resetsAt - Date.now(), 0) + (this.#deps.limitResumeDelayMs ?? LIMIT_RESUME_DELAY_MS);
+    const timer = setTimeout(() => {
+      this.#resumeTimers.delete(id);
+      if (Date.now() < resetsAt) this.#armResume(id);
+      else void this.#autoResume(id);
+    }, Math.min(delay, MAX_TIMER_MS));
+    timer.unref();
+    this.#resumeTimers.set(id, timer);
+  }
+
+  #autoResume(id: string): Promise<void> {
+    const { runner, settings } = this.#deps;
+    return this.#inOrder(id, async () => {
+      const row = this.#row(id);
+      if (row.status !== 'limited' || !settings.get('limits.auto_resume') || !runner.hello) return;
+      // Resuming it now would spend API credit, which is for the user to decide.
+      if (sessionAuth(row.model, settings.get('claude.auth_mode')) !== 'plan') return;
+      await this.#deliver(id, { text: LIMIT_RESET_MESSAGE, origin: 'harness' });
+    }).catch((error: unknown) => {
+      // Nobody is watching, so the session shows why it did not continue. Without a runner it tries again at the next hello.
+      if (this.#deps.runner.hello) this.#fail(id, 'start_failed', messageOf(error));
+    });
   }
 
   /** Working, or waiting for an answer inside a turn. A budget card waits between turns. */
@@ -429,7 +553,9 @@ export class SessionManager implements SessionTraffic {
   /** A turn that runs on the plan may finish there; one on the gateway is refused from now on. */
   #mustReopen(row: Row, live: Live): boolean {
     const wanted = sessionAuth(row.model, this.#deps.settings.get('claude.auth_mode'));
-    return wanted !== live.auth && !(live.auth === 'plan' && this.#inTurn(row));
+    if (wanted !== live.auth) return !(live.auth === 'plan' && this.#inTurn(row));
+    // This process has reported the extra usage and would not do it again.
+    return live.limit?.extraUsage === true && !this.#inTurn(row);
   }
 
   async #open(id: string): Promise<void> {
@@ -469,7 +595,7 @@ export class SessionManager implements SessionTraffic {
       if (isRpcError(error, RPC_ERROR.TIMEOUT)) runner.request('session.close', { id }).catch(() => {});
       throw error;
     }
-    this.#live.set(id, { auth: config.auth, authFailed: false });
+    this.#live.set(id, newLive(config.auth));
   }
 
   async #halt(id: string): Promise<void> {
@@ -547,6 +673,10 @@ export class SessionManager implements SessionTraffic {
 
   #resumeText(id: string): string {
     const { events } = this.#deps;
+    if (this.#row(id).status === 'limited') {
+      const resetsAt = this.#lastLimit(id)?.resetsAt ?? null;
+      if (resetsAt !== null && resetsAt <= Date.now()) return LIMIT_RESET_MESSAGE;
+    }
     const notRun = events.last(id, HARNESS_EVENT.notRun);
     // Only a call the session has not been told about yet.
     if (!notRun || notRun.seq < (events.last(id, HARNESS_EVENT.message)?.seq ?? 0)) return RESUME_MESSAGE;

@@ -9,6 +9,7 @@ import type { HealthService } from './services/health.ts';
 import type { McpService } from './services/mcp.ts';
 import type { ModelsService } from './services/models.ts';
 import type { OllamaClient } from './services/ollama.ts';
+import type { PlanLimitsService } from './services/plan-limits.ts';
 import type { RunnerHub } from './services/runner-hub.ts';
 import type { SettingsService } from './services/settings.ts';
 import type { TasksService } from './services/tasks.ts';
@@ -32,6 +33,7 @@ export type AppContext = {
   workspaces: WorkspacesService;
   tasks: TasksService;
   usage: UsageService;
+  planLimits: PlanLimitsService;
   approvals: ApprovalsService;
   budget: BudgetService;
   sessions: SessionManager;

@@ -222,11 +222,24 @@ export const HARNESS_EVENT = {
   error: 'harness.error',
   /** A call whose card closed without an answer. */
   notRun: 'harness.not_run',
+  /** The session went to `limited`. */
+  limited: 'harness.limited',
 } as const;
 export const HarnessMessageEvent = z.object({ text: z.string(), origin: z.enum(['user', 'harness']) });
 export type HarnessMessageEvent = z.infer<typeof HarnessMessageEvent>;
 export const HarnessNotRunEvent = z.object({ toolUseId: z.string(), toolName: z.string() });
 export type HarnessNotRunEvent = z.infer<typeof HarnessNotRunEvent>;
+
+/** The plan limit a session has hit; the payload of `harness.limited`. */
+export const SessionLimit = z.object({
+  /** Null when the SDK names a window we do not keep. */
+  window: PlanLimitWindow.nullable(),
+  /** Milliseconds. Null when the SDK gives no time; then the session waits for the user. */
+  resetsAt: z.number().nullable(),
+  /** The plan was used up and the last message ran on paid extra usage, so the harness stopped the turn. */
+  extraUsage: z.boolean(),
+});
+export type SessionLimit = z.infer<typeof SessionLimit>;
 
 export const SessionErrorCode = z.enum([
   /** The runner refused or failed to open the session. */
@@ -281,6 +294,8 @@ export const SessionDto = z.object({
   createdAt: z.number(),
   /** Why the session is in `error`. `code` picks the Thai copy; `message` is the English detail. */
   lastError: SessionError.nullable(),
+  /** Set while the session is `limited`. */
+  limit: SessionLimit.nullable(),
 });
 export type SessionDto = z.infer<typeof SessionDto>;
 

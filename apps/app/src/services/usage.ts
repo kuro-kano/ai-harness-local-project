@@ -70,30 +70,35 @@ export class UsageService {
     this.#now = deps.now ?? (() => new Date());
   }
 
-  /** Stores one API call and returns its cost. */
-  record(call: UsageRecord): number {
+  /** Stores one API call and returns its row. With `rowId`, that row gets the new counts and cost instead. */
+  record(call: UsageRecord, rowId: number | null = null): number {
     const { models, web_search_per_1000 } = this.#deps.models.load();
     const { entry, matchedReported } = findPricedModel(models, call.reportedModel, call.sessionModel);
     if (!entry && call.provider === 'anthropic') {
       this.#deps.log.warn({ model: call.reportedModel, sessionModel: call.sessionModel }, 'no price in models.yaml, cost stored as $0');
     }
     const cost = entry ? costUsd(call.tokens, entry, web_search_per_1000) : 0;
-    this.#deps.db
-      .insert(usage)
-      .values({
-        taskId: call.taskId,
-        sessionId: call.sessionId,
-        source: call.source,
-        provider: call.provider,
-        // The models.yaml id where there is one, so dated ids group with their model.
-        model: entry && matchedReported ? entry.id : (call.reportedModel ?? call.sessionModel),
-        ...call.tokens,
-        costUsd: cost,
-        createdAt: this.#now().getTime(),
-      })
-      .run();
+    const { db } = this.#deps;
+    if (rowId !== null) db.update(usage).set({ ...call.tokens, costUsd: cost }).where(eq(usage.id, rowId)).run();
+    const id =
+      rowId ??
+      db
+        .insert(usage)
+        .values({
+          taskId: call.taskId,
+          sessionId: call.sessionId,
+          source: call.source,
+          provider: call.provider,
+          // The models.yaml id where there is one, so dated ids group with their model.
+          model: entry && matchedReported ? entry.id : (call.reportedModel ?? call.sessionModel),
+          ...call.tokens,
+          costUsd: cost,
+          createdAt: this.#now().getTime(),
+        })
+        .returning({ id: usage.id })
+        .get().id;
     this.#deps.events.broadcast({ type: 'usage.updated', taskId: call.taskId });
-    return cost;
+    return id;
   }
 
   /** Both sources. */

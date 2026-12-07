@@ -26,13 +26,15 @@ const ANTHROPIC_HOST = 'api.anthropic.com';
  * api.anthropic.com behind an HTTPS proxy that refuses every other host. The proxy ends TLS
  * with a throwaway certificate, so plan sessions run unchanged without reaching the network.
  *
- * A user message `CALL {"name":…,"input":…}` makes the "model" call that tool once; after the
+ * A user message `CALL {"name":…,"input":…}` makes the "model" say something and call that tool once; after the
  * tool's result, and for anything else, it answers with text. `FAIL <status> <message>` makes the
- * API call fail, until a message `WORK`.
+ * API call fail, until a message `WORK`. `plan` sets the rate limit headers of plan sessions, and
+ * whether their calls are refused.
  */
 export async function fakeAnthropic(dir: string) {
   const calls: ApiCall[] = [];
   const refusedHosts: string[] = [];
+  const plan: { headers: Record<string, string>; refuse: boolean } = { headers: {}, refuse: false };
   const answer = (via: ApiCall['via']) => (req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
@@ -46,6 +48,10 @@ export async function fakeAnthropic(dir: string) {
       }
       const path = (req.url ?? '').split('?', 1)[0]!;
       calls.push({ via, method: req.method ?? '', path, headers: req.headers, body });
+      if (via === 'anthropic' && path === '/v1/messages') {
+        for (const [name, value] of Object.entries(plan.headers)) res.setHeader(name, value);
+        if (plan.refuse) return sendJson(res, 429, { type: 'error', error: { type: 'rate_limit_error', message: 'Over the limit' } });
+      }
       const failure = body && failureOf(body);
       if (failure) return sendJson(res, failure.status, { type: 'error', error: { type: 'fake_error', message: failure.message } });
       // Without an answer Claude Code leaves out the tools an organization could forbid.
@@ -85,6 +91,7 @@ export async function fakeAnthropic(dir: string) {
   return {
     calls,
     refusedHosts,
+    plan,
     gatewayUrl: `http://127.0.0.1:${portOf(gateway)}`,
     /** Environment that sends all other traffic to the proxy. */
     env: { HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, NO_PROXY: '127.0.0.1', NODE_EXTRA_CA_CERTS: cert.cert },
@@ -129,22 +136,26 @@ let nextId = 0;
 
 function sendMessage(res: ServerResponse, body: NonNullable<ApiCall['body']>): void {
   const id = `msg_${++nextId}`;
-  const block = nextBlock(body);
-  const stopReason = block.type === 'tool_use' ? 'tool_use' : 'end_turn';
+  const blocks = nextBlocks(body);
+  const stopReason = blocks.at(-1)!.type === 'tool_use' ? 'tool_use' : 'end_turn';
   const message = { id, type: 'message', role: 'assistant', model: body.model, stop_sequence: null };
   const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
-  if (!body.stream) return sendJson(res, 200, { ...message, content: [block], stop_reason: stopReason, usage });
+  if (!body.stream) return sendJson(res, 200, { ...message, content: blocks, stop_reason: stopReason, usage });
 
-  const isTool = block.type === 'tool_use';
   const events = [
     { type: 'message_start', message: { ...message, content: [], stop_reason: null, usage: { ...usage, output_tokens: 1 } } },
-    { type: 'content_block_start', index: 0, content_block: isTool ? { ...block, input: {} } : { type: 'text', text: '' } },
-    {
-      type: 'content_block_delta',
-      index: 0,
-      delta: isTool ? { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } : { type: 'text_delta', text: block.text },
-    },
-    { type: 'content_block_stop', index: 0 },
+    ...blocks.flatMap((block, index) => {
+      const isTool = block.type === 'tool_use';
+      return [
+        { type: 'content_block_start', index, content_block: isTool ? { ...block, input: {} } : { type: 'text', text: '' } },
+        {
+          type: 'content_block_delta',
+          index,
+          delta: isTool ? { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } : { type: 'text_delta', text: block.text },
+        },
+        { type: 'content_block_stop', index },
+      ];
+    }),
     { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage },
     { type: 'message_stop' },
   ];
@@ -152,10 +163,10 @@ function sendMessage(res: ServerResponse, body: NonNullable<ApiCall['body']>): v
   res.end(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''));
 }
 
-function nextBlock(body: NonNullable<ApiCall['body']>): Block {
+function nextBlocks(body: NonNullable<ApiCall['body']>): Block[] {
   const last = blocksOf(body.messages?.findLast((m) => m.role === 'user'));
   const command = last.map((b) => (typeof b.text === 'string' ? /^CALL (\{.*\})$/m.exec(b.text)?.[1] : undefined)).find(Boolean);
   // Only the main conversation has tools; background calls (titles and so on) get text.
-  if (!command || !body.tools?.length) return { type: 'text', text: 'All done.' };
-  return { type: 'tool_use', id: `toolu_${++nextId}`, ...(JSON.parse(command) as { name: string; input: unknown }) };
+  if (!command || !body.tools?.length) return [{ type: 'text', text: 'All done.' }];
+  return [{ type: 'text', text: 'On it.' }, { type: 'tool_use', id: `toolu_${++nextId}`, ...(JSON.parse(command) as { name: string; input: unknown }) }];
 }

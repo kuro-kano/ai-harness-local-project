@@ -91,6 +91,7 @@ export async function startHarness(
     fetch?: typeof fetch;
     heartbeatMs?: number;
     now?: () => Date;
+    limitResumeDelayMs?: number;
     /** The folder of an earlier harness that was closed: app restarts on the same data. */
     root?: string;
   } = {},
@@ -102,6 +103,7 @@ export async function startHarness(
     fetch: options.fetch ?? fakeFetch(ollama),
     runnerHeartbeatMs: options.heartbeatMs,
     now: options.now,
+    limitResumeDelayMs: options.limitResumeDelayMs,
   });
   return {
     ...harness,

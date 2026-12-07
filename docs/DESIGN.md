@@ -203,7 +203,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 | worker error หรือครบ `max_turns` | ส่ง report `blocked` พร้อมเหตุผลให้ main |
 | เกิน budget ของ session หรือ task (และของวันในโหมด API key) | โหมด API key: Gateway ปฏิเสธ request ถัดไป โหมด subscription: app interrupt session หลัง message ที่ทำให้เกิน ทั้งสองโหมดขึ้นการ์ด budget (ดู "การ์ด budget") |
 | limit 5 ชั่วโมงใช้ไปเกินเกณฑ์ (ค่าเริ่มต้น 85%) | ไม่เริ่ม worker ใหม่ ให้รอในคิว ส่วน session ที่รันอยู่ทำต่อ |
-| ชน limit 5 ชั่วโมงหรือรายสัปดาห์ (`rate_limit_event` เป็น `rejected`) | session เป็น `limited` ไฟอำพัน ขึ้นการ์ดบอกเวลา reset และทำต่อเองเมื่อ reset ถ้าเปิดไว้ |
+| ชน limit 5 ชั่วโมงหรือรายสัปดาห์ (`rate_limit_event` เป็น `rejected`) | session เป็น `limited` ไฟอำพัน ขึ้นการ์ดบอกเวลา reset และทำต่อเองเมื่อ reset ถ้าเปิดไว้ ถ้าบัญชีเปิด extra usage ไว้ app จะ interrupt ก่อน (ดู "Plan limits") |
 | tool ที่ไม่อยู่ใน `allow` (mode `default`) | Approval card: Allow once / Always for this agent / Deny เฉพาะ session นั้นรอ Always เก็บ rule ที่ SDK เสนอ ถ้า SDK ไม่เสนอ เก็บคำสั่ง Bash นั้นตรงตัว, `Edit(./**)` สำหรับการเขียนไฟล์ใน workspace หรือชื่อ tool สำหรับ tool ที่ไม่มี path ยกเว้นเมื่อ SDK ห้าม (ดู "การ์ด approval") |
 | Ollama ไม่ตอบ | local job ใช้ Haiku 5.5 แทน (ปิดได้) worker บน `ollama:*` รอในคิวพร้อมแจ้งใน UI |
 | app หรือ runner restart | session ที่ app คิดว่ารันอยู่แต่ไม่อยู่ใน `runner.hello` เป็น `interrupted` กด Resume เพื่อทำต่อจาก transcript ส่วน session ที่ runner มีแต่ app ไม่ได้รออยู่ถูกปิด |
@@ -313,9 +313,15 @@ Web search คิดเพิ่ม $10 ต่อ 1,000 ครั้ง
 - ledger มีหนึ่งแถวต่อหนึ่ง API message id สร้างเมื่อเห็นครั้งแรก แล้วอัปเดตแต่ละ field ด้วยค่าที่มากกว่า message ที่ซ้ำจึงไม่ถูกนับซ้ำ
 - input และ cache มาจาก `message_start` ส่วน output สุดท้ายและ web search มาจาก `message_delta`
 - ถ้า `stream_event` หายเพราะ buffer ของ runner เต็ม จะใช้ `assistant.usage` แทน ซึ่งอาจนับ output ต่ำกว่าจริง
-- call ของ auto-compact ไม่อยู่ใน message เหล่านี้ P4 จะเทียบกับ `result.modelUsage` ซึ่งรวมไว้ด้วย
+- message ที่ Claude Code เขียนเอง (model `<synthetic>` เช่นตอน API ปฏิเสธ) ไม่มีแถวใน ledger
+- call ของ auto-compact และ call พื้นหลังของ Claude Code บน Haiku ไม่อยู่ใน message เหล่านี้ P4 จะเทียบกับ `result.modelUsage` ซึ่งรวมไว้ด้วย
 
 **Plan limits** (ตรวจกับ SDK 0.3.337): แต่ละ `rate_limit_event` บอก window เดียวตาม `rateLimitType` และ CLI ส่ง `unifiedWindows` มาด้วย ซึ่งมี `utilization` (0 ถึง 1) และ `resetsAt` (วินาที) ของ `five_hour` และ `seven_day` app เก็บทั้งสองทาง แปลง `resetsAt` เป็นมิลลิวินาที และไม่เก็บ window ของ overage เมื่อ `rejected` และเปิดทำต่อเองไว้ session จะ resume หลัง `resetsAt` 30 วินาที
+
+- CLI ส่ง event เฉพาะเมื่อค่าเปลี่ยน app จึงจำ limit ของ session ที่เปิดอยู่ไว้ ถ้ากด Resume ก่อน reset แล้วถูกปฏิเสธอีก session กลับเป็น `limited` แม้ไม่มี event ใหม่
+- **extra usage**: ถ้าเปิดไว้ในบัญชี claude.ai event เป็น `rejected` เหมือนกันแต่มี `isUsingOverage: true` และ session ทำต่อโดยใช้เงินจริง app จึง interrupt หลัง message แรกที่ใช้ extra usage แล้วตั้งเป็น `limited` ถ้า turn จบพอดี session เป็น `idle` ส่วนข้อความที่ส่งก่อน reset เปิด process ใหม่ และใช้ extra usage ได้ไม่เกิน 1 message ก่อนถูกหยุดอีก
+- เวลา reset ของแต่ละ session อยู่ใน event `harness.limited` app ตั้งเวลาใหม่จาก event นี้ทุกครั้งที่ได้ `runner.hello` restart จึงไม่ทำให้หาย
+- ไม่ทำต่อเองเมื่อ setting เปลี่ยนเป็น API key แล้ว เพราะจะใช้ credit โดยที่ user ไม่ได้สั่ง
 
 ## UI/UX design
 
@@ -498,9 +504,9 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | --- | --- | --- | --- | --- |
 | 1 | `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` | ไม่ยอมเริ่ม session ถ้าไม่มี bubblewrap ซึ่ง image ของ runner ไม่มี และ seccomp ของ Docker กับ `cap_drop: ALL` มักไม่ให้สร้าง namespace ที่ bubblewrap ต้องใช้ ทั้งยังบังคับ permission mode เป็น `default` ทำให้ `acceptEdits` ถามทุกการแก้ไฟล์ และ `dontAsk` ขึ้นการ์ดแทนการปฏิเสธ | ไม่ตั้ง และ runner ตัดออกจาก env ของทุก session จนกว่า P5 จะมี sandbox | ไม่ทดสอบ เพราะไม่ใช้ |
 | 2 | Token ใน env ของ Bash, hooks และ MCP stdio | CLI ตัด `CLAUDE_CODE_OAUTH_TOKEN` ออกเองแม้ไม่ตั้งตัวแปรในข้อ 1 แต่ไม่รู้จัก `RUNNER_SECRET` | runner ตัด `RUNNER_SECRET` และ `APP_INTERNAL_URL` ก่อนเปิด CLI | ผ่าน: `env` ใน Bash ไม่มีทั้งสองตัวและไม่มี `APP_INTERNAL_URL` ทั้ง `auth: plan` และ `gateway` แต่ยังอ่านผ่าน `/proc` ได้ (ดู "ข้อจำกัดที่รู้แล้ว") |
-| 3 | Message `assistant` | ส่งแยกทีละ content block ใช้ `message.id` เดียวกัน `stop_reason` เป็น null และ `usage` ยังไม่ใช่ค่าสุดท้าย ค่า output สุดท้ายอยู่ใน `message_delta` | ledger หนึ่งแถวต่อ message id | ไม่ได้ทดสอบ |
-| 4 | `result.modelUsage` | ยอดที่ SDK นับเอง รวม call ของ auto-compact | P4 ใช้เทียบกับ ledger | ไม่ได้ทดสอบ |
-| 5 | `rate_limit_event` | field ชั้นบนบอก window เดียวตาม `rateLimitType` ซึ่งเป็น `seven_day_sonnet`, `seven_day_overage_included` หรือ `overage` ได้ด้วย CLI ส่ง `unifiedWindows` จริงแต่ type ของ TypeScript ไม่มี `utilization` เป็น 0 ถึง 1 และ `resetsAt` เป็นวินาที | เก็บทั้งสองทาง ไม่เก็บ window ของ overage | ไม่ได้ทดสอบ |
+| 3 | Message `assistant` | ส่งแยกทีละ content block ใช้ `message.id` เดียวกัน `stop_reason` เป็น null และ `usage` ยังไม่ใช่ค่าสุดท้าย ค่า output สุดท้ายอยู่ใน `message_delta` | ledger หนึ่งแถวต่อ message id | ผ่าน: ข้อความกับ tool call ของ API message เดียวมาเป็น 2 message และได้แถวเดียวที่มี output สุดท้าย |
+| 4 | `result.modelUsage` | ยอดที่ SDK นับเอง รวม call ของ auto-compact และ call พื้นหลังบน Haiku | P4 ใช้เทียบกับ ledger | ไม่ได้ทดสอบ |
+| 5 | `rate_limit_event` | field ชั้นบนบอก window เดียวตาม `rateLimitType` ซึ่งเป็น `seven_day_sonnet`, `seven_day_overage_included` หรือ `overage` ได้ด้วย CLI ส่ง `unifiedWindows` จริงแต่ type ของ TypeScript ไม่มี `utilization` เป็น 0 ถึง 1 และ `resetsAt` เป็นวินาที ส่งเฉพาะเมื่อค่าเปลี่ยน และเป็น `rejected` ได้ทั้งที่ session ทำต่อด้วย extra usage | เก็บทั้งสองทาง ไม่เก็บ window ของ overage และจำ limit ล่าสุดของแต่ละ session (ดู "Plan limits") | ผ่านกับ header ปลอม: ได้ทั้งสอง window, call ที่ถูกปฏิเสธจบ turn ทันทีด้วย 429, ครั้งที่สองไม่มี event และ interrupt หยุด session ที่ใช้ extra usage ได้ |
 | 6 | `permissionMode` | ถ้าไม่ส่ง อาจเริ่มใน `auto` | ส่งทุกครั้ง | ผ่าน: `acceptEdits` แก้ไฟล์ได้โดยไม่ถาม และ Bash ที่เสี่ยงถึง `canUseTool` ก่อนรัน |
 | 7 | `canUseTool` | มี `toolUseID` เสมอ ปลายทางของ `suggestions` อาจเป็นไฟล์ settings และอาจมี `suppressAlwaysAllowRule` กับ `defaultToNo` | เขียนปลายทางใหม่เป็น `session` ทุกครั้ง และทำตามคำเตือนทั้งสอง (ดู "การ์ด approval") | ผ่านเฉพาะเรื่องปลายทาง: SDK เสนอ `localSettings` หลังเขียนใหม่ คำสั่งเดิมไม่ถามอีกและไม่มีไฟล์ settings ใน workspace rule จาก Always ผ่านใน session ถัดไปและไม่อนุญาตคำสั่งอื่น `Edit(./**)` ครอบเฉพาะใน workspace และ `Write` ผ่าน symlink ที่ชี้ออกนอกมาพร้อม `suppressAlwaysAllowRule` ส่วน `defaultToNo` ไม่ได้ทดสอบ |
 | 8 | `AskUserQuestion` | `answers` ใช้ข้อความคำถามเป็น key คำตอบแบบเลือกหลายข้อเป็น string เดียวคั่นด้วย comma | ตอบตามรูปแบบนี้ | ผ่าน |
@@ -867,7 +873,9 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
   - ก่อน P5: อย่าใช้ `reviewer` อย่ากด Always และอย่าอนุมัติคำสั่งที่รันโค้ดจาก repo กับ repo ที่ไม่ไว้ใจ
   - ทางแก้จริงคือ sandbox ให้ Bash ของ agent ซึ่งเป็นงานแรกของ P5
 - Anthropic เปิด tool เพิ่มใน preset `claude_code` ผ่าน feature flag ได้โดยไม่ต้องอัปเกรด SDK contract test ใช้ API ปลอมจึงไม่เห็นกรณีนี้
-- Ledger ในโหมด subscription ขาด call ของ auto-compact และอาจนับ output ต่ำกว่าจริงเมื่อ `stream_event` ถูกทิ้งระหว่างที่ runner ต่อ app ไม่ได้ จนกว่า P4 จะเทียบกับ `result.modelUsage`
+- โหมด subscription เช็ค cap หลังแต่ละ message เท่านั้น ข้อความที่ส่งโดยไม่เพิ่ม budget จึงใช้ได้อีก 1 message ก่อนการ์ดใบใหม่
+- ถ้า app restart กลาง API message ในโหมด subscription message นั้นอาจได้ 2 แถวใน ledger และนับ input ซ้ำ
+- Ledger ในโหมด subscription ขาด call ของ auto-compact กับ call พื้นหลังบน Haiku และอาจนับ output ต่ำกว่าจริงเมื่อ `stream_event` ถูกทิ้งระหว่างที่ runner ต่อ app ไม่ได้ จนกว่า P4 จะเทียบกับ `result.modelUsage`
 - TypeScript pin ที่ 6.0.3 เพราะ typescript-eslint ยังไม่รองรับ TypeScript 7.0
 - `claude auth status` ไม่ได้ตรวจว่า token ใช้ได้จริง health สีเขียวในโหมด subscription จึงแปลว่า "พบ token" เท่านั้น
 - limit ของ plan ใช้ร่วมกับแชตใน claude.ai และ Claude Code แบบ interactive การรันหลาย session พร้อมกันจึงกิน limit 5 ชั่วโมงเร็ว

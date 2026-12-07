@@ -32,7 +32,7 @@ function parseObject(text: string): Json | null {
 }
 
 /** `usage` and `model` of a whole message: a JSON response, or the one in message_start. */
-function fromMessage(message: unknown): MeteredUsage | null {
+export function messageUsage(message: unknown): MeteredUsage | null {
   const m = message as Json | null | undefined;
   if (typeof m !== 'object' || m === null || typeof m.usage !== 'object' || m.usage === null) return null;
   return { model: typeof m.model === 'string' && m.model ? m.model : null, tokens: normalizeAnthropicUsage(m.usage) };
@@ -59,7 +59,7 @@ export class SseUsageMeter implements UsageMeter {
     if (!METERED_EVENTS.has(event.event)) return;
     const data = parseObject(event.data);
     if (data?.type === 'message_start') {
-      this.usage = fromMessage(data.message) ?? this.usage;
+      this.usage = messageUsage(data.message) ?? this.usage;
     } else if (data?.type === 'message_delta' && typeof data.usage === 'object' && data.usage !== null) {
       this.usage = { model: this.usage?.model ?? null, tokens: normalizeAnthropicUsage(data.usage, this.usage?.tokens) };
     } else if (data?.type === 'message_stop') {
@@ -79,7 +79,7 @@ export class JsonUsageMeter implements UsageMeter {
   }
 
   end(): void {
-    this.usage = fromMessage(parseObject(Buffer.concat(this.#chunks).toString('utf8')));
+    this.usage = messageUsage(parseObject(Buffer.concat(this.#chunks).toString('utf8')));
     this.#chunks = [];
   }
 }

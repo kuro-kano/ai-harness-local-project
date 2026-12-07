@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { release, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { ALWAYS_DENIED_TOOLS, matchGatewayRoute, parseRule } from '@harness/shared';
 import type { PermissionRequestParams, PermissionResult, SessionConfig, SessionEndedParams } from '@harness/shared';
@@ -14,9 +14,11 @@ import type { ApiMessage } from './fake-anthropic.ts';
 // The real seed and the real mapping, so this proves what a session gets and not a copy of it.
 import { parseAgent } from '../../app/src/agents/parse.ts';
 import { DEFAULT_AGENTS_DIR } from '../../app/src/agents/seed.ts';
+import { readRateLimit } from '../../app/src/services/plan-limits.ts';
 import { alwaysRules } from '../../app/src/sessions/always-rules.ts';
 import { buildSessionConfig, buildSnapshot } from '../../app/src/sessions/config-builder.ts';
 import { turnOutcome } from '../../app/src/sessions/messages.ts';
+import { UsageTracker } from '../../app/src/sessions/usage-tracker.ts';
 import { resolveClaudeExecutable } from '../src/claude-cli.ts';
 import { buildQueryOptions } from '../src/query-options.ts';
 import { fakeApp, until } from './fake-app.ts';
@@ -40,7 +42,7 @@ const EXPECTED_TOOLS = [
   ...['Read', 'ReportFindings', 'Skill', 'TaskStop', 'ToolSearch', 'WebFetch', 'WebSearch', 'Write'],
 ];
 
-type SdkMessage = { type: string; subtype?: string; session_id?: string; message?: ApiMessage; permissionMode?: string };
+type SdkMessage = { type: string; subtype?: string; session_id?: string; message?: ApiMessage & { id?: string }; permissionMode?: string; rate_limit_info?: unknown };
 type Ask = { params: PermissionRequestParams; answer: (result: PermissionResult) => void };
 
 let root: string;
@@ -448,6 +450,67 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     expect(await failWith(401, 'bad token', 'failures-plan')).toMatchObject({ kind: 'error', code: 'auth_failed', status: 401 });
     expect(await failWith(404, 'no such model')).toMatchObject({ kind: 'error', code: 'api_error', status: 404 });
     await turn('failures', 'WORK');
+  });
+
+  it('gives the ledger one row per API message, with its final output', async () => {
+    await startSession('ledger');
+    await turn('ledger', bash('echo hi'));
+    const parts = messages('ledger').filter((m) => m.type === 'assistant').map((m) => m.message!.id);
+    // Text and tool call of one API message arrive as two SDK messages.
+    expect(parts).toEqual([parts[0], parts[0], parts[2]]);
+    expect(parts[2]).not.toBe(parts[0]);
+    const tracker = new UsageTracker();
+    const rows = new Set(messages('ledger').flatMap((m) => tracker.read(m) ?? []));
+    expect([...rows].map((r) => [r.model, r.tokens.input, r.tokens.output])).toEqual([['claude-sonnet-5-5', 10, 5], ['claude-sonnet-5-5', 10, 5]]);
+  });
+
+  describe('plan limits', () => {
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+    const set = (status: string, utilization: string, more: Record<string, string> = {}) => {
+      const values = { status, reset: String(resetsAt), 'representative-claim': 'five_hour', ...more };
+      const windows = { '5h-status': status, '5h-utilization': utilization, '5h-reset': String(resetsAt), '7d-utilization': '0.31', '7d-reset': String(resetsAt + 90_000) };
+      api.plan.headers = Object.fromEntries(Object.entries({ ...values, ...windows }).map(([k, v]) => [`anthropic-ratelimit-unified-${k}`, v]));
+    };
+    const limits = (seen: SdkMessage[]) => seen.filter((m) => m.type === 'rate_limit_event').map((m) => readRateLimit(m.rate_limit_info)!);
+    const say = async (id: string, text: string) => {
+      const before = messages(id).length;
+      await peer().request('session.send', { id, message: text });
+      await waitFor(() => messages(id).slice(before).some((m) => m.type === 'result'), 'no result');
+      return messages(id).slice(before);
+    };
+    afterEach(() => Object.assign(api.plan, { headers: {}, refuse: false }));
+
+    it('reports both windows, and a refused call ends the turn at once', async () => {
+      await startSession('limits');
+      set('allowed', '0.4');
+      const [allowed] = limits(await say('limits', 'one'));
+      expect(allowed!.limit).toBeNull();
+      expect(Object.fromEntries(allowed!.windows)).toMatchObject({ five_hour: { utilization: 0.4, resetsAt }, seven_day: { utilization: 0.31, resetsAt: resetsAt + 90_000 } });
+
+      set('rejected', '1');
+      api.plan.refuse = true;
+      const refused = await say('limits', 'two');
+      expect(limits(refused).map((l) => l.limit)).toEqual([{ window: 'five_hour', resetsAt: resetsAt * 1000, extraUsage: false }]);
+      expect(turnOutcome(refused.at(-1)!, false)).toMatchObject({ kind: 'error', status: 429 });
+      const tracker = new UsageTracker();
+      expect(refused.flatMap((m) => tracker.read(m) ?? [])).toEqual([]);
+      // Nothing changed, so there is no second event: app has to remember the limit.
+      const again = await say('limits', 'three');
+      expect(limits(again)).toEqual([]);
+      expect(turnOutcome(again.at(-1)!, false)).toMatchObject({ kind: 'error', status: 429 });
+    });
+
+    it('with extra usage the event says rejected although the session goes on, and an interrupt stops it', async () => {
+      await startSession('extra-usage');
+      set('rejected', '1', { 'overage-status': 'allowed' });
+      await peer().request('session.send', { id: 'extra-usage', message: bash('sleep 20') });
+      await waitFor(() => limits(messages('extra-usage')).length === 1, 'no rate_limit_event');
+      expect(limits(messages('extra-usage'))[0]!.limit).toMatchObject({ window: 'five_hour', extraUsage: true });
+      expect(results('extra-usage')).toEqual([]);
+      await peer().request('session.interrupt', { id: 'extra-usage' });
+      await waitFor(() => results('extra-usage').length === 1, 'no result after the interrupt');
+      expect(turnOutcome(results('extra-usage')[0]!, false)).toEqual({ kind: 'aborted' });
+    });
   });
 
   it('a rule from "always" lets the same call through in a later session and nothing else', async () => {

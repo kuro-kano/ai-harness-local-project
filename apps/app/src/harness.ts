@@ -17,6 +17,7 @@ import { McpService } from './services/mcp.ts';
 import { ModelsService } from './services/models.ts';
 import { OllamaClient } from './services/ollama.ts';
 import { PermissionRulesService } from './services/permission-rules.ts';
+import { PlanLimitsService } from './services/plan-limits.ts';
 import { RunnerHub } from './services/runner-hub.ts';
 import { SessionEventsService } from './services/session-events.ts';
 import { SessionStatusService } from './services/session-status.ts';
@@ -41,6 +42,7 @@ export type HarnessOptions = {
   fetch?: typeof fetch;
   now?: () => Date;
   runnerHeartbeatMs?: number;
+  limitResumeDelayMs?: number;
 };
 
 /** Opens the database (migrations run here), seeds defaults and builds both servers. */
@@ -67,6 +69,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
   const runner = new RunnerHub(log.child({ service: 'runner-hub' }), { heartbeatMs: options.runnerHeartbeatMs });
   const events = new EventsHub();
   const usage = new UsageService({ db, settings, models, events, log: log.child({ service: 'usage' }), now: options.now });
+  const planLimits = new PlanLimitsService({ db, settings, events, now: options.now });
   const approvals = new ApprovalsService({ db, events, log: log.child({ service: 'approvals' }), now: options.now });
   const status = new SessionStatusService(db, events);
   const sessionEvents = new SessionEventsService(db, events);
@@ -92,6 +95,9 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     rules,
     budget,
     health,
+    usage,
+    planLimits,
+    limitResumeDelayMs: options.limitResumeDelayMs,
   });
   runner.serve(sessions);
   const ctx: AppContext = {
@@ -109,6 +115,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     workspaces,
     tasks: new TasksService(db, approvals, sessionEvents),
     usage,
+    planLimits,
     approvals,
     budget,
     sessions,
@@ -128,6 +135,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     },
     async close() {
       agents.close();
+      sessions.close();
       ctx.events.closeAll();
       runner.close();
       await publicServer.close();

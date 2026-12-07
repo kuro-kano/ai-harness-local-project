@@ -1,5 +1,5 @@
 import { asc, desc, eq, sql } from 'drizzle-orm';
-import { HARNESS_EVENT, SessionError } from '@harness/shared';
+import { HARNESS_EVENT, SessionError, SessionLimit } from '@harness/shared';
 import type { SessionDto, TaskDetail, TaskListItem } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
@@ -71,6 +71,7 @@ export class TasksService {
       costUsd,
       createdAt: s.createdAt,
       lastError: s.status === 'error' ? this.#lastError(s.id) : null,
+      limit: s.status === 'limited' ? this.#limit(s.id) : null,
     }));
 
     const plan = this.#db
@@ -108,5 +109,9 @@ export class TasksService {
 
   #lastError(sessionId: string): SessionError | null {
     return SessionError.safeParse(this.#events.last(sessionId, HARNESS_EVENT.error)?.payload).data ?? null;
+  }
+
+  #limit(sessionId: string): SessionLimit | null {
+    return SessionLimit.safeParse(this.#events.last(sessionId, HARNESS_EVENT.limited)?.payload).data ?? null;
   }
 }
