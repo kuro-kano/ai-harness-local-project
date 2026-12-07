@@ -31,13 +31,21 @@ const SCAN_SKIP = new Set(['.git', 'node_modules', '.harness']);
 const SCAN_MAX_FILES = 2000;
 const CLAUDE_MD_MAX_BYTES = 64 * 1024;
 
-/** workspace.scan: the file list and the root CLAUDE.md. Symlinks are listed but never followed. */
+/**
+ * workspace.scan: the file list and the root CLAUDE.md. Symlinks are listed but never followed.
+ * The hash covers every path, also those beyond the limit, and no content.
+ */
 export async function scanWorkspace(root: string, name: string): Promise<WorkspaceScanResult> {
   const dir = workspacePath(root, name);
   await assertWorkspaceDir(root, dir);
   const files: string[] = [];
   const walk = async (relative: string): Promise<void> => {
-    for (const entry of await readdir(path.join(dir, relative), { withFileTypes: true })) {
+    const entries = await readdir(path.join(dir, relative), { withFileTypes: true }).catch((error: unknown) => {
+      // A folder that an agent just removed, or that the runner may not read, does not fail the scan.
+      if (relative === '') throw error;
+      return [];
+    });
+    for (const entry of entries) {
       if (SCAN_SKIP.has(entry.name)) continue;
       const child = path.posix.join(relative, entry.name);
       if (entry.isDirectory()) await walk(child);

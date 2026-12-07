@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SETTINGS_DEFAULTS, SettingsResponse } from '@harness/shared';
+import { RPC_ERROR, RpcError, SETTINGS_DEFAULTS, SettingsResponse } from '@harness/shared';
+import { workspaces } from '../src/db/schema.ts';
 import { browser, connectRunner, login, startHarness } from './helpers.ts';
 import type { TestHarness } from './helpers.ts';
 
@@ -155,6 +156,60 @@ describe('workspaces API', () => {
       expect(res.statusCode, name).toBe(400);
     }
     expect(runner.authStatusCalls).toBe(0);
+  });
+});
+
+describe('workspace scan API', () => {
+  const SCAN = '/api/workspaces/demo/scan';
+  const saved = () => h!.ctx.db.select().from(workspaces).get()!;
+  const boot = async () => {
+    h = await startHarness();
+    h.ctx.db.insert(workspaces).values({ id: 'w1', name: 'demo', updatedAt: 1 }).run();
+    return client(h);
+  };
+
+  it('returns what the runner found and keeps the hash, with a new date only when it changed', async () => {
+    const api = await boot();
+    const found = { files: ['CLAUDE.md', 'src/a.ts'], truncated: true, treeHash: 'one', claudeMd: 'Use tabs.', claudeMdTruncated: true };
+    await connectRunner(h!, { workspaceScan: () => found });
+    const res = await api.get(SCAN);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ name: 'demo', ...found });
+    expect(saved().treeHash).toBe('one');
+    expect(saved().updatedAt).toBeGreaterThan(1);
+
+    h!.ctx.db.update(workspaces).set({ updatedAt: 1 }).run();
+    await api.get(SCAN);
+    expect(saved().updatedAt).toBe(1);
+    found.treeHash = 'two';
+    await api.get(SCAN);
+    expect(saved().treeHash).toBe('two');
+    expect(saved().updatedAt).toBeGreaterThan(1);
+  });
+
+  it('says what is wrong: no login, no runner, no such workspace, no folder, a failed scan', async () => {
+    const api = await boot();
+    const problem = async (url = SCAN) => {
+      const res = await api.get(url);
+      return [res.statusCode, res.json<{ error: { code: string } }>().error.code];
+    };
+    expect((await h!.publicServer.inject({ method: 'GET', url: SCAN, headers: browser() })).statusCode).toBe(401);
+    expect(await problem()).toEqual([503, 'runner_offline']);
+
+    const asked: string[] = [];
+    let error: Error = new RpcError(RPC_ERROR.INVALID_PARAMS, 'cwd is not a workspace folder');
+    await connectRunner(h!, {
+      workspaceScan: (name) => {
+        asked.push(name);
+        throw error;
+      },
+    });
+    for (const name of ['other', '..%2Fdemo', 'DEMO']) expect(await problem(`/api/workspaces/${name}/scan`)).toEqual([404, 'workspace_not_found']);
+    expect(asked).toEqual([]);
+    expect(await problem()).toEqual([404, 'workspace_folder_missing']);
+    error = new Error('disk failed');
+    expect(await problem()).toEqual([502, 'runner_failed']);
+    expect(saved()).toMatchObject({ treeHash: null, updatedAt: 1 });
   });
 });
 

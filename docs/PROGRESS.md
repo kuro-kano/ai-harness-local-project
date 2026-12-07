@@ -20,7 +20,7 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 - [x] Step 6. Subscription ledger, caps and plan limits
 - [x] Step 6 follow-up, decided by the user: no "always" for reads, `/proc` and `/sessions` denied, tools by name
 - [x] Second step 6 follow-up, decided by the user before step 7: one folder per session instead of the `/sessions` rule
-- [ ] Step 7. Workspace scan
+- [x] Step 7. Workspace scan
 - [ ] Step 8. UI
   - [ ] Plan limit card: `SessionDto.limit` has the window, the reset time and `extraUsage`.
   - [ ] Approval card: no "always" button when `alwaysRules` is null; with `defaultToNo`, Deny has the focus and Ctrl+Enter does not approve. Test both.
@@ -36,7 +36,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 ## Now
 
 - In progress: none.
-- Next: step 7 (workspace scan).
+- Next: step 8 (UI).
 - Waiting for the user: nothing.
 
 ## Stop points
@@ -249,3 +249,16 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - A Bash command is refused when Claude Code reports such a path or the command contains another session's folder. The text `/sessions` alone is not enough, because it is also a common URL path.
 - Known limits: a program run by Bash can still open the files once the command is allowed, and `grep -r` from `/` shows a card instead of being refused.
 - A transcript stored directly in `sessions/` (before this change) cannot be resumed. There were none on this machine.
+
+### Step 7
+- Files, runner: `src/workspace.ts`; test `workspace.test.ts`.
+- Files, app: `src/services/workspaces.ts`, `src/routes/api.ts` (`GET /api/workspaces/:name/scan`); tests `api.test.ts`, `sessions.test.ts`, `helpers.ts`.
+- Files, docs: `docs/DESIGN.md` (the endpoint, and the limits of `workspace.scan`).
+- Tests: typecheck, lint and build pass; 616 tests pass. The endpoint was tested with a fake runner and the scan with real folders, not yet together in Docker.
+- Decisions made on the way:
+  - A subfolder that the runner cannot read, or that disappears during the scan, is left out. Before, it failed the scan and with it New task.
+  - A workspace without its folder gives 404 `workspace_folder_missing`, for the endpoint and for New task. An unknown name gives 404 `workspace_not_found` and never reaches the runner.
+  - Every scan saves `tree_hash`, also the one for a new task. `updated_at` changes only when the hash does.
+  - The hash also covers the paths beyond the first 2,000.
+- Left for step 8: the Workspaces page shows `truncated`, `claudeMdTruncated` and the two 404s.
+- Left for P4: the summary is recomputed when the tree hash changes, so compare it with the hash the summary was made from. `tree_hash` is always the latest scan.

@@ -449,7 +449,7 @@ Task view:
 | `GET /api/agents`, `GET/PUT /api/agents/:name` | รายการ agent พร้อมสถานะ validate / อ่านและบันทึก AGENT.md (ไม่รับเนื้อหาที่ไม่ผ่าน validate) |
 | `POST /api/agents/validate` | ตรวจ AGENT.md โดยไม่บันทึก ตอบ error และ warning พร้อมเลขบรรทัด |
 | `GET/POST/DELETE /api/workspaces` | จัดการ workspace (`DELETE` ยังไม่ทำใน P1) |
-| `GET /api/workspaces/:name/scan` | file tree และ `CLAUDE.md` จาก runner ตอบ 503 เมื่อ runner offline |
+| `GET /api/workspaces/:name/scan` | file tree และ `CLAUDE.md` จาก runner ตอบ 503 เมื่อ runner offline และ 404 เมื่อไม่มี workspace (`workspace_not_found`) หรือโฟลเดอร์หายไป (`workspace_folder_missing`) |
 | `GET /api/usage`, `GET/PUT /api/settings`, `GET /api/health` | อื่นๆ |
 | `GET /api/ollama/models` | รายการ model จาก `GET /api/tags` ของ Ollama ให้ first-run และ Settings เลือก |
 | `WS /ws` | `task.updated`, `session.updated`, `session.event`, `session.delta`, `plan.updated`, `approval.created`, `approval.resolved`, `usage.updated` |
@@ -467,7 +467,8 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 `config` ที่ app ส่งมีครบทุกอย่างที่ `query()` ต้องใช้: model, effort, tools, allowedTools, disallowedTools, permissionMode, maxTurns, cwd, systemPrompt ที่ประกอบแล้ว, mcpServers, env, `auth` (`plan` หรือ `gateway`) และ `idleTimeoutMs` runner ไม่ตัดสินใจเอง แต่ตรวจซ้ำในเรื่องความปลอดภัย
 
 - **cwd**: app ประกอบจาก `workspacesDir` ใน `runner.hello` ส่วน runner รับเฉพาะโฟลเดอร์จริงที่อยู่ใต้ `workspacesDir` โดยตรงและไม่ใช่ symlink ถ้าไม่ผ่านตอบ `INVALID_PARAMS` และไม่เปิด process
-- **`workspace.scan`** ตอบ `claudeMd` และ `claudeMdTruncated` ด้วย เพราะ app ไม่ได้ mount `workspaces/`
+- **`workspace.scan`** ตอบ path ของไฟล์เรียงตามลำดับ ไม่เกิน 2,000 ไฟล์ (เกินแล้ว `truncated`) ข้าม `.git`, `node_modules` และ `.harness` ทุกระดับ และไม่ตาม symlink ส่วน `treeHash` คือ SHA-256 ของ path ทั้งหมดรวมที่เกิน 2,000 จึงเปลี่ยนเมื่อเพิ่ม ลบ หรือเปลี่ยนชื่อไฟล์ ไม่ใช่เมื่อแก้เนื้อหา app เก็บไว้ใน `workspaces.tree_hash` ทุกครั้งที่ scan
+  - ตอบ `claudeMd` (ไม่เกิน 64 KB เกินแล้ว `claudeMdTruncated`) ด้วย เพราะ app ไม่ได้ mount `workspaces/` ถ้า `CLAUDE.md` ไม่ใช่ไฟล์ธรรมดา เช่น symlink ได้ null
 - **`session.send`** ถึง session ที่ปิดแล้วตอบ error `SESSION_NOT_LIVE` แล้ว app จะ resume ให้
 - **`liveSessionIds`** ใน `runner.hello` รวม session ที่จบระหว่างที่ต่อ app ไม่ได้ เพราะผลลัพธ์และ `session.ended` ยังรออยู่ใน buffer ถ้าไม่รวม app จะตั้งเป็น `interrupted` ก่อนได้อ่านผลลัพธ์
 

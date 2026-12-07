@@ -1,7 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RPC_ERROR } from '@harness/shared';
 import type { ExecFn } from '../src/claude-cli.ts';
 import { createWorkspace, ensureGitignore, scanWorkspace, workspacePath } from '../src/workspace.ts';
 
@@ -90,25 +92,116 @@ describe('ensureGitignore', () => {
 });
 
 describe('scanWorkspace', () => {
-  it('lists files without following symlinks and returns CLAUDE.md', async () => {
-    const dir = path.join(root, 'demo');
-    for (const sub of ['src/deep', '.git', 'node_modules/x', '.harness']) mkdirSync(path.join(dir, sub), { recursive: true });
-    for (const file of ['src/deep/b.ts', 'src/a.ts', '.git/HEAD', 'node_modules/x/i.js', '.harness/u', 'CLAUDE.md']) {
-      writeFileSync(path.join(dir, file), 'สวัสดี');
-    }
-    symlinkSync('/etc', path.join(dir, 'link'));
-    const scan = await scanWorkspace(root, 'demo');
-    expect(scan).toMatchObject({ name: 'demo', truncated: false, claudeMd: 'สวัสดี', claudeMdTruncated: false });
-    expect(scan.files).toEqual(['CLAUDE.md', 'link', 'src/a.ts', 'src/deep/b.ts']);
-
-    writeFileSync(path.join(dir, 'src/a.ts'), 'changed');
-    expect((await scanWorkspace(root, 'demo')).treeHash).toBe(scan.treeHash);
+  let dir: string;
+  const put = (file: string, content = 'x') => {
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    writeFileSync(path.join(dir, file), content);
+  };
+  const scan = () => scanWorkspace(root, 'demo');
+  beforeEach(() => {
+    dir = path.join(root, 'demo');
+    mkdirSync(dir);
   });
 
-  it('ignores a CLAUDE.md that is a symlink, and refuses a missing workspace', async () => {
-    mkdirSync(path.join(root, 'demo'));
-    symlinkSync('/etc/passwd', path.join(root, 'demo', 'CLAUDE.md'));
-    expect(await scanWorkspace(root, 'demo')).toMatchObject({ claudeMd: null, claudeMdTruncated: false });
-    await expect(scanWorkspace(root, 'missing')).rejects.toThrow('not a workspace folder');
+  it('lists files in a fixed order, without .git, node_modules and .harness at any depth', async () => {
+    for (const file of ['src/deep/b.ts', 'src/a.ts', 'B.md', 'a.md', 'ก.md', '.env.example']) put(file);
+    for (const file of ['.git/HEAD', 'node_modules/x/i.js', '.harness/uploads/u', 'packages/p/node_modules/y/i.js', 'packages/p/.git']) put(file);
+    mkdirSync(path.join(dir, 'empty'));
+    expect(await scan()).toEqual({
+      name: 'demo',
+      files: ['.env.example', 'B.md', 'a.md', 'src/a.ts', 'src/deep/b.ts', 'ก.md'],
+      truncated: false,
+      treeHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      claudeMd: null,
+      claudeMdTruncated: false,
+    });
+  });
+
+  it('lists symlinks and never follows them, also when they loop or lead nowhere', async () => {
+    put('src/a.ts');
+    symlinkSync('/etc', path.join(dir, 'outside'));
+    symlinkSync('..', path.join(dir, 'src', 'loop'));
+    symlinkSync('gone', path.join(dir, 'broken'));
+    expect((await scan()).files).toEqual(['broken', 'outside', 'src/a.ts', 'src/loop']);
+  });
+
+  it('returns the first 2,000 files and says that there are more', async () => {
+    const name = (i: number) => `f${String(i).padStart(4, '0')}`;
+    for (let i = 0; i < 2000; i++) put(name(i));
+    const full = await scan();
+    expect(full).toMatchObject({ truncated: false });
+    expect(full.files).toHaveLength(2000);
+    put(name(2000));
+    const over = await scan();
+    expect(over).toMatchObject({ truncated: true, files: full.files });
+    // A change beyond the limit still counts.
+    expect(over.treeHash).not.toBe(full.treeHash);
+  });
+
+  it('has a hash that follows the paths and not the content', async () => {
+    put('a/b.ts');
+    put('c.ts');
+    const { treeHash } = await scan();
+    put('c.ts', 'changed');
+    expect((await scan()).treeHash).toBe(treeHash);
+    renameSync(path.join(dir, 'c.ts'), path.join(dir, 'd.ts'));
+    expect((await scan()).treeHash).not.toBe(treeHash);
+    renameSync(path.join(dir, 'd.ts'), path.join(dir, 'c.ts'));
+    expect((await scan()).treeHash).toBe(treeHash);
+    put('e.ts');
+    expect((await scan()).treeHash).not.toBe(treeHash);
+    rmSync(path.join(dir, 'e.ts'));
+    expect((await scan()).treeHash).toBe(treeHash);
+  });
+
+  // root may read every folder.
+  it.skipIf(process.getuid?.() === 0)('leaves out a folder it may not read', async () => {
+    put('a.ts');
+    put('locked/b.ts');
+    chmodSync(path.join(dir, 'locked'), 0);
+    try {
+      expect((await scan()).files).toEqual(['a.ts']);
+    } finally {
+      chmodSync(path.join(dir, 'locked'), 0o755);
+    }
+  });
+
+  it('returns the CLAUDE.md of the root only', async () => {
+    put('docs/CLAUDE.md', 'nested');
+    expect((await scan()).claudeMd).toBeNull();
+    put('CLAUDE.md', 'สวัสดี');
+    expect(await scan()).toMatchObject({ claudeMd: 'สวัสดี', claudeMdTruncated: false });
+    put('CLAUDE.md', '');
+    expect((await scan()).claudeMd).toBe('');
+  });
+
+  it('cuts CLAUDE.md at 64 KB, and never inside a character', async () => {
+    const limit = 64 * 1024;
+    put('CLAUDE.md', 'a'.repeat(limit));
+    expect(await scan()).toMatchObject({ claudeMd: 'a'.repeat(limit), claudeMdTruncated: false });
+    put('CLAUDE.md', 'a'.repeat(limit + 1));
+    expect(await scan()).toMatchObject({ claudeMd: 'a'.repeat(limit), claudeMdTruncated: true });
+    // Thai letters take 3 bytes, so the limit falls inside one.
+    put('CLAUDE.md', 'ก'.repeat(limit));
+    expect(await scan()).toMatchObject({ claudeMd: 'ก'.repeat(Math.floor(limit / 3)), claudeMdTruncated: true });
+  });
+
+  it('ignores a CLAUDE.md that is not a regular file', async () => {
+    const file = path.join(dir, 'CLAUDE.md');
+    symlinkSync('/etc/passwd', file);
+    expect(await scan()).toMatchObject({ claudeMd: null, claudeMdTruncated: false });
+    rmSync(file);
+    mkdirSync(file);
+    expect((await scan()).claudeMd).toBeNull();
+    rmSync(file, { recursive: true });
+    // Reading a pipe would wait for a writer.
+    execFileSync('mkfifo', [file]);
+    expect((await scan()).claudeMd).toBeNull();
+  });
+
+  it('refuses a missing workspace, a symlink in its place and a bad name', async () => {
+    symlinkSync('/etc', path.join(root, 'link'));
+    for (const name of ['missing', 'link']) await expect(scanWorkspace(root, name)).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+    await expect(scanWorkspace(root, '../demo')).rejects.toThrow('Invalid workspace name');
   });
 });

@@ -170,6 +170,16 @@ describe('creating a task', () => {
     expect(runner.calls).toEqual([]);
   });
 
+  it('writes no task when the folder of the workspace is gone', async () => {
+    const gone = () => {
+      throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'gone');
+    };
+    await boot({}, { workspaceScan: gone });
+    expect(await post('/tasks', { request: 'x', workspaceId: addWorkspace(), agent: 'coder' })).toMatchObject({ status: 404, code: 'workspace_folder_missing' });
+    expect(h.ctx.db.select().from(tasks).all()).toEqual([]);
+    expect(runner.calls).toEqual([]);
+  });
+
   it('keeps the task with its error when the runner refuses, and Resume sends the request again', async () => {
     let refuse = true;
     await boot({}, {

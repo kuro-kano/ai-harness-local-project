@@ -46,9 +46,21 @@ export class WorkspacesService {
     return { workspace: toDto(row), created: result.created, gitInitialized: result.gitInitialized };
   }
 
-  /** The files and CLAUDE.md of a workspace, read by the runner. */
+  /** The files and CLAUDE.md of a workspace, read by the runner. Keeps the hash of the file list. */
   async scan(name: string): Promise<WorkspaceScanResult> {
-    return this.#runner.request('workspace.scan', { name }, { timeoutMs: 60_000 }).catch(throwRunnerError);
+    const row = this.#db.select().from(workspaces).where(eq(workspaces.name, name)).get();
+    if (!row) throw new HttpError(404, 'workspace_not_found', 'No such workspace.');
+    const result = await this.#runner.request('workspace.scan', { name }, { timeoutMs: 60_000 }).catch((error: unknown) => {
+      // The name is valid, so the runner can only object to the folder.
+      if (error instanceof RpcError && error.code === RPC_ERROR.INVALID_PARAMS) {
+        throw new HttpError(404, 'workspace_folder_missing', `workspaces/${name} is missing or is not a folder.`);
+      }
+      return throwRunnerError(error);
+    });
+    if (result.treeHash !== row.treeHash) {
+      this.#db.update(workspaces).set({ treeHash: result.treeHash, updatedAt: Date.now() }).where(eq(workspaces.id, row.id)).run();
+    }
+    return result;
   }
 }
 

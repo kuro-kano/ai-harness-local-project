@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { CreateWorkspaceRequest } from '@harness/shared';
-import type { SettingsResponse } from '@harness/shared';
+import type { SettingsResponse, WorkspaceScanResponse } from '@harness/shared';
 import type { AppContext } from '../context.ts';
 import { HttpError } from '../http-error.ts';
 import { requireSession } from '../security/auth.ts';
@@ -77,6 +77,11 @@ export async function apiRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext
     }
     const result = await ctx.workspaces.create(body.data.name);
     return reply.code(result.created ? 201 : 200).send(result);
+  });
+
+  app.get('/workspaces/:name/scan', async (request): Promise<WorkspaceScanResponse> => {
+    const { name } = z.object({ name: z.string() }).parse(request.params);
+    return ctx.workspaces.scan(name);
   });
 
   // --- usage (rail meters) ---------------------------------------------------

@@ -6,7 +6,7 @@ import { pino } from 'pino';
 import type { Logger } from 'pino';
 import type { WebSocket } from 'ws';
 import { JsonRpcPeer, RPC_ERROR, RUNNER_CHANNEL_PATH, RpcError, appApi, runnerApi } from '@harness/shared';
-import type { AppApi, AuthStatusResult, RunnerApi, SessionConfig, WorkspaceCreateResult, WsEvent } from '@harness/shared';
+import type { AppApi, AuthStatusResult, RunnerApi, SessionConfig, WorkspaceCreateResult, WorkspaceScanResult, WsEvent } from '@harness/shared';
 import type { AppConfig } from '../src/config.ts';
 import { createHarness } from '../src/harness.ts';
 import type { Harness } from '../src/harness.ts';
@@ -144,6 +144,8 @@ export type FakeRunnerOptions = {
   runnerVersion?: string;
   liveSessionIds?: string[];
   claudeMd?: string;
+  /** Changes the result of workspace.scan; throw to refuse it. */
+  workspaceScan?: (name: string) => Partial<WorkspaceScanResult>;
   /** Runs before session.* requests are answered; throw to refuse one. */
   onSession?: (method: SessionCall['method'], id: string) => void | Promise<void>;
 };
@@ -200,6 +202,7 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
           treeHash: 'hash',
           claudeMd: options.claudeMd ?? null,
           claudeMdTruncated: false,
+          ...options.workspaceScan?.(name),
         }));
         const take = async (call: SessionCall) => {
           runner.calls.push(call);
