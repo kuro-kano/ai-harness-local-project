@@ -21,6 +21,7 @@ const EnvSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   INTERNAL_HOST: z.string().min(1).default('127.0.0.1'),
   INTERNAL_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
+  GATEWAY_URL: z.url().optional(),
   DATA_DIR: z.string().min(1).default(path.join(REPO_ROOT, 'data')),
   CONFIG_DIR: z.string().min(1).default(path.join(REPO_ROOT, 'config')),
   AGENTS_DIR: z.string().min(1).default(path.join(REPO_ROOT, 'agents')),
@@ -44,6 +45,8 @@ export type AppConfig = {
   port: number;
   internalHost: string;
   internalPort: number;
+  /** Where sessions in the runner reach the Model Gateway. */
+  gatewayUrl: string;
   dataDir: string;
   configDir: string;
   agentsDir: string;
@@ -74,6 +77,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     port: e.PORT,
     internalHost: e.INTERNAL_HOST,
     internalPort: e.INTERNAL_PORT,
+    gatewayUrl: (e.GATEWAY_URL ?? `http://127.0.0.1:${e.INTERNAL_PORT}`).replace(/\/+$/, ''),
     dataDir: e.DATA_DIR,
     configDir: e.CONFIG_DIR,
     agentsDir: e.AGENTS_DIR,

@@ -27,7 +27,8 @@ const ANTHROPIC_HOST = 'api.anthropic.com';
  * with a throwaway certificate, so plan sessions run unchanged without reaching the network.
  *
  * A user message `CALL {"name":…,"input":…}` makes the "model" call that tool once; after the
- * tool's result, and for anything else, it answers with text.
+ * tool's result, and for anything else, it answers with text. `FAIL <status> <message>` makes the
+ * API call fail, until a message `WORK`.
  */
 export async function fakeAnthropic(dir: string) {
   const calls: ApiCall[] = [];
@@ -45,6 +46,8 @@ export async function fakeAnthropic(dir: string) {
       }
       const path = (req.url ?? '').split('?', 1)[0]!;
       calls.push({ via, method: req.method ?? '', path, headers: req.headers, body });
+      const failure = body && failureOf(body);
+      if (failure) return sendJson(res, failure.status, { type: 'error', error: { type: 'fake_error', message: failure.message } });
       if (req.method === 'POST' && path === '/v1/messages' && body) return sendMessage(res, body);
       if (req.method === 'POST' && path === '/v1/messages/count_tokens') return sendJson(res, 200, { input_tokens: 10 });
       return sendJson(res, 404, { type: 'error', error: { type: 'not_found_error', message: 'Not found' } });
@@ -112,6 +115,13 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 
 export const blocksOf = (message: ApiMessage | undefined): Block[] =>
   typeof message?.content === 'string' ? [{ type: 'text', text: message.content }] : (message?.content ?? []);
+
+function failureOf(body: NonNullable<ApiCall['body']>): { status: number; message: string } | null {
+  // Claude Code joins the messages of failed turns into one, so only the last instruction counts.
+  const texts = blocksOf(body.messages?.findLast((m) => m.role === 'user')).map((b) => (typeof b.text === 'string' ? b.text : ''));
+  const last = [...texts.join('\n').matchAll(/^(?:FAIL (\d{3}) (.*)|WORK)$/gm)].at(-1);
+  return last?.[1] ? { status: Number(last[1]), message: last[2]! } : null;
+}
 
 let nextId = 0;
 

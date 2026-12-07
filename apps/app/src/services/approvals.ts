@@ -88,8 +88,12 @@ export class ApprovalsService {
   /** Closes a session's pending cards of these kinds without an answer; returns the closed ones. */
   expirePending(sessionId: string, kinds: readonly CardKind[]): PendingApproval[] {
     const cards = this.pendingForSession(sessionId).filter((c) => kinds.includes(c.kind));
-    this.#close(cards.map((c) => c.id), EXPIRED);
+    this.expire(cards);
     return cards;
+  }
+
+  expire(cards: readonly PendingApproval[]): void {
+    this.#close(cards.map((c) => c.id), EXPIRED);
   }
 
   #close(ids: string[], decision: StoredDecision): void {

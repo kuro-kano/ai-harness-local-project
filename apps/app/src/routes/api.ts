@@ -8,6 +8,7 @@ import { requireSession } from '../security/auth.ts';
 import { OllamaUnreachableError } from '../services/ollama.ts';
 import { agentRoutes } from './agents.ts';
 import { authRoutes } from './auth.ts';
+import { sessionRoutes } from './sessions.ts';
 
 /** /api/* on the public port. Every route needs the session cookie unless config.public is set. */
 export async function apiRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext }): Promise<void> {
@@ -19,8 +20,9 @@ export async function apiRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext
 
   await app.register(authRoutes, { ctx });
   await app.register(agentRoutes, { ctx });
+  await app.register(sessionRoutes, { ctx });
 
-  // --- tasks (read side; creating tasks starts in P1) -----------------------
+  // --- tasks (read side) -----------------------------------------------------
   app.get('/tasks', async () => ({ tasks: ctx.tasks.list() }));
 
   app.get('/tasks/:id', async (request) => {

@@ -1,0 +1,724 @@
+import { eq } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { RPC_ERROR, RpcError } from '@harness/shared';
+import type { ApprovalDecision, PendingApproval, PermissionRequestParams, PermissionResult, TaskDetail, WsEvent } from '@harness/shared';
+import { approvals, events, permissionRules, plans, sessions, tasks, workspaces } from '../src/db/schema.ts';
+import { newId, sha256Hex } from '../src/ids.ts';
+import { ANTHROPIC_MODELS_URL_FOR_TEST, browser, connectRunner, fakeFetch, insertUsage, login, recordBroadcasts, startHarness, waitUntil } from './helpers.ts';
+import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
+
+/** The session core through the public API, with a fake runner that plays the SDK's messages. */
+
+const WITH_KEY = { config: { anthropicApiKey: 'sk-ant-test' } };
+
+let h: TestHarness;
+let runner: FakeRunner;
+let cookie: string;
+let sent: WsEvent[];
+
+async function boot(options: Parameters<typeof startHarness>[0] = {}, runnerOptions: FakeRunnerOptions = {}) {
+  h = await startHarness(options);
+  cookie = await login(h);
+  sent = recordBroadcasts(h);
+  runner = await connectRunner(h, runnerOptions);
+}
+
+/** Replaces the runner (and app, with `app`) the way a restart does. */
+async function restart(options: FakeRunnerOptions & { app?: boolean } = {}) {
+  if (options.app) {
+    await h.close();
+    h = await startHarness({ root: h.root });
+    cookie = await login(h);
+    sent = recordBroadcasts(h);
+  } else {
+    runner.socket.terminate();
+    await waitUntil(() => h.ctx.runner.hello === null);
+  }
+  runner = await connectRunner(h, options);
+}
+
+async function post(url: string, payload: object = {}) {
+  const res = await h.publicServer.inject({ method: 'POST', url: `/api${url}`, headers: { ...browser(), cookie }, payload });
+  return { status: res.statusCode, body: res.json(), code: res.json().error?.code as string | undefined };
+}
+async function get<T>(url: string): Promise<T> {
+  const res = await h.publicServer.inject({ method: 'GET', url: `/api${url}`, headers: { ...browser(), cookie } });
+  expect(res.statusCode).toBe(200);
+  return res.json() as T;
+}
+
+type Ids = { taskId: string; sessionId: string };
+
+function addWorkspace(name = `ws-${newId().slice(-8)}`): string {
+  const id = newId();
+  h.ctx.db.insert(workspaces).values({ id, name }).run();
+  return id;
+}
+async function createTask(overrides: object = {}): Promise<Ids> {
+  const res = await post('/tasks', { request: 'Fix the bug', workspaceId: addWorkspace(), agent: 'coder', ...overrides });
+  expect(res.status).toBe(201);
+  return res.body as Ids;
+}
+
+const row = (id: string) => h.ctx.db.select().from(sessions).where(eq(sessions.id, id)).get()!;
+const taskStatus = (id: string) => h.ctx.db.select().from(tasks).where(eq(tasks.id, id)).get()!.status;
+const stored = (id: string) => h.ctx.db.select().from(events).where(eq(events.sessionId, id)).orderBy(events.seq).all();
+const ofType = (id: string, type: string) => stored(id).filter((e) => e.type === type).map((e) => e.payloadJson);
+const cards = (id: string) => h.ctx.approvals.pendingForSession(id);
+const rules = () => h.ctx.db.select({ agent: permissionRules.agent, rule: permissionRules.rule, decision: permissionRules.decision }).from(permissionRules).all();
+const calls = (method: string) => runner.calls.filter((c) => c.method === method);
+const starts = () => runner.calls.flatMap((c) => (c.method === 'session.start' ? [c.config] : []));
+const messages = () => runner.calls.flatMap((c) => (c.method === 'session.send' ? [c.message] : []));
+
+const INIT = { type: 'system', subtype: 'init', session_id: 'sdk-1' };
+const SUCCESS = { type: 'result', subtype: 'success', is_error: false, api_error_status: null, terminal_reason: 'completed', result: 'Done.' };
+const ABORTED = { type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_tools', errors: ['x'] };
+const apiError = (status: number, text: string) => ({
+  type: 'result',
+  subtype: 'success',
+  is_error: true,
+  api_error_status: status,
+  terminal_reason: 'api_error',
+  result: `API Error: ${status} ${text}`,
+});
+
+/** Plays SDK messages and waits until app has handled them. */
+async function play(id: string, ...list: object[]) {
+  for (const message of list) runner.peer.notify('session.event', { id, message });
+  await flush();
+}
+/** Everything sent before this has been handled once its answer is back: the channel keeps its order. */
+async function flush() {
+  await h.ctx.runner.request('auth.status', {});
+  await new Promise((r) => setImmediate(r));
+}
+
+type Ask = { result: PermissionResult | null; failed: boolean };
+let nextCall = 0;
+async function ask(id: string, params: Partial<PermissionRequestParams> = {}): Promise<Ask> {
+  const state: Ask = { result: null, failed: false };
+  runner.peer
+    .request('permission.request', { id, toolName: 'Bash', input: { command: 'npm test' }, toolUseId: `toolu_${++nextCall}`, ...params }, { timeoutMs: null })
+    .then(
+      (r) => (state.result = r),
+      () => (state.failed = true),
+    );
+  await flush();
+  return state;
+}
+async function answer(card: PendingApproval, decision: ApprovalDecision) {
+  const res = await post(`/approvals/${card.id}`, decision);
+  await flush();
+  return res;
+}
+const tool = (decision: 'allow_once' | 'allow_always' | 'deny', message?: string): ApprovalDecision => ({ kind: 'tool', decision, ...(message && { message }) });
+
+afterEach(() => h.dispose());
+
+describe('creating a task', () => {
+  it('stores the task, an approved plan v1 and the first message, and starts the session on the plan', async () => {
+    await boot({}, { claudeMd: 'Use tabs.' });
+    const workspaceId = addWorkspace('shop');
+    const { taskId, sessionId } = await createTask({ workspaceId, request: `${'ก'.repeat(70)}\nsecond line` });
+
+    const [config] = starts();
+    expect(config).toMatchObject({ sessionId, auth: 'plan', model: row(sessionId).model, cwd: '/workspaces/shop', idleTimeoutMs: 600_000, permissionMode: 'acceptEdits' });
+    expect(config!.env).toEqual({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' });
+    expect(config).not.toHaveProperty('resume');
+    expect(JSON.stringify(config!.systemPrompt)).toContain('Use tabs.');
+    expect(messages()).toEqual([`${'ก'.repeat(70)}\nsecond line`]);
+
+    const detail = await get<TaskDetail>(`/tasks/${taskId}`);
+    expect(detail.task).toMatchObject({ title: 'ก'.repeat(60), status: 'running', budgetCapUsd: 2 });
+    expect(detail.plan).toMatchObject({ version: 1, status: 'approved' });
+    expect(detail.sessions).toMatchObject([{ id: sessionId, role: 'main', key: 'main', agent: 'coder', status: 'running', budgetUsd: 1, lastError: null }]);
+    expect(h.ctx.db.select().from(plans).get()!.json).toMatchObject({ mode: 'single', main: { agent: 'coder', budget_usd: 1 }, workers: [] });
+    expect(stored(sessionId)).toMatchObject([{ seq: 1, type: 'harness.message', payloadJson: { origin: 'user' } }]);
+    expect(row(sessionId).tokenHash).toBeNull();
+    expect(row(sessionId).configJson).not.toHaveProperty('env');
+  });
+
+  it('uses the gateway with a fresh token in api_key mode, and stores only its hash', async () => {
+    await boot(WITH_KEY);
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    const { sessionId } = await createTask({ budgetUsd: 0.25 });
+    const { env, auth } = starts()[0]!;
+    expect(auth).toBe('gateway');
+    expect(env.ANTHROPIC_BASE_URL).toBe('http://app:3001');
+    expect(row(sessionId)).toMatchObject({ tokenHash: sha256Hex(env.ANTHROPIC_AUTH_TOKEN!), budgetUsd: 0.25 });
+    expect(JSON.stringify(row(sessionId))).not.toContain(env.ANTHROPIC_AUTH_TOKEN);
+  });
+
+  it('writes nothing when it cannot start', async () => {
+    h = await startHarness();
+    cookie = await login(h);
+    const body = { request: 'x', workspaceId: addWorkspace(), agent: 'coder' };
+    expect(await post('/tasks', body)).toMatchObject({ status: 503, code: 'runner_offline' });
+    runner = await connectRunner(h);
+    expect(await post('/tasks', { ...body, workspaceId: 'nope' })).toMatchObject({ status: 404, code: 'workspace_not_found' });
+    expect(await post('/tasks', { ...body, agent: 'nobody' })).toMatchObject({ status: 404, code: 'agent_not_found' });
+    expect(await post('/tasks', { ...body, agent: 'researcher' })).toMatchObject({ status: 400, code: 'agent_role_mismatch' });
+    expect(await post('/tasks', { ...body, request: '  ' })).toMatchObject({ status: 400, code: 'invalid_request' });
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    expect(await post('/tasks', body)).toMatchObject({ status: 400, code: 'api_key_missing' });
+    expect(h.ctx.db.select().from(tasks).all()).toEqual([]);
+    expect(runner.calls).toEqual([]);
+  });
+
+  it('keeps the task with its error when the runner refuses, and Resume sends the request again', async () => {
+    let refuse = true;
+    await boot({}, {
+      onSession: (method) => {
+        if (method === 'session.start' && refuse) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'no such folder');
+      },
+    });
+    const { taskId, sessionId } = await createTask();
+    const detail = await get<TaskDetail>(`/tasks/${taskId}`);
+    expect(detail.task.status).toBe('idle');
+    expect(detail.sessions[0]).toMatchObject({ status: 'error', lastError: { code: 'start_failed', message: 'no such folder' } });
+
+    expect(await post(`/sessions/${sessionId}/resume`)).toMatchObject({ status: 502, code: 'session_start_failed' });
+    expect(row(sessionId).status).toBe('error');
+    refuse = false;
+    expect((await post(`/sessions/${sessionId}/messages`, { text: 'And the docs' })).status).toBe(200);
+    expect(messages()).toEqual(['Fix the bug\n\nAnd the docs']);
+    expect(starts().at(-1)).not.toHaveProperty('resume');
+    expect(row(sessionId).status).toBe('running');
+  });
+
+  it('needs a login', async () => {
+    await boot();
+    cookie = '';
+    for (const url of ['/tasks', '/tasks/x/stop', '/sessions/x/messages', '/approvals/x']) expect((await post(url)).status).toBe(401);
+  });
+});
+
+describe('a turn', () => {
+  let ids: Ids;
+  beforeEach(async () => {
+    await boot();
+    ids = await createTask();
+  });
+
+  it('stores every message except deltas, which only go to the browser', async () => {
+    const delta = { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Hi' } };
+    const assistant = { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'Hi' }] } };
+    await play(ids.sessionId, INIT, { type: 'stream_event', event: delta }, assistant, SUCCESS);
+
+    expect(stored(ids.sessionId).map((e) => [e.seq, e.type])).toEqual([[1, 'harness.message'], [2, 'system'], [3, 'assistant'], [4, 'result']]);
+    expect(sent.filter((e) => e.type === 'session.delta')).toEqual([{ type: 'session.delta', sessionId: ids.sessionId, delta }]);
+    expect(sent).toContainEqual({ type: 'session.event', sessionId: ids.sessionId, seq: 3, eventType: 'assistant', payload: assistant });
+    expect(row(ids.sessionId)).toMatchObject({ status: 'idle', sdkSessionId: 'sdk-1' });
+    expect(taskStatus(ids.taskId)).toBe('idle');
+
+    const page = await get<{ events: { seq: number }[]; hasMore: boolean }>(`/sessions/${ids.sessionId}/events?after=2`);
+    expect(page.events.map((e) => e.seq)).toEqual([3, 4]);
+    expect(page.hasMore).toBe(false);
+  });
+
+  it('sends the next message to the open session, also in the middle of a turn', async () => {
+    await play(ids.sessionId, INIT);
+    expect((await post(`/sessions/${ids.sessionId}/messages`, { text: 'Also this' })).status).toBe(200);
+    await play(ids.sessionId, SUCCESS);
+    expect(row(ids.sessionId).status).toBe('idle');
+    // The message came too late for that turn and gets its own.
+    await play(ids.sessionId, INIT);
+    expect(row(ids.sessionId).status).toBe('running');
+    expect(taskStatus(ids.taskId)).toBe('running');
+    expect(messages()).toEqual(['Fix the bug', 'Also this']);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it('shows why a turn failed, and the next message continues', async () => {
+    await play(ids.sessionId, INIT, { type: 'result', subtype: 'error_max_turns', is_error: true, terminal_reason: 'max_turns', errors: ['Reached maximum number of turns (80)'] });
+    const detail = await get<TaskDetail>(`/tasks/${ids.taskId}`);
+    expect(detail.sessions[0]).toMatchObject({ status: 'error', lastError: { code: 'max_turns', message: 'Reached maximum number of turns (80)' } });
+    await post(`/sessions/${ids.sessionId}/messages`, { text: 'Go on' });
+    expect(row(ids.sessionId).status).toBe('running');
+    expect((await get<TaskDetail>(`/tasks/${ids.taskId}`)).sessions[0]!.lastError).toBeNull();
+  });
+
+  it('reports a crash in the middle of a turn, and not one between turns', async () => {
+    await play(ids.sessionId, INIT, SUCCESS);
+    runner.peer.notify('session.ended', { id: ids.sessionId, subtype: 'success', reason: 'error', error: 'killed' });
+    await flush();
+    expect(row(ids.sessionId).status).toBe('idle');
+
+    runner.live.clear();
+    await post(`/sessions/${ids.sessionId}/messages`, { text: 'More' });
+    expect(starts().at(-1)!.resume).toBe('sdk-1');
+    const open = await ask(ids.sessionId);
+    runner.peer.notify('session.ended', { id: ids.sessionId, subtype: null, reason: 'error', error: 'exit code 1' });
+    await flush();
+    expect(row(ids.sessionId).status).toBe('error');
+    expect(ofType(ids.sessionId, 'harness.error')).toEqual([{ code: 'session_crashed', message: 'exit code 1' }]);
+    expect(cards(ids.sessionId)).toEqual([]);
+    expect(open.result).toMatchObject({ behavior: 'deny' });
+  });
+
+  it('turns Claude health red when the login is refused, until a session works again', async () => {
+    const claude = async () => (await h.ctx.health.check()).claude;
+    expect((await claude()).state).toBe('ok');
+    await play(ids.sessionId, INIT, { type: 'assistant', error: 'authentication_failed', message: {} }, { ...SUCCESS, is_error: true, result: 'Please run /login' });
+    expect(await claude()).toMatchObject({ state: 'error', code: 'session_auth_failed', detail: 'Please run /login' });
+    expect((await get<TaskDetail>(`/tasks/${ids.taskId}`)).sessions[0]!.lastError!.code).toBe('auth_failed');
+
+    await post(`/sessions/${ids.sessionId}/resume`);
+    await play(ids.sessionId, INIT, apiError(529, 'Overloaded'));
+    expect((await claude()).code).toBe('session_auth_failed');
+    await post(`/sessions/${ids.sessionId}/resume`);
+    await play(ids.sessionId, INIT, SUCCESS);
+    expect((await claude()).state).toBe('ok');
+  });
+});
+
+describe('resume', () => {
+  let ids: Ids;
+  beforeEach(async () => {
+    await boot();
+    ids = await createTask();
+    await play(ids.sessionId, INIT, SUCCESS);
+  });
+
+  it('reopens a session that the idle timeout closed, with the options it started with', async () => {
+    runner.live.clear();
+    runner.peer.notify('session.ended', { id: ids.sessionId, subtype: 'success', reason: 'idle_timeout', error: null });
+    await flush();
+    expect(row(ids.sessionId).status).toBe('idle');
+
+    const coder = h.ctx.agents.get('coder')!;
+    h.ctx.agents.save('coder', `${coder.content}\nA new instruction.\n`);
+    await post(`/sessions/${ids.sessionId}/messages`, { text: 'Next' });
+    expect(starts()[1]).toEqual({ ...starts()[0], resume: 'sdk-1' });
+    expect(messages()).toEqual(['Fix the bug', 'Next']);
+  });
+
+  it('reopens when the session closed just before the message', async () => {
+    runner.live.clear();
+    await post(`/sessions/${ids.sessionId}/messages`, { text: 'Next' });
+    expect(runner.calls.slice(-3).map((c) => c.method)).toEqual(['session.send', 'session.start', 'session.send']);
+    expect(row(ids.sessionId).status).toBe('running');
+    expect(ofType(ids.sessionId, 'harness.message')).toHaveLength(2);
+  });
+
+  it('changes nothing when the runner is away', async () => {
+    runner.socket.terminate();
+    await waitUntil(() => h.ctx.runner.hello === null);
+    expect(await post(`/sessions/${ids.sessionId}/messages`, { text: 'Next' })).toMatchObject({ status: 503, code: 'runner_offline' });
+    expect(row(ids.sessionId).status).toBe('idle');
+    expect(ofType(ids.sessionId, 'harness.message')).toHaveLength(1);
+  });
+
+  it('has nothing to resume while the session works or is idle', async () => {
+    expect(await post(`/sessions/${ids.sessionId}/resume`)).toMatchObject({ status: 409, code: 'nothing_to_resume' });
+    expect(await post('/sessions/nope/resume')).toMatchObject({ status: 404, code: 'session_not_found' });
+  });
+});
+
+describe('approval cards', () => {
+  let ids: Ids;
+  const SUGGESTED = [{ type: 'addRules', behavior: 'allow', destination: 'localSettings', rules: [{ toolName: 'Bash', ruleContent: 'npm test *' }] }];
+  beforeEach(async () => {
+    await boot();
+    ids = await createTask();
+    await play(ids.sessionId, INIT);
+  });
+
+  it('waits for the user, and allow once runs the call', async () => {
+    const call = await ask(ids.sessionId, { suggestions: SUGGESTED, title: 'Run the tests', defaultToNo: true });
+    expect(row(ids.sessionId).status).toBe('waiting');
+    expect(taskStatus(ids.taskId)).toBe('waiting');
+    const [card] = cards(ids.sessionId);
+    expect(card).toMatchObject({ kind: 'tool', request: { toolName: 'Bash', title: 'Run the tests', alwaysRules: ['Bash(npm test *)'], defaultToNo: true, blockedPath: null } });
+    expect(call.result).toBeNull();
+
+    expect((await answer(card!, tool('allow_once'))).status).toBe(200);
+    expect(call.result).toEqual({ behavior: 'allow' });
+    expect(row(ids.sessionId).status).toBe('running');
+    expect(rules()).toEqual([]);
+    expect(await answer(card!, tool('deny'))).toMatchObject({ status: 409, code: 'approval_already_decided' });
+  });
+
+  it('deny tells the agent what the user said', async () => {
+    const first = await ask(ids.sessionId);
+    await answer(cards(ids.sessionId)[0]!, tool('deny', 'Use pnpm'));
+    expect(first.result).toEqual({ behavior: 'deny', message: 'The user denied this call and said: Use pnpm' });
+  });
+
+  it('keeps waiting until every card is answered', async () => {
+    await ask(ids.sessionId);
+    await ask(ids.sessionId);
+    const [a, b] = cards(ids.sessionId);
+    await answer(a!, tool('allow_once'));
+    expect(row(ids.sessionId).status).toBe('waiting');
+    await answer(b!, tool('allow_once'));
+    expect(row(ids.sessionId).status).toBe('running');
+  });
+
+  it.each([
+    ['the suggested rule', { suggestions: SUGGESTED }, 'Bash(npm test *)', { toolName: 'Bash', ruleContent: 'npm test *' }],
+    ['the exact command', { input: { command: 'node -e "f(1)"' } }, 'Bash(node -e "f\\(1\\)")', { toolName: 'Bash', ruleContent: 'node -e "f(1)"' }],
+    ['the tool name', { toolName: 'mcp__docs__search', input: {} }, 'mcp__docs__search', { toolName: 'mcp__docs__search' }],
+  ])('always stores %s for this agent, applies it to this session and to later ones', async (_name, params, rule, value) => {
+    const call = await ask(ids.sessionId, params);
+    expect((await answer(cards(ids.sessionId)[0]!, tool('allow_always'))).status).toBe(200);
+    expect(rules()).toEqual([{ agent: 'coder', rule, decision: 'allow' }]);
+    expect(call.result).toEqual({
+      behavior: 'allow',
+      updatedPermissions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [value] }],
+    });
+    await createTask();
+    expect(starts()[1]!.allowedTools).toContain(rule);
+    await createTask({ agent: 'assistant' });
+    expect(starts()[2]!.allowedTools).not.toContain(rule);
+  });
+
+  describe.each([
+    ['Bash with a suggestion', { suggestions: SUGGESTED }],
+    ['Bash without one', {}],
+    ['another tool with a suggestion', { toolName: 'WebFetch', input: { url: 'https://a.example' }, suggestions: [{ ...SUGGESTED[0], rules: [{ toolName: 'WebFetch' }] }] }],
+    ['another tool without one', { toolName: 'WebFetch', input: { url: 'https://a.example' } }],
+  ])('suppressAlwaysAllowRule: %s', (_name, params) => {
+    it.each(['allow_once', 'deny'] as const)('refuses always and still takes %s', async (decision) => {
+      const call = await ask(ids.sessionId, { ...params, suppressAlwaysAllowRule: true });
+      const [card] = cards(ids.sessionId);
+      expect(card).toMatchObject({ request: { alwaysRules: null } });
+
+      expect(await answer(card!, tool('allow_always'))).toMatchObject({ status: 400, code: 'always_not_allowed' });
+      expect(cards(ids.sessionId)).toEqual([card]);
+      expect(rules()).toEqual([]);
+      expect(call.result).toBeNull();
+      expect(row(ids.sessionId).status).toBe('waiting');
+
+      expect((await answer(card!, tool(decision))).status).toBe(200);
+      expect(call.result).toMatchObject({ behavior: decision === 'deny' ? 'deny' : 'allow' });
+      expect(call.result).not.toHaveProperty('updatedPermissions');
+      expect(rules()).toEqual([]);
+    });
+  });
+
+  it('never offers always for a command that would turn into other rules', async () => {
+    await ask(ids.sessionId, { input: { command: 'echo "), Write, ("' } });
+    const [card] = cards(ids.sessionId);
+    expect(card).toMatchObject({ request: { alwaysRules: null } });
+    expect(await answer(card!, tool('allow_always'))).toMatchObject({ status: 400, code: 'always_not_allowed' });
+    expect(rules()).toEqual([]);
+  });
+
+  it('answers questions in the form the SDK reads', async () => {
+    const questions = [
+      { question: 'Which?', header: 'W', multiSelect: true, options: [{ label: 'A', description: 'a' }, { label: 'B', description: 'b' }] },
+      { question: 'Name?', header: 'N', multiSelect: false, options: [{ label: 'C', description: 'c' }] },
+    ];
+    const call = await ask(ids.sessionId, { toolName: 'AskUserQuestion', input: { questions } });
+    const [card] = cards(ids.sessionId);
+    expect(card).toMatchObject({ kind: 'question', request: { questions } });
+
+    const give = (answers: Record<string, string[]>) => answer(card!, { kind: 'question', answers });
+    expect(await give({ 'Which?': ['A'] })).toMatchObject({ status: 400, code: 'invalid_answers' });
+    expect(await give({ 'Which?': ['A'], 'Name?': ['C', 'D'] })).toMatchObject({ status: 400, code: 'invalid_answers' });
+    expect(await give({ 'Which?': ['A'], 'Name?': ['C'], 'Other?': ['x'] })).toMatchObject({ status: 400, code: 'invalid_answers' });
+    expect(await answer(card!, tool('allow_once'))).toMatchObject({ status: 400, code: 'wrong_decision_kind' });
+    expect(call.result).toBeNull();
+
+    expect((await give({ 'Which?': ['A', 'B'], 'Name?': ['my own'] })).status).toBe(200);
+    expect(call.result).toEqual({ behavior: 'allow', updatedInput: { questions, answers: { 'Which?': 'A, B', 'Name?': 'my own' } } });
+  });
+
+  it('refuses questions it cannot show', async () => {
+    const call = await ask(ids.sessionId, { toolName: 'AskUserQuestion', input: { questions: 'what?' } });
+    expect(call.result).toMatchObject({ behavior: 'deny' });
+    expect(row(ids.sessionId).status).toBe('running');
+  });
+
+  it('closes the card when the SDK cancels the call, and still answers the request', async () => {
+    const call = await ask(ids.sessionId, { toolUseId: 'toolu_gone' });
+    const [card] = cards(ids.sessionId);
+    runner.peer.notify('permission.cancelled', { id: ids.sessionId, toolUseId: 'toolu_gone' });
+    await flush();
+    expect(call.result).toMatchObject({ behavior: 'deny' });
+    expect(row(ids.sessionId).status).toBe('running');
+    expect(ofType(ids.sessionId, 'harness.not_run')).toEqual([{ toolUseId: 'toolu_gone', toolName: 'Bash' }]);
+    expect(await answer(card!, tool('allow_once'))).toMatchObject({ status: 409, code: 'approval_expired' });
+  });
+
+  it('lets the user send a message while a card waits', async () => {
+    await ask(ids.sessionId);
+    await post(`/sessions/${ids.sessionId}/messages`, { text: 'By the way' });
+    expect(row(ids.sessionId).status).toBe('waiting');
+    expect(cards(ids.sessionId)).toHaveLength(1);
+  });
+});
+
+describe('stop and done', () => {
+  let ids: Ids;
+  beforeEach(async () => {
+    await boot();
+    ids = await createTask();
+    await play(ids.sessionId, INIT);
+  });
+
+  it('interrupts first and only then answers the waiting call', async () => {
+    const order: string[] = [];
+    const receive = runner.peer.receive.bind(runner.peer);
+    runner.peer.receive = async (text) => {
+      order.push((JSON.parse(text) as { method?: string }).method ?? 'answer');
+      await receive(text);
+    };
+    const call = await ask(ids.sessionId);
+    order.length = 0;
+    expect((await post(`/sessions/${ids.sessionId}/interrupt`)).status).toBe(200);
+    expect(order).toEqual(['session.interrupt', 'answer']);
+    expect(call.result).toMatchObject({ behavior: 'deny' });
+    expect(cards(ids.sessionId)).toEqual([]);
+    await play(ids.sessionId, ABORTED);
+    expect(row(ids.sessionId).status).toBe('interrupted');
+    expect(taskStatus(ids.taskId)).toBe('idle');
+    expect(await post(`/sessions/${ids.sessionId}/interrupt`)).toMatchObject({ status: 409, code: 'session_not_running' });
+
+    await post(`/sessions/${ids.sessionId}/resume`);
+    expect(messages().at(-1)).toBe('The session was interrupted. Continue where you left off. Your last Bash call was waiting for approval and did not run.');
+    expect(starts()).toHaveLength(1);
+  });
+
+  it('closes the session when a queued message starts a turn after Stop', async () => {
+    await post(`/sessions/${ids.sessionId}/messages`, { text: 'queued' });
+    await post(`/tasks/${ids.taskId}/stop`);
+    await play(ids.sessionId, ABORTED, INIT);
+    await waitUntil(() => calls('session.close').length === 1);
+    await flush();
+    expect(row(ids.sessionId).status).toBe('interrupted');
+    await post(`/sessions/${ids.sessionId}/messages`, { text: 'Now this' });
+    expect(starts().at(-1)!.resume).toBe('sdk-1');
+  });
+
+  it('keeps a message that follows Stop at once', async () => {
+    await post(`/sessions/${ids.sessionId}/interrupt`);
+    await post(`/sessions/${ids.sessionId}/messages`, { text: 'Do this instead' });
+    await play(ids.sessionId, ABORTED, INIT);
+    expect(row(ids.sessionId).status).toBe('running');
+    expect(calls('session.close')).toEqual([]);
+  });
+
+  it('stops without a runner, and tells it when it is back', async () => {
+    runner.socket.terminate();
+    await waitUntil(() => h.ctx.runner.hello === null);
+    expect((await post(`/tasks/${ids.taskId}/stop`)).status).toBe(200);
+    expect(row(ids.sessionId).status).toBe('interrupted');
+    runner = await connectRunner(h, { liveSessionIds: [ids.sessionId] });
+    const late = await ask(ids.sessionId);
+    expect(late.result).toMatchObject({ behavior: 'deny', interrupt: true });
+    await waitUntil(() => calls('session.close').length === 1);
+  });
+
+  it('closes a task that has stopped, and a message opens it again', async () => {
+    expect(await post(`/tasks/${ids.taskId}/done`)).toMatchObject({ status: 409, code: 'task_active' });
+    expect(await post('/tasks/nope/done')).toMatchObject({ status: 404, code: 'task_not_found' });
+    await play(ids.sessionId, SUCCESS);
+    expect((await post(`/tasks/${ids.taskId}/done`)).status).toBe(200);
+    expect([taskStatus(ids.taskId), row(ids.sessionId).status]).toEqual(['done', 'done']);
+    await waitUntil(() => runner.live.size === 0);
+    await flush();
+    expect(taskStatus(ids.taskId)).toBe('done');
+    await post(`/sessions/${ids.sessionId}/messages`, { text: 'One more thing' });
+    expect([taskStatus(ids.taskId), row(ids.sessionId).status]).toEqual(['running', 'running']);
+  });
+});
+
+describe('restarts', () => {
+  let ids: Ids;
+  beforeEach(async () => {
+    await boot();
+    ids = await createTask();
+    await play(ids.sessionId, INIT);
+  });
+
+  it.each([true, false])('expires a pending approval when the session is gone (app restarts too: %s)', async (app) => {
+    await ask(ids.sessionId);
+    const [card] = cards(ids.sessionId);
+    await restart({ app });
+
+    expect([row(ids.sessionId).status, taskStatus(ids.taskId)]).toEqual(['interrupted', 'idle']);
+    expect(await answer(card!, tool('allow_once'))).toMatchObject({ status: 409, code: 'approval_expired' });
+    expect(ofType(ids.sessionId, 'harness.not_run')).toMatchObject([{ toolName: 'Bash' }]);
+
+    expect((await post(`/sessions/${ids.sessionId}/resume`)).status).toBe(200);
+    expect(starts()).toMatchObject([{ sessionId: ids.sessionId, resume: 'sdk-1' }]);
+    expect(messages()).toEqual(['The session was interrupted. Continue where you left off. Your last Bash call was waiting for approval and did not run.']);
+    expect(ofType(ids.sessionId, 'harness.message').at(-1)).toMatchObject({ origin: 'harness' });
+
+    // The session knows about that call now.
+    await restart();
+    await post(`/sessions/${ids.sessionId}/resume`);
+    expect(messages()).toEqual(['The session was interrupted. Continue where you left off.']);
+  });
+
+  it('keeps the card when only app restarts: the runner asks again about the same call', async () => {
+    const params = { toolUseId: 'toolu_same' };
+    await ask(ids.sessionId, params);
+    const [card] = cards(ids.sessionId);
+    await restart({ app: true, liveSessionIds: [ids.sessionId] });
+    expect(row(ids.sessionId).status).toBe('waiting');
+    // Connected, but the call has not been asked about again.
+    expect(await answer(card!, tool('allow_once'))).toMatchObject({ status: 409, code: 'runner_offline' });
+
+    const again = await ask(ids.sessionId, params);
+    expect(cards(ids.sessionId)).toEqual([card]);
+    expect((await answer(card!, tool('allow_once'))).status).toBe(200);
+    expect(again.result).toEqual({ behavior: 'allow' });
+    expect(calls('session.close')).toEqual([]);
+  });
+
+  it('keeps the card while the runner is away', async () => {
+    await ask(ids.sessionId);
+    const [card] = cards(ids.sessionId);
+    runner.socket.terminate();
+    await waitUntil(() => h.ctx.runner.hello === null);
+    expect((await post(`/approvals/${card!.id}`, tool('allow_once')))).toMatchObject({ status: 409, code: 'runner_offline' });
+    expect(cards(ids.sessionId)).toEqual([card]);
+  });
+
+  it('repeats an answer that was lost with the connection, for the same input only', async () => {
+    const params = { toolUseId: 'toolu_lost' };
+    await ask(ids.sessionId, params);
+    await answer(cards(ids.sessionId)[0]!, tool('allow_once'));
+    await restart({ liveSessionIds: [ids.sessionId] });
+    expect((await ask(ids.sessionId, params)).result).toEqual({ behavior: 'allow' });
+    expect(cards(ids.sessionId)).toEqual([]);
+    expect((await ask(ids.sessionId, { ...params, input: { command: 'rm -rf .' } })).result).toBeNull();
+    expect(cards(ids.sessionId)).toHaveLength(1);
+  });
+
+  it('keeps a budget card, which needs no open session', async () => {
+    h.ctx.budget.raiseCard(ids.sessionId, [{ scope: 'session', capUsd: 1, usedUsd: 1.1 }]);
+    const [card] = cards(ids.sessionId);
+    await restart({ app: true });
+    expect(row(ids.sessionId).status).toBe('waiting');
+    expect(cards(ids.sessionId)).toEqual([card]);
+  });
+
+  it('leaves idle sessions alone and closes sessions nobody expects', async () => {
+    await play(ids.sessionId, SUCCESS);
+    await restart({ liveSessionIds: ['unknown'] });
+    await waitUntil(() => runner.live.size === 0);
+    expect(runner.calls).toEqual([{ method: 'session.close', id: 'unknown' }]);
+    expect(row(ids.sessionId).status).toBe('idle');
+  });
+
+  it('reads the result of a turn that ended while app was away', async () => {
+    await restart({ app: true, liveSessionIds: [ids.sessionId] });
+    await play(ids.sessionId, SUCCESS);
+    runner.peer.notify('session.ended', { id: ids.sessionId, subtype: 'success', reason: 'idle_timeout', error: null });
+    await flush();
+    expect(row(ids.sessionId).status).toBe('idle');
+  });
+});
+
+describe('auth mode changes', () => {
+  it('works out auth again on resume and keeps the rest of the snapshot', async () => {
+    const fetch = fakeFetch({ version: null, models: [], calls: [] }, { [ANTHROPIC_MODELS_URL_FOR_TEST]: () => Response.json({ data: [] }) });
+    await boot({ ...WITH_KEY, fetch });
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT, SUCCESS);
+    const [first] = starts();
+
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    await post(`/sessions/${sessionId}/messages`, { text: 'On the API' });
+    expect(runner.calls.slice(-3).map((c) => c.method)).toEqual(['session.close', 'session.start', 'session.send']);
+    const second = starts()[1]!;
+    const token = second.env.ANTHROPIC_AUTH_TOKEN!;
+    expect(second).toEqual({ ...first, auth: 'gateway', resume: 'sdk-1', env: { ...first!.env, ANTHROPIC_BASE_URL: 'http://app:3001', ANTHROPIC_AUTH_TOKEN: token } });
+    expect(row(sessionId)).toMatchObject({ status: 'running', tokenHash: sha256Hex(token), configJson: { auth: 'gateway' } });
+    await play(sessionId, INIT);
+
+    // The gateway refuses the next request, and the session says why.
+    await h.ctx.settings.update({ 'claude.auth_mode': 'subscription' });
+    const refused = await h.internalServer.inject({ method: 'POST', url: '/v1/messages', headers: { authorization: `Bearer ${token}` }, payload: {} });
+    expect(refused.statusCode).toBe(403);
+    await play(sessionId, { type: 'assistant', error: 'authentication_failed', message: {} }, apiError(403, 'refused'));
+    expect(ofType(sessionId, 'harness.error')).toMatchObject([{ code: 'auth_mode_changed' }]);
+    expect((await h.ctx.health.check()).claude.state).toBe('ok');
+    // Nor is the API key to blame.
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    expect((await h.ctx.health.check()).claude).toMatchObject({ mode: 'api_key', state: 'ok' });
+    await h.ctx.settings.update({ 'claude.auth_mode': 'subscription' });
+
+    await post(`/sessions/${sessionId}/resume`);
+    expect(starts()[2]).toEqual({ ...first, resume: 'sdk-1' });
+    expect(row(sessionId)).toMatchObject({ status: 'running', tokenHash: null, configJson: { auth: 'plan' } });
+  });
+
+  it('changes nothing when there is no API key', async () => {
+    await boot();
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT);
+    await post(`/sessions/${sessionId}/interrupt`);
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    expect(await post(`/sessions/${sessionId}/resume`)).toMatchObject({ status: 400, code: 'api_key_missing' });
+    expect(row(sessionId).status).toBe('interrupted');
+    expect(calls('session.close')).toEqual([]);
+    expect(ofType(sessionId, 'harness.message')).toHaveLength(1);
+  });
+
+  it('lets a turn on the plan finish there', async () => {
+    await boot(WITH_KEY);
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT);
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    await post(`/sessions/${sessionId}/messages`, { text: 'Part of this turn' });
+    expect(starts()).toHaveLength(1);
+    await play(sessionId, SUCCESS);
+    await post(`/sessions/${sessionId}/messages`, { text: 'A new turn' });
+    expect(starts()[1]!.auth).toBe('gateway');
+  });
+});
+
+describe('budget cards', () => {
+  let ids: Ids;
+  let token: string;
+  beforeEach(async () => {
+    await boot(WITH_KEY);
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    ids = await createTask({ budgetUsd: 1 });
+    token = starts()[0]!.env.ANTHROPIC_AUTH_TOKEN!;
+    await play(ids.sessionId, INIT);
+    insertUsage(h, { ...ids, costUsd: 1.2 });
+    const res = await h.internalServer.inject({ method: 'POST', url: '/v1/messages', headers: { authorization: `Bearer ${token}` }, payload: {} });
+    await play(ids.sessionId, apiError(400, res.json().error.message));
+  });
+
+  it('wait through the failed turn, and "add" raises the caps and continues', async () => {
+    expect(row(ids.sessionId).status).toBe('waiting');
+    expect(ofType(ids.sessionId, 'harness.error')).toEqual([]);
+    const [card] = cards(ids.sessionId);
+    expect((await answer(card!, { kind: 'budget', decision: 'add', amountUsd: 1 })).status).toBe(200);
+    expect(messages().at(-1)).toBe('Budget raised. Continue where you left off.');
+    expect(row(ids.sessionId)).toMatchObject({ status: 'running', budgetUsd: 2 });
+    expect(h.ctx.db.select().from(tasks).get()!.budgetCapUsd).toBe(2);
+  });
+
+  it('keep the card and the caps when the runner is away', async () => {
+    const [card] = cards(ids.sessionId);
+    runner.socket.terminate();
+    await waitUntil(() => h.ctx.runner.hello === null);
+    expect(await post(`/approvals/${card!.id}`, { kind: 'budget', decision: 'add', amountUsd: 1 })).toMatchObject({ status: 409, code: 'runner_offline' });
+    expect(cards(ids.sessionId)).toEqual([card]);
+    expect(row(ids.sessionId)).toMatchObject({ status: 'waiting', budgetUsd: 1 });
+  });
+
+  it('"stop" interrupts', async () => {
+    await answer(cards(ids.sessionId)[0]!, { kind: 'budget', decision: 'stop' });
+    expect([row(ids.sessionId).status, taskStatus(ids.taskId)]).toEqual(['interrupted', 'idle']);
+    expect(h.ctx.db.select().from(approvals).get()!.decisionJson).toEqual({ kind: 'budget', decision: 'stop' });
+  });
+
+  it.each(['messages', 'resume'])('close on %s, and the gateway checks again', async (action) => {
+    const [card] = cards(ids.sessionId);
+    expect((await post(`/sessions/${ids.sessionId}/${action}`, action === 'messages' ? { text: 'Go' } : {})).status).toBe(200);
+    expect(cards(ids.sessionId)).toEqual([]);
+    expect(row(ids.sessionId).status).toBe('running');
+    await h.internalServer.inject({ method: 'POST', url: '/v1/messages', headers: { authorization: `Bearer ${token}` }, payload: {} });
+    expect(cards(ids.sessionId)).toHaveLength(1);
+    expect(cards(ids.sessionId)[0]!.id).not.toBe(card!.id);
+  });
+});

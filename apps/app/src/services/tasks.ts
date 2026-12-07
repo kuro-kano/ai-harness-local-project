@@ -1,17 +1,21 @@
 import { asc, desc, eq, sql } from 'drizzle-orm';
+import { HARNESS_EVENT, SessionError } from '@harness/shared';
 import type { SessionDto, TaskDetail, TaskListItem } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
 import type { ApprovalsService } from './approvals.ts';
+import type { SessionEventsService } from './session-events.ts';
 
-/** Read side of tasks for the rail and the Task view. Creating tasks starts in P1. */
+/** Read side of tasks for the rail and the Task view. SessionManager creates and changes them. */
 export class TasksService {
   readonly #db: Db;
   readonly #approvals: Pick<ApprovalsService, 'pendingForTask'>;
+  readonly #events: Pick<SessionEventsService, 'last'>;
 
-  constructor(db: Db, approvals: Pick<ApprovalsService, 'pendingForTask'>) {
+  constructor(db: Db, approvals: Pick<ApprovalsService, 'pendingForTask'>, events: Pick<SessionEventsService, 'last'>) {
     this.#db = db;
     this.#approvals = approvals;
+    this.#events = events;
   }
 
   list(limit = 100): TaskListItem[] {
@@ -66,8 +70,7 @@ export class TasksService {
       budgetUsd: s.budgetUsd,
       costUsd,
       createdAt: s.createdAt,
-      // Filled by the session core (P1 step 5).
-      lastError: null,
+      lastError: s.status === 'error' ? this.#lastError(s.id) : null,
     }));
 
     const plan = this.#db
@@ -101,5 +104,9 @@ export class TasksService {
       plan: plan ?? null,
       costUsd: total?.cost ?? 0,
     };
+  }
+
+  #lastError(sessionId: string): SessionError | null {
+    return SessionError.safeParse(this.#events.last(sessionId, HARNESS_EVENT.error)?.payload).data ?? null;
   }
 }

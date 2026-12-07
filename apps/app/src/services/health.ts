@@ -32,6 +32,8 @@ export class HealthService {
   readonly #now: () => number;
   #cache: { at: number; mode: AuthMode; value: HealthResponse } | null = null;
   #inflight: Promise<HealthResponse> | null = null;
+  /** Modes whose last real session was refused, with the reason. */
+  readonly #refused = new Map<AuthMode, string>();
 
   constructor(deps: Deps) {
     this.#deps = deps;
@@ -42,7 +44,21 @@ export class HealthService {
     });
   }
 
+  /** A real Claude session could log in, or could not (`refusal` says why). */
+  reportSession(mode: AuthMode, refusal: string | null): void {
+    if (refusal === null) this.#refused.delete(mode);
+    else this.#refused.set(mode, refusal);
+  }
+
   async check(options: { force?: boolean } = {}): Promise<HealthResponse> {
+    const value = await this.#probe(options);
+    const refusal = this.#refused.get(value.claude.mode);
+    // A problem the checks can see themselves is the more useful one to show.
+    if (refusal === undefined || value.claude.state === 'error') return value;
+    return { ...value, claude: { ...value.claude, state: 'error', code: 'session_auth_failed', detail: refusal } };
+  }
+
+  async #probe(options: { force?: boolean }): Promise<HealthResponse> {
     const mode = this.#deps.settings.get('claude.auth_mode');
     const cached = this.#cache;
     if (!options.force && cached && cached.mode === mode && this.#now() - cached.at < HEALTH_CACHE_MS) {

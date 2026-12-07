@@ -214,6 +214,37 @@ export const SessionEventDto = z.object({
 });
 export type SessionEventDto = z.infer<typeof SessionEventDto>;
 
+/** Events app writes itself, next to the SDK's messages (whose types have no dot). */
+export const HARNESS_EVENT = {
+  /** Text sent to the session: by the user, or by the harness (resume, budget raised). */
+  message: 'harness.message',
+  /** Why the session went to `error`. */
+  error: 'harness.error',
+  /** A call whose card closed without an answer. */
+  notRun: 'harness.not_run',
+} as const;
+export const HarnessMessageEvent = z.object({ text: z.string(), origin: z.enum(['user', 'harness']) });
+export type HarnessMessageEvent = z.infer<typeof HarnessMessageEvent>;
+export const HarnessNotRunEvent = z.object({ toolUseId: z.string(), toolName: z.string() });
+export type HarnessNotRunEvent = z.infer<typeof HarnessNotRunEvent>;
+
+export const SessionErrorCode = z.enum([
+  /** The runner refused or failed to open the session. */
+  'start_failed',
+  /** The login or API key was refused. */
+  'auth_failed',
+  /** Claude auth changed to subscription while the session used the gateway. */
+  'auth_mode_changed',
+  'max_turns',
+  'api_error',
+  'execution_error',
+  /** Claude Code ended in the middle of a turn. */
+  'session_crashed',
+]);
+export type SessionErrorCode = z.infer<typeof SessionErrorCode>;
+export const SessionError = z.object({ code: SessionErrorCode, message: z.string() });
+export type SessionError = z.infer<typeof SessionError>;
+
 export const SessionEventsResponse = z.object({
   events: z.array(SessionEventDto),
   /** True when the answer was cut; ask again with `after` = the last seq. */
@@ -249,7 +280,7 @@ export const SessionDto = z.object({
   costUsd: z.number(),
   createdAt: z.number(),
   /** Why the session is in `error`. `code` picks the Thai copy; `message` is the English detail. */
-  lastError: z.object({ code: z.string(), message: z.string() }).nullable(),
+  lastError: SessionError.nullable(),
 });
 export type SessionDto = z.infer<typeof SessionDto>;
 

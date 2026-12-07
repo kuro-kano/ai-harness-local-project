@@ -13,9 +13,9 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
   - [x] Once the contract test has run, update DESIGN.md with the real results: the D3 allowlist, the `/proc` measurement and the contract-test column of the SDK table. Replace every "not measured yet" note.
 - [x] Step 4. AGENT.md loader and option mapping
   - [x] Ollama sessions, and only those, get `API_FORCE_IDLE_TIMEOUT=0` in their env. Test it for Ollama and for Claude in both auth modes.
-- [ ] Step 5. Session core
-  - [ ] `suppressAlwaysAllowRule`: store the card with `alwaysRules: null`. `POST /api/approvals/:id` with `allow_always` answers 400 `always_not_allowed`, and the fallback rule (exact Bash command or tool name) is never built for it.
-  - [ ] Approval test for that case, with and without SDK suggestions, for Bash and another tool: 400, the card still pending, no `permission_rules` row, nothing sent to the runner; `allow_once` and `deny` still work.
+- [x] Step 5. Session core
+  - [x] `suppressAlwaysAllowRule`: store the card with `alwaysRules: null`. `POST /api/approvals/:id` with `allow_always` answers 400 `always_not_allowed`, and the fallback rule (exact Bash command or tool name) is never built for it.
+  - [x] Approval test for that case, with and without SDK suggestions, for Bash and another tool: 400, the card still pending, no `permission_rules` row, nothing sent to the runner; `allow_once` and `deny` still work.
 - [ ] Step 6. Subscription ledger, caps and plan limits
 - [ ] Step 7. Workspace scan
 - [ ] Step 8. UI
@@ -30,7 +30,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 ## Now
 
 - In progress: none.
-- Next: step 5 (session core).
+- Next: step 6 (subscription ledger, caps and plan limits).
 
 ## Stop points
 
@@ -151,3 +151,27 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The other six were checked: none had an unscoped file tool in `allow`, so none changed. A test now fails if a seeded agent gets one, in any mode.
   - Contract test with the researcher's real options: Read, Grep and Write work inside the workspace without `canUseTool`. A transcript, another workspace, `..`, a symlink that leads out, Glob, Grep and Write outside are denied; Read refuses `/proc` files by itself.
   - Checked by hand: the reviewer's `Bash(git diff *)` does not reach outside files either (`--no-index`, `--output`). Its `Bash(npm test *)` still runs code from the repository, as step 3 measured.
+
+### Step 5
+- Files, app: `src/sessions/manager.ts`, `src/sessions/calls.ts`, `src/sessions/messages.ts`, `src/sessions/always-rules.ts`, `src/routes/sessions.ts`, `src/services/session-events.ts`, `src/services/session-status.ts`, `src/services/permission-rules.ts` (new); `src/config.ts` and `Dockerfile` (`GATEWAY_URL`), `src/context.ts`, `src/harness.ts`, `src/routes/api.ts`, `src/services/approvals.ts`, `budget.ts`, `health.ts`, `runner-hub.ts`, `tasks.ts`, `workspaces.ts` (`scan()`, without the endpoint); tests `sessions.test.ts`, `session-messages.test.ts` (new), `helpers.ts`.
+- Files, shared: `src/permission-rule.ts` (new), `src/agent.ts`, `src/session-config.ts`, `src/api.ts`, `src/index.ts`; test `permission-rule.test.ts` (new).
+- Files, other: runner `test/contract.test.ts`, `test/fake-anthropic.ts`; `docs/DESIGN.md` ("การ์ด approval", Stop, rows 7 to 9, 11 and 12 of the SDK table).
+- Tests: typecheck, lint and build pass; 485 tests pass, 21 of them contract tests. Once by hand, real app, real runner and real CLI with only the API faked: "always", a kill with a card pending, resume in the other auth mode, a cost in the ledger. Nothing has run against the real Anthropic API or a real Ollama.
+- `SessionDto.lastError` is now real.
+- Decisions made on the way:
+  - "Always" is also not offered when no rule can mean this exact command: a rule Claude Code would split into several (`Bash(echo "), Write, (")` allows Write everywhere, measured), and a Bash command with `*` for which the SDK suggests no rule. AGENT.md and `session.start` refuse rules that split, too.
+  - Creating a task writes nothing until the checks and the scan have passed. If the runner then refuses the start, the task stays with `start_failed`, and Resume sends the request again.
+  - A message or Resume that fails changes nothing: not the status, not the cards, not the transcript. Runner away: 503 `runner_offline`; for a card: 409, as DESIGN.md says.
+  - Stop works without a runner. The runner's next hello lists the session, and app closes it.
+  - A message sent in the middle of a plan turn joins that turn, even after a change to api_key. The next turn goes through the gateway.
+  - An answer that was lost with the connection is repeated when the runner asks again about the same call with the same input.
+  - Done answers 409 `task_active` while a session works or waits. A later message opens the task again.
+  - App's own events are `harness.message`, `harness.error` and `harness.not_run`. The session budget is never above the task's.
+- Open question for the user: "always" on a Write or Edit card. The SDK suggests a mode (`acceptEdits`) or a directory there, not a rule, so the rule from DESIGN.md applies and the bare tool name is stored. `Write` then also covers paths outside the workspace (step 4). `Edit(./**)` would keep it inside, and works for the running session (checked by hand). Nothing can press "always" before the UI of step 8, so decide before then.
+- Left for step 6: the usage tracker needs each `stream_event` and message of plan sessions; `SessionManager.event()` is the place. Setting `limited` from a rejected limit, its resume message and the auto-resume timers. The statuses already keep `limited` over a failed result.
+- Left for step 7: `GET /api/workspaces/:name/scan` and saving `tree_hash`.
+- Known limits:
+  - With a wrong API key, a gateway session stays `running` for about 3 minutes while Claude Code retries the 401, and only then shows the error.
+  - A message that was still queued when the user pressed Stop is in the transcript, but the agent may never read it.
+  - If the runner dies between a session's first `init` and the first write of its transcript, Resume fails with "No conversation found".
+  - `DesignSync` is in the `claude_code` tool preset and not in the always-denied list of DESIGN.md. Not decided yet.

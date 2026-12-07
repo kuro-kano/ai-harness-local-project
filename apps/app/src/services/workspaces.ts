@@ -1,6 +1,6 @@
 import { asc, eq } from 'drizzle-orm';
 import { RPC_ERROR, RpcError, WorkspaceName } from '@harness/shared';
-import type { CreateWorkspaceResponse, WorkspaceDto } from '@harness/shared';
+import type { CreateWorkspaceResponse, WorkspaceDto, WorkspaceScanResult } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { workspaces } from '../db/schema.ts';
 import { HttpError } from '../http-error.ts';
@@ -34,15 +34,9 @@ export class WorkspacesService {
     const parsedName = WorkspaceName.safeParse(name);
     if (!parsedName.success) throw new HttpError(400, 'invalid_workspace_name', parsedName.error.issues[0]?.message ?? 'Invalid name');
 
-    let result;
-    try {
-      result = await this.#runner.request('workspace.create', { name: parsedName.data }, { timeoutMs: 60_000 });
-    } catch (error) {
-      if (error instanceof RpcError && error.code === RPC_ERROR.NOT_CONNECTED) {
-        throw new HttpError(503, 'runner_offline', 'The runner is not connected, so the folder cannot be created.');
-      }
-      throw new HttpError(502, 'runner_failed', error instanceof Error ? error.message : String(error));
-    }
+    const result = await this.#runner
+      .request('workspace.create', { name: parsedName.data }, { timeoutMs: 60_000 })
+      .catch(throwRunnerError);
 
     const now = Date.now();
     const existing = this.#db.select().from(workspaces).where(eq(workspaces.name, result.name)).get();
@@ -51,4 +45,16 @@ export class WorkspacesService {
       : this.#db.insert(workspaces).values({ id: newId(), name: result.name, updatedAt: now }).returning().get();
     return { workspace: toDto(row), created: result.created, gitInitialized: result.gitInitialized };
   }
+
+  /** The files and CLAUDE.md of a workspace, read by the runner. */
+  async scan(name: string): Promise<WorkspaceScanResult> {
+    return this.#runner.request('workspace.scan', { name }, { timeoutMs: 60_000 }).catch(throwRunnerError);
+  }
+}
+
+function throwRunnerError(error: unknown): never {
+  if (error instanceof RpcError && error.code === RPC_ERROR.NOT_CONNECTED) {
+    throw new HttpError(503, 'runner_offline', 'The runner is not connected.');
+  }
+  throw new HttpError(502, 'runner_failed', error instanceof Error ? error.message : String(error));
 }

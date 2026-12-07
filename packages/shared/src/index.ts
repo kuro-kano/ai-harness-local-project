@@ -1,5 +1,6 @@
 export * from './enums.ts';
 export * from './plan.ts';
+export * from './permission-rule.ts';
 export * from './agent.ts';
 export * from './models.ts';
 export * from './usage.ts';

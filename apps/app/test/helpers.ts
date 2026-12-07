@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pino } from 'pino';
 import type { WebSocket } from 'ws';
-import { JsonRpcPeer, RUNNER_CHANNEL_PATH, appApi, runnerApi } from '@harness/shared';
-import type { AppApi, AuthStatusResult, RunnerApi, WorkspaceCreateResult, WsEvent } from '@harness/shared';
+import { JsonRpcPeer, RPC_ERROR, RUNNER_CHANNEL_PATH, RpcError, appApi, runnerApi } from '@harness/shared';
+import type { AppApi, AuthStatusResult, RunnerApi, SessionConfig, WorkspaceCreateResult, WsEvent } from '@harness/shared';
 import type { AppConfig } from '../src/config.ts';
 import { createHarness } from '../src/harness.ts';
 import type { Harness } from '../src/harness.ts';
@@ -40,6 +40,7 @@ export function testConfig(root: string, overrides: Partial<AppConfig> = {}): Ap
     port: 0,
     internalHost: '127.0.0.1',
     internalPort: 0,
+    gatewayUrl: 'http://app:3001',
     dataDir: path.join(root, 'data'),
     configDir: path.join(root, 'config'),
     agentsDir: path.join(root, 'agents'),
@@ -84,9 +85,17 @@ export type TestHarness = Harness & {
 };
 
 export async function startHarness(
-  options: { config?: Partial<AppConfig>; ollama?: Partial<FakeOllama>; fetch?: typeof fetch; heartbeatMs?: number; now?: () => Date } = {},
+  options: {
+    config?: Partial<AppConfig>;
+    ollama?: Partial<FakeOllama>;
+    fetch?: typeof fetch;
+    heartbeatMs?: number;
+    now?: () => Date;
+    /** The folder of an earlier harness that was closed: app restarts on the same data. */
+    root?: string;
+  } = {},
 ): Promise<TestHarness> {
-  const { dir, cleanup } = tempDir();
+  const { dir, cleanup } = options.root ? { dir: options.root, cleanup: () => rmSync(options.root!, { recursive: true, force: true }) } : tempDir();
   const ollama: FakeOllama = { version: '0.14.2', models: [], calls: [], ...options.ollama };
   const harness = await createHarness(testConfig(dir, options.config), {
     log: silentLogger(),
@@ -129,9 +138,21 @@ export type FakeRunnerOptions = {
   /** Send runner.hello after connecting (default true). */
   hello?: boolean;
   runnerVersion?: string;
+  liveSessionIds?: string[];
+  claudeMd?: string;
+  /** Runs before session.* requests are answered; throw to refuse one. */
+  onSession?: (method: SessionCall['method'], id: string) => void | Promise<void>;
 };
 
+export type SessionCall =
+  | { method: 'session.start'; id: string; config: SessionConfig }
+  | { method: 'session.send'; id: string; message: string }
+  | { method: 'session.interrupt' | 'session.close'; id: string };
+
 export type FakeRunner = {
+  /** session.* requests in the order they came. */
+  calls: SessionCall[];
+  live: Set<string>;
   socket: WebSocket;
   peer: JsonRpcPeer<RunnerApi, AppApi>;
   /** Resolves with the close code the app sent (or the socket ended with). */
@@ -152,7 +173,7 @@ export const OAUTH_STATUS: AuthStatusResult = {
  */
 export async function connectRunner(h: Harness, options: FakeRunnerOptions = {}): Promise<FakeRunner> {
   await h.internalServer.ready();
-  const runner = { authStatusCalls: 0 } as FakeRunner;
+  const runner = { authStatusCalls: 0, calls: [], live: new Set(options.liveSessionIds) } as unknown as FakeRunner;
   const socket = await h.internalServer.injectWS(
     RUNNER_CHANNEL_PATH,
     { headers: { authorization: `Bearer ${options.secret ?? TEST_RUNNER_SECRET}` } },
@@ -168,6 +189,33 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
             ? options.workspaceCreate(name)
             : { name, path: `/workspaces/${name}`, created: true, gitInitialized: true },
         );
+        peer.handle('workspace.scan', ({ name }) => ({
+          name,
+          files: ['a.txt'],
+          truncated: false,
+          treeHash: 'hash',
+          claudeMd: options.claudeMd ?? null,
+          claudeMdTruncated: false,
+        }));
+        const take = async (call: SessionCall) => {
+          runner.calls.push(call);
+          await options.onSession?.(call.method, call.id);
+          if (call.method !== 'session.start' && !runner.live.has(call.id)) throw new RpcError(RPC_ERROR.SESSION_NOT_LIVE, 'not open');
+          return { ok: true } as const;
+        };
+        peer.handle('session.start', async ({ config }) => {
+          const ok = await take({ method: 'session.start', id: config.sessionId, config });
+          runner.live.add(config.sessionId);
+          return ok;
+        });
+        peer.handle('session.send', ({ id, message }) => take({ method: 'session.send', id, message }));
+        peer.handle('session.interrupt', ({ id }) => take({ method: 'session.interrupt', id }));
+        peer.handle('session.close', async ({ id }) => {
+          const ok = await take({ method: 'session.close', id });
+          runner.live.delete(id);
+          peer.notify('session.ended', { id, subtype: null, reason: 'closed', error: null });
+          return ok;
+        });
         ws.on('message', (data: Buffer) => void peer.receive(data.toString('utf8')));
         runner.peer = peer;
         runner.closed = new Promise((resolve) => {
@@ -182,13 +230,12 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
   runner.socket = socket;
   if (options.hello ?? true) {
     runner.peer.notify('runner.hello', {
-      liveSessionIds: [],
+      liveSessionIds: [...runner.live],
       runnerVersion: options.runnerVersion ?? '0.0.0-test',
       sdkVersion: '0.0.0-sdk',
       workspacesDir: '/workspaces',
     });
-    const version = options.runnerVersion ?? '0.0.0-test';
-    await waitUntil(() => h.ctx.runner.status.runnerVersion === version);
+    await waitUntil(() => h.ctx.runner.hello !== null);
   }
   return runner;
 }

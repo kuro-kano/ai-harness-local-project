@@ -14,6 +14,7 @@ import type { SettingsService } from './services/settings.ts';
 import type { TasksService } from './services/tasks.ts';
 import type { UsageService } from './services/usage.ts';
 import type { WorkspacesService } from './services/workspaces.ts';
+import type { SessionManager } from './sessions/manager.ts';
 
 /** Everything the servers and routes need, built once in createHarness(). */
 export type AppContext = {
@@ -33,6 +34,7 @@ export type AppContext = {
   usage: UsageService;
   approvals: ApprovalsService;
   budget: BudgetService;
+  sessions: SessionManager;
   /** For calls to model providers; tests pass a fake. */
   fetch: typeof fetch;
 };

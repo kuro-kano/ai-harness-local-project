@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { canAddBudget } from '@harness/shared';
 import type { ApprovalDecision, BudgetApprovalRequest, PendingApproval, SessionStatus } from '@harness/shared';
 import type { Db } from '../db/client.ts';
@@ -6,11 +6,13 @@ import { sessions, tasks } from '../db/schema.ts';
 import { HttpError } from '../http-error.ts';
 import type { ApprovalsService } from './approvals.ts';
 import type { EventsHub } from './events-hub.ts';
+import type { SessionStatusService } from './session-status.ts';
 import type { SettingsService } from './settings.ts';
 import type { UsageService } from './usage.ts';
 
 export type ExceededCap = BudgetApprovalRequest['exceeded'][number];
 type BudgetDecision = Extract<ApprovalDecision, { kind: 'budget' }>;
+type BudgetCard = Extract<PendingApproval, { kind: 'budget' }>;
 
 /** Sessions that may still be working. A request from any other one gets no card: the user already ended it. */
 const OPEN: readonly SessionStatus[] = ['running', 'idle', 'waiting'];
@@ -27,6 +29,7 @@ export type BudgetDeps = {
   settings: Pick<SettingsService, 'get'>;
   usage: Pick<UsageService, 'sessionTotal' | 'taskTotal' | 'dayTotal'>;
   approvals: ApprovalsService;
+  status: SessionStatusService;
   events: Pick<EventsHub, 'broadcast'>;
 };
 
@@ -70,7 +73,7 @@ export class BudgetService {
    * budget card, so a second breach updates it.
    */
   raiseCard(sessionId: string, exceeded: ExceededCap[]): void {
-    const { db, approvals } = this.#deps;
+    const { db, approvals, status } = this.#deps;
     db.transaction(() => {
       const session = db.select().from(sessions).where(eq(sessions.id, sessionId)).get();
       if (!session || !OPEN.includes(session.status)) return;
@@ -80,8 +83,7 @@ export class BudgetService {
       if (!card) approvals.create(sessionId, 'budget', request);
       else if (JSON.stringify(card.request) !== JSON.stringify(request)) approvals.updateRequest<'budget'>(card, request);
 
-      this.#setSessionStatus(sessionId, session.taskId, 'waiting');
-      this.#setTaskStatus(session.taskId, 'waiting');
+      status.set(sessionId, 'waiting');
     });
   }
 
@@ -89,27 +91,13 @@ export class BudgetService {
    * The user's answer. "add" raises every cap on the card by the amount; the caller then
    * sends BUDGET_RAISED_MESSAGE to the session. "stop" ends the wait.
    */
-  decide(card: Extract<PendingApproval, { kind: 'budget' }>, decision: BudgetDecision): void {
-    const { db, approvals } = this.#deps;
-    if (decision.decision === 'add' && !canAddBudget(card.request)) {
-      throw new HttpError(400, 'budget_add_not_allowed', 'The daily budget is raised in Settings, not on a card.');
-    }
+  decide(card: BudgetCard, decision: BudgetDecision): void {
+    const { db, approvals, status } = this.#deps;
+    if (decision.decision === 'add') requireAddable(card);
     db.transaction(() => {
       approvals.resolve(card.id, decision);
       if (decision.decision === 'stop') {
-        this.#setSessionStatus(card.sessionId, card.taskId, 'interrupted');
-        const others = db
-          .select({ id: sessions.id })
-          .from(sessions)
-          .where(
-            and(
-              eq(sessions.taskId, card.taskId),
-              ne(sessions.id, card.sessionId),
-              inArray(sessions.status, ['queued', 'running', 'waiting', 'limited']),
-            ),
-          )
-          .get();
-        if (!others) this.#setTaskStatus(card.taskId, 'idle');
+        status.set(card.sessionId, 'interrupted');
         return;
       }
       for (const { scope } of card.request.exceeded) {
@@ -129,24 +117,11 @@ export class BudgetService {
       this.#deps.events.broadcast({ type: 'task.updated', taskId: card.taskId });
     });
   }
+}
 
-  #setSessionStatus(sessionId: string, taskId: string, status: 'waiting' | 'interrupted'): void {
-    const { changes } = this.#deps.db
-      .update(sessions)
-      .set({ status })
-      .where(and(eq(sessions.id, sessionId), ne(sessions.status, status)))
-      .run();
-    if (changes > 0) this.#deps.events.broadcast({ type: 'session.updated', taskId, sessionId });
-  }
-
-  #setTaskStatus(taskId: string, status: 'waiting' | 'idle'): void {
-    const { changes } = this.#deps.db
-      .update(tasks)
-      .set({ status })
-      .where(and(eq(tasks.id, taskId), ne(tasks.status, status)))
-      .run();
-    if (changes > 0) this.#deps.events.broadcast({ type: 'task.updated', taskId });
-  }
+export function requireAddable(card: BudgetCard): void {
+  if (canAddBudget(card.request)) return;
+  throw new HttpError(400, 'budget_add_not_allowed', 'The daily budget is raised in Settings, not on a card.');
 }
 
 /** Sent to the session after "add $X and continue". */

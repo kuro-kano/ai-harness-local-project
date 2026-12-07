@@ -16,11 +16,16 @@ import { HealthService } from './services/health.ts';
 import { McpService } from './services/mcp.ts';
 import { ModelsService } from './services/models.ts';
 import { OllamaClient } from './services/ollama.ts';
+import { PermissionRulesService } from './services/permission-rules.ts';
 import { RunnerHub } from './services/runner-hub.ts';
+import { SessionEventsService } from './services/session-events.ts';
+import { SessionStatusService } from './services/session-status.ts';
 import { SettingsService } from './services/settings.ts';
 import { TasksService } from './services/tasks.ts';
 import { UsageService } from './services/usage.ts';
 import { WorkspacesService } from './services/workspaces.ts';
+import { Calls } from './sessions/calls.ts';
+import { SessionManager } from './sessions/manager.ts';
 
 export type Harness = {
   ctx: AppContext;
@@ -63,6 +68,32 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
   const events = new EventsHub();
   const usage = new UsageService({ db, settings, models, events, log: log.child({ service: 'usage' }), now: options.now });
   const approvals = new ApprovalsService({ db, events, log: log.child({ service: 'approvals' }), now: options.now });
+  const status = new SessionStatusService(db, events);
+  const sessionEvents = new SessionEventsService(db, events);
+  const rules = new PermissionRulesService(db);
+  const health = new HealthService({ config, settings, runner, ollama, fetch: options.fetch });
+  const workspaces = new WorkspacesService(db, runner);
+  const budget = new BudgetService({ db, settings, usage, approvals, status, events });
+  const sessions = new SessionManager({
+    config,
+    db,
+    log: log.child({ service: 'sessions' }),
+    settings,
+    models,
+    mcp,
+    agents,
+    workspaces,
+    runner,
+    hub: events,
+    events: sessionEvents,
+    status,
+    approvals,
+    calls: new Calls({ db, approvals, events: sessionEvents, rules }),
+    rules,
+    budget,
+    health,
+  });
+  runner.serve(sessions);
   const ctx: AppContext = {
     config,
     log,
@@ -74,12 +105,13 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     runner,
     events,
     ollama,
-    health: new HealthService({ config, settings, runner, ollama, fetch: options.fetch }),
-    workspaces: new WorkspacesService(db, runner),
-    tasks: new TasksService(db, approvals),
+    health,
+    workspaces,
+    tasks: new TasksService(db, approvals, sessionEvents),
     usage,
     approvals,
-    budget: new BudgetService({ db, settings, usage, approvals, events }),
+    budget,
+    sessions,
     fetch: options.fetch ?? globalThis.fetch,
   };
 

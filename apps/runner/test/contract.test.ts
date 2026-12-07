@@ -13,7 +13,9 @@ import type { ApiMessage } from './fake-anthropic.ts';
 // The real seed and the real mapping, so this proves what a session gets and not a copy of it.
 import { parseAgent } from '../../app/src/agents/parse.ts';
 import { DEFAULT_AGENTS_DIR } from '../../app/src/agents/seed.ts';
+import { alwaysRules } from '../../app/src/sessions/always-rules.ts';
 import { buildSessionConfig, buildSnapshot } from '../../app/src/sessions/config-builder.ts';
+import { turnOutcome } from '../../app/src/sessions/messages.ts';
 import { fakeApp, until } from './fake-app.ts';
 import type { AppPeer } from './fake-app.ts';
 
@@ -401,5 +403,66 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     const repaired = history.flatMap(blocksOf).find((b) => b.type === 'tool_result' && b.tool_use_id === toolUseId);
     const repair = repaired ? `answered with ${JSON.stringify({ is_error: repaired.is_error, content: repaired.content })}` : 'removed';
     console.info(`[contract] runner killed ${how}: the pending tool_use was ${repair}`);
+  });
+
+  it('every turn starts with system/init, and a queued message still gets its turn after an interrupt', async () => {
+    await startSession('queued');
+    const signals = () => messages('queued').flatMap((m) => (m.subtype === 'init' ? ['init'] : m.type === 'result' ? [turnOutcome(m, false).kind] : []));
+    await turn('queued', 'one');
+    await peer().request('session.send', { id: 'queued', message: bash('node -e 1') });
+    await waitFor(() => asksFor('queued').length === 1, 'no approval request');
+    await peer().request('session.send', { id: 'queued', message: 'queued behind the approval' });
+    await peer().request('session.interrupt', { id: 'queued' });
+    await waitFor(() => signals().length === 6, 'the queued message did not run');
+    // This is why app closes a stopped session when it starts another turn.
+    expect(signals()).toEqual(['init', 'success', 'init', 'aborted', 'init', 'success']);
+  });
+
+  it('failed API calls end the turn in the way app reads them, and the session can go on', async () => {
+    await startSession('failures', { auth: 'gateway' });
+    await startSession('failures-plan');
+    const failWith = async (status: number, message: string, id = 'failures') => {
+      const before = messages(id).length;
+      await peer().request('session.send', { id, message: `FAIL ${status} ${message}` });
+      await waitFor(() => messages(id).slice(before).some((m) => m.type === 'result'), `no result for ${status}`);
+      const seen = messages(id).slice(before) as (SdkMessage & { error?: string })[];
+      return turnOutcome(seen.at(-1)!, seen.some((m) => m.type === 'assistant' && m.error === 'authentication_failed'));
+    };
+    expect(await failWith(400, 'HARNESS_BUDGET_EXCEEDED: session budget')).toEqual({ kind: 'budget' });
+    expect(await failWith(403, 'not on the gateway')).toMatchObject({ kind: 'error', code: 'auth_failed', status: 403 });
+    // On the gateway Claude Code retries a 401 for about 3 minutes first (measured: 179 s).
+    expect(await failWith(401, 'bad token', 'failures-plan')).toMatchObject({ kind: 'error', code: 'auth_failed', status: 401 });
+    expect(await failWith(404, 'no such model')).toMatchObject({ kind: 'error', code: 'api_error', status: 404 });
+    await turn('failures', 'WORK');
+  });
+
+  it('a rule from "always" lets the same call through in a later session and nothing else', async () => {
+    const commands = ['npm init -y', 'node -e "console.log(1, 2)"', `node -e 'console.log("a\\\\b")'`, 'echo $(node -e 1)'];
+    const deny = (): PermissionResult => ({ behavior: 'deny', message: 'No.' });
+    await startSession('always-ask');
+    for (const command of commands) await turn('always-ask', bash(command), deny);
+    const rules = asksFor('always-ask').map((a) => alwaysRules(a.params));
+    expect(rules).toEqual([['Bash(npm init *)'], [expect.any(String)], [expect.any(String)], ['Bash(echo $\\(node -e 1\\))']]);
+
+    await startSession('always-later', { allowedTools: rules.flatMap((r) => r!) });
+    for (const command of commands) await turn('always-later', bash(command), deny);
+    expect(asksFor('always-later')).toEqual([]);
+    await turn('always-later', bash('node -e "process.exit(0)"'), deny);
+    expect(asksFor('always-later')).toHaveLength(1);
+  });
+
+  it('a rule that Claude Code would split into several never starts a session', async () => {
+    await expect(startSession('split', { allowedTools: ['Bash(echo "), Write, (")'] })).rejects.toThrow('Invalid params');
+  });
+
+  it('AskUserQuestion reads one string per question', async () => {
+    await startSession('question');
+    const options = [{ label: 'A', description: 'a' }, { label: 'B', description: 'b' }];
+    const questions = [{ question: 'Which?', header: 'Which', multiSelect: true, options }];
+    await turn('question', call('AskUserQuestion', { questions }), (params) => ({
+      behavior: 'allow',
+      updatedInput: { questions: params.input.questions, answers: { 'Which?': 'A, B' } },
+    }));
+    expect(toolOutput('question')).toContain('"Which?"="A, B"');
   });
 });

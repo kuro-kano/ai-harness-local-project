@@ -1,0 +1,573 @@
+import { randomBytes } from 'node:crypto';
+import { eq, inArray } from 'drizzle-orm';
+import type { Logger } from 'pino';
+import { HARNESS_EVENT, HarnessMessageEvent, HarnessNotRunEvent, PLAN_TITLE_MAX, RPC_ERROR, RpcError } from '@harness/shared';
+import type {
+  ApprovalDecision,
+  AuthMode,
+  CreateTaskRequest,
+  CreateTaskResponse,
+  PermissionCancelledParams,
+  PermissionRequestParams,
+  PermissionResult,
+  Plan,
+  RunnerHello,
+  SessionAuth,
+  SessionConfig,
+  SessionConfigSnapshot,
+  SessionEndedParams,
+  SessionErrorCode,
+  SessionEventsResponse,
+  SessionStatus,
+} from '@harness/shared';
+import type { AgentsService } from '../agents/service.ts';
+import type { AppConfig } from '../config.ts';
+import type { Db } from '../db/client.ts';
+import { plans, sessions, tasks, workspaces } from '../db/schema.ts';
+import { HttpError } from '../http-error.ts';
+import { newId, sha256Hex } from '../ids.ts';
+import type { ApprovalsService } from '../services/approvals.ts';
+import { BUDGET_RAISED_MESSAGE, requireAddable } from '../services/budget.ts';
+import type { BudgetService } from '../services/budget.ts';
+import type { EventsHub } from '../services/events-hub.ts';
+import type { HealthService } from '../services/health.ts';
+import type { McpService } from '../services/mcp.ts';
+import type { ModelsService } from '../services/models.ts';
+import type { PermissionRulesService } from '../services/permission-rules.ts';
+import type { RunnerHub, SessionTraffic } from '../services/runner-hub.ts';
+import type { SessionEventsService } from '../services/session-events.ts';
+import { ACTIVE } from '../services/session-status.ts';
+import type { SessionStatusService } from '../services/session-status.ts';
+import type { SettingsService } from '../services/settings.ts';
+import type { WorkspacesService } from '../services/workspaces.ts';
+import type { Calls } from './calls.ts';
+import { buildSessionConfig, buildSnapshot, sessionAuth } from './config-builder.ts';
+import { asSdkMessage, storedMessage, turnOutcome } from './messages.ts';
+import type { SdkMessage } from './messages.ts';
+
+type Row = typeof sessions.$inferSelect;
+/** A session that is open in the runner. */
+type Live = { auth: SessionAuth; authFailed: boolean };
+type Prepared = { config: SessionConfig; snapshot: SessionConfigSnapshot; tokenHash: string | null };
+
+/** Statuses in which a session may be open in the runner after a reconnect. */
+const EXPECTED: readonly SessionStatus[] = ['running', 'waiting', 'idle', 'limited'];
+/** Statuses in which a session may still ask for something. */
+const WORKING: readonly SessionStatus[] = ['running', 'waiting', 'idle'];
+const RESUMABLE: readonly SessionStatus[] = ['interrupted', 'error', 'limited', 'waiting'];
+
+export const RESUME_MESSAGE = 'The session was interrupted. Continue where you left off.';
+
+export type SessionManagerDeps = {
+  config: Pick<AppConfig, 'anthropicApiKey' | 'gatewayUrl'>;
+  db: Db;
+  log: Logger;
+  settings: Pick<SettingsService, 'get'>;
+  models: Pick<ModelsService, 'has'>;
+  mcp: Pick<McpService, 'pick'>;
+  agents: Pick<AgentsService, 'forSession'>;
+  workspaces: Pick<WorkspacesService, 'scan'>;
+  runner: Pick<RunnerHub, 'request' | 'hello'>;
+  hub: Pick<EventsHub, 'broadcast'>;
+  events: SessionEventsService;
+  status: SessionStatusService;
+  approvals: ApprovalsService;
+  calls: Calls;
+  rules: Pick<PermissionRulesService, 'forAgent'>;
+  budget: Pick<BudgetService, 'decide'>;
+  health: Pick<HealthService, 'reportSession'>;
+};
+
+/**
+ * The life of every session (DESIGN.md "Session lifecycle"): what the user asks for goes to the
+ * runner, and what the runner reports becomes events, cards and statuses.
+ */
+export class SessionManager implements SessionTraffic {
+  readonly #deps: SessionManagerDeps;
+  readonly #live = new Map<string, Live>();
+  /** Written as running, but not yet sent to the runner. */
+  readonly #starting = new Set<string>();
+  readonly #queues = new Map<string, Promise<unknown>>();
+
+  constructor(deps: SessionManagerDeps) {
+    this.#deps = deps;
+  }
+
+  // --- what the user does ---------------------------------------------------
+
+  /** The skip-Planner path: an approved single-mode plan, and its main session started at once. */
+  async createTask(request: CreateTaskRequest): Promise<CreateTaskResponse> {
+    const { db, settings, models, agents, events, hub } = this.#deps;
+    const workspace = db.select().from(workspaces).where(eq(workspaces.id, request.workspaceId)).get();
+    if (!workspace) throw new HttpError(404, 'workspace_not_found', 'No such workspace.');
+    const agent = agents.forSession(request.agent, 'main');
+    const { workspacesDir } = this.#requireRunner();
+
+    const taskId = newId();
+    const sessionId = newId();
+    const provider = models.has(agent.model, 'ollama') ? 'ollama' : 'anthropic';
+    this.#requireAuth(provider);
+    const { claudeMd } = await this.#deps.workspaces.scan(workspace.name);
+    const snapshot = buildSnapshot({
+      sessionId,
+      agent,
+      role: 'main',
+      authMode: settings.get('claude.auth_mode'),
+      cwd: `${workspacesDir.replace(/\/+$/, '')}/${workspace.name}`,
+      claudeMd,
+      protocol: '',
+      idleTimeoutMs: settings.get('sessions.idle_close_minutes') * 60_000,
+    });
+    const prepared = this.#prepare({ id: sessionId, agent: agent.name, provider, sdkSessionId: null, configJson: snapshot });
+
+    const budgetCapUsd = request.budgetUsd ?? settings.get('budget.task_usd');
+    const budgetUsd = Math.min(agent.budget_usd, budgetCapUsd);
+    const title = [...request.request.split('\n', 1)[0]!.trim()].slice(0, PLAN_TITLE_MAX).join('');
+    const plan: Plan = {
+      title,
+      summary_th: '',
+      mode: 'single',
+      // A plan always names an effort; sessions on Ollama ignore it.
+      main: { agent: agent.name, model: agent.model, effort: agent.effort ?? 'medium', budget_usd: budgetUsd, prompt: request.request },
+      workers: [],
+      questions: [],
+      assumptions: [],
+    };
+    db.transaction(() => {
+      db.insert(tasks)
+        .values({ id: taskId, title, request: request.request, workspaceId: workspace.id, status: 'running', budgetCapUsd, plannerEffort: settings.get('planner.effort') })
+        .run();
+      db.insert(plans).values({ id: newId(), taskId, version: 1, json: plan, status: 'approved' }).run();
+      db.insert(sessions)
+        .values({
+          id: sessionId,
+          taskId,
+          role: 'main',
+          key: 'main',
+          agent: agent.name,
+          provider,
+          model: agent.model,
+          effort: agent.effort ?? null,
+          status: 'running',
+          budgetUsd,
+          configJson: prepared.snapshot,
+        })
+        .run();
+      events.store(sessionId, HARNESS_EVENT.message, { text: request.request, origin: 'user' } satisfies HarnessMessageEvent);
+      this.#starting.add(sessionId);
+    });
+    hub.broadcast({ type: 'task.updated', taskId });
+
+    await this.#inOrder(sessionId, async () => {
+      try {
+        await this.#start(sessionId, prepared);
+        await this.#deps.runner.request('session.send', { id: sessionId, message: request.request });
+      } catch (error) {
+        // The task exists by now, so it shows the reason and offers Resume.
+        this.#fail(sessionId, 'start_failed', messageOf(error));
+      } finally {
+        this.#starting.delete(sessionId);
+      }
+    });
+    return { taskId, sessionId };
+  }
+
+  async send(sessionId: string, text: string): Promise<void> {
+    this.#row(sessionId);
+    await this.#inOrder(sessionId, () => this.#deliver(sessionId, { text, origin: 'user' }));
+  }
+
+  history(sessionId: string, after: number): SessionEventsResponse {
+    this.#row(sessionId);
+    return this.#deps.events.list(sessionId, after);
+  }
+
+  async resume(sessionId: string): Promise<void> {
+    this.#row(sessionId);
+    await this.#inOrder(sessionId, async () => {
+      const row = this.#row(sessionId);
+      if (!RESUMABLE.includes(row.status) || this.#deps.calls.hasPending(sessionId)) {
+        throw new HttpError(409, 'nothing_to_resume', `The session is ${row.status}, so there is nothing to resume.`);
+      }
+      await this.#deliver(sessionId, row.sdkSessionId ? { text: this.#resumeText(sessionId), origin: 'harness' } : null);
+    });
+  }
+
+  /** Stops what the session is doing. Works without a runner too: it is told on its next hello. */
+  async interrupt(sessionId: string): Promise<void> {
+    this.#row(sessionId);
+    await this.#inOrder(sessionId, async () => {
+      const { status } = this.#row(sessionId);
+      if (!ACTIVE.includes(status)) throw new HttpError(409, 'session_not_running', `The session is ${status}, so there is nothing to stop.`);
+      await this.#halt(sessionId);
+    });
+  }
+
+  async stopTask(taskId: string): Promise<void> {
+    await Promise.all(
+      this.#sessionsOf(taskId).map(({ id }) =>
+        this.#inOrder(id, async () => {
+          if (ACTIVE.includes(this.#row(id).status)) await this.#halt(id);
+        }),
+      ),
+    );
+  }
+
+  /** Closes the task. A later message opens it again. */
+  finishTask(taskId: string): void {
+    const rows = this.#sessionsOf(taskId);
+    if (rows.some((s) => ACTIVE.includes(s.status))) throw new HttpError(409, 'task_active', 'Stop the task before closing it.');
+    this.#deps.status.setTask(taskId, 'done');
+    for (const { id } of rows) {
+      this.#deps.status.set(id, 'done');
+      if (this.#live.has(id)) this.#closeUnless(id, (status) => status !== 'done');
+    }
+  }
+
+  /** The user's answer to a card. */
+  async decide(approvalId: string, decision: ApprovalDecision): Promise<void> {
+    const { approvals, budget, calls } = this.#deps;
+    const card = approvals.requirePending(approvalId);
+    if (card.kind !== decision.kind) {
+      throw new HttpError(400, 'wrong_decision_kind', `This card is of kind "${card.kind}", not "${decision.kind}".`);
+    }
+    if (card.kind === 'budget' && decision.kind === 'budget') {
+      if (decision.decision === 'add') requireAddable(card);
+      await this.#inOrder(card.sessionId, async () => {
+        // Another answer may have been first in line.
+        const current = approvals.requirePending(approvalId);
+        if (current.kind !== 'budget') return;
+        if (decision.decision === 'stop') {
+          budget.decide(current, decision);
+          await this.#halt(card.sessionId);
+          return;
+        }
+        if (!this.#deps.runner.hello) throw offline(409);
+        await this.#deliver(card.sessionId, { text: BUDGET_RAISED_MESSAGE, origin: 'harness' }, () => budget.decide(current, decision));
+      });
+      return;
+    }
+    if (card.kind === 'budget' || decision.kind === 'budget') return;
+    if (!this.#deps.runner.hello) throw offline(409);
+    calls.answer(card, decision, this.#row(card.sessionId).agent);
+    this.#afterCard(card.sessionId);
+  }
+
+  // --- what the runner reports ----------------------------------------------
+
+  hello(hello: RunnerHello): void {
+    const { db, status, approvals, calls } = this.#deps;
+    calls.connectionLost();
+    this.#live.clear();
+    const listed = new Set(hello.liveSessionIds);
+
+    for (const id of listed) {
+      const row = db.select().from(sessions).where(eq(sessions.id, id)).get();
+      if (row) this.#live.set(id, { auth: row.configJson?.auth ?? 'plan', authFailed: false });
+      // Stopped while the runner was away, or of another database.
+      if (!row || !EXPECTED.includes(row.status)) this.#closeUnless(id, (now) => EXPECTED.includes(now));
+    }
+    const open = db.select().from(sessions).where(inArray(sessions.status, ['running', 'waiting'])).all();
+    for (const { id, status: was } of open) {
+      if (listed.has(id) || this.#starting.has(id)) continue;
+      const lostCalls = calls.expire(id);
+      // A budget card needs no open session, so it outlives the runner.
+      if (was === 'waiting' && lostCalls === 0 && approvals.pendingForSession(id).length > 0) continue;
+      approvals.expirePending(id, ['budget']);
+      status.set(id, 'interrupted');
+    }
+  }
+
+  event(id: string, raw: unknown): void {
+    const live = this.#live.get(id);
+    const message = asSdkMessage(raw);
+    if (!live || !message) {
+      this.#deps.log.warn({ session: id, type: message?.type }, 'ignored an event of a session that is not open');
+      return;
+    }
+    if (message.type === 'stream_event') {
+      this.#deps.hub.broadcast({ type: 'session.delta', sessionId: id, delta: message.event });
+      return;
+    }
+    this.#deps.events.add(id, message.type, storedMessage(message));
+    if (message.type === 'system' && message.subtype === 'init') this.#turnStarted(id, live, message);
+    else if (message.type === 'assistant' && message.error === 'authentication_failed') live.authFailed = true;
+    else if (message.type === 'result') this.#turnEnded(id, live, message);
+  }
+
+  ended({ id, reason, error }: SessionEndedParams): void {
+    if (!this.#live.delete(id)) return;
+    const { calls, status } = this.#deps;
+    calls.expire(id);
+    calls.forgetAnswers(id);
+    const row = this.#row(id);
+    if (!this.#inTurn(row)) return;
+    if (reason === 'closed') status.set(id, 'interrupted');
+    // The runner's timer only runs between turns, so the result was lost on the way.
+    else if (reason === 'idle_timeout') status.set(id, 'idle');
+    else this.#fail(id, 'session_crashed', error ?? 'Claude Code ended in the middle of a turn.');
+  }
+
+  permissionRequest(params: PermissionRequestParams): Promise<PermissionResult> {
+    const row = this.#deps.db.select().from(sessions).where(eq(sessions.id, params.id)).get();
+    if (!row || !WORKING.includes(row.status)) {
+      return Promise.resolve({ behavior: 'deny', message: 'The session was stopped.', interrupt: true });
+    }
+    const answer = this.#deps.calls.request(params);
+    if (this.#deps.calls.hasPending(params.id)) this.#deps.status.set(params.id, 'waiting');
+    return answer;
+  }
+
+  permissionCancelled({ id, toolUseId }: PermissionCancelledParams): void {
+    if (this.#deps.calls.expire(id, toolUseId) > 0) this.#afterCard(id);
+  }
+
+  // --- turns ----------------------------------------------------------------
+
+  /** Claude Code sends system/init at the start of every turn. */
+  #turnStarted(id: string, live: Live, message: SdkMessage): void {
+    live.authFailed = false;
+    const row = this.#row(id);
+    if (message.session_id && message.session_id !== row.sdkSessionId) {
+      this.#deps.db.update(sessions).set({ sdkSessionId: message.session_id }).where(eq(sessions.id, id)).run();
+    }
+    // A message that was queued when the user pressed Stop still gets its turn. Stop means stop.
+    if (row.status === 'interrupted' || row.status === 'done') this.#closeUnless(id, (now) => now !== 'interrupted' && now !== 'done');
+    else if (row.status === 'idle' || row.status === 'error') this.#deps.status.set(id, 'running');
+  }
+
+  #turnEnded(id: string, live: Live, message: SdkMessage): void {
+    const { approvals, calls, health, settings, status } = this.#deps;
+    calls.expire(id);
+    calls.forgetAnswers(id);
+    const row = this.#row(id);
+    const outcome = turnOutcome(message, live.authFailed);
+
+    // The gateway refuses Claude sessions once the setting is subscription. The login itself is fine.
+    const modeChanged =
+      outcome.kind === 'error' && outcome.status === 403 && row.provider === 'anthropic' && live.auth === 'gateway' && settings.get('claude.auth_mode') === 'subscription';
+    if (row.provider === 'anthropic' && !modeChanged) {
+      const mode: AuthMode = live.auth === 'plan' ? 'subscription' : 'api_key';
+      if (outcome.kind === 'success') health.reportSession(mode, null);
+      else if (outcome.kind === 'error' && outcome.code === 'auth_failed') health.reportSession(mode, outcome.message);
+    }
+
+    const waitsForBudget = approvals.pendingForSession(id).some((c) => c.kind === 'budget');
+    if (waitsForBudget || row.status === 'interrupted' || row.status === 'done' || row.status === 'limited') return;
+    if (modeChanged) this.#fail(id, 'auth_mode_changed', 'Claude auth changed to subscription. Resume the session to continue on the plan.');
+    else if (outcome.kind === 'error') this.#fail(id, outcome.code, outcome.message);
+    else if (outcome.kind === 'success') status.set(id, 'idle');
+    // Aborted or over budget while running: a newer message is already waiting for its turn.
+    else if (row.status === 'waiting') status.set(id, 'interrupted');
+  }
+
+  /** Working, or waiting for an answer inside a turn. A budget card waits between turns. */
+  #inTurn({ id, status }: Pick<Row, 'id' | 'status'>): boolean {
+    if (status === 'running') return true;
+    return status === 'waiting' && !this.#deps.approvals.pendingForSession(id).some((c) => c.kind === 'budget');
+  }
+
+  /** A call was answered or cancelled, so the session may be working again. */
+  #afterCard(id: string): void {
+    if (this.#row(id).status === 'waiting' && this.#deps.approvals.pendingForSession(id).length === 0) this.#deps.status.set(id, 'running');
+  }
+
+  #fail(id: string, code: SessionErrorCode, message: string): void {
+    this.#deps.log.warn({ session: id, code, error: message }, 'session failed');
+    this.#deps.events.add(id, HARNESS_EVENT.error, { code, message });
+    this.#deps.status.set(id, 'error');
+  }
+
+  // --- the runner -----------------------------------------------------------
+
+  /**
+   * Sends a message, and opens the session first when it is closed or was opened under another
+   * auth mode. Until the session is open nothing changes, so a failure leaves it as it was.
+   * `message` is null when the session has not read its first message yet. `beforeSend` runs
+   * once the session is open, and by default closes an old budget card: the gateway checks again.
+   */
+  async #deliver(
+    id: string,
+    message: HarnessMessageEvent | null,
+    beforeSend: () => void = () => void this.#deps.approvals.expirePending(id, ['budget']),
+  ): Promise<void> {
+    const { approvals, calls, events, runner, status } = this.#deps;
+    this.#requireRunner();
+    const row = this.#row(id);
+    const stored = message && events.store(id, HARNESS_EVENT.message, message);
+    try {
+      const live = this.#live.get(id);
+      if (!live || this.#mustReopen(row, live)) await this.#open(id);
+      // Nothing of the conversation exists before the first init, so it starts from the beginning.
+      const begun = row.sdkSessionId !== null || (live !== undefined && this.#inTurn(row));
+      const text = message && begun ? message.text : this.#userMessages(id);
+
+      beforeSend();
+      const before = this.#row(id).status;
+      const working = () => status.set(id, calls.hasPending(id) ? 'waiting' : 'running');
+      working();
+      try {
+        await runner.request('session.send', { id, message: text }).catch(async (error: unknown) => {
+          if (!isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE)) throw error;
+          // It closed a moment ago (idle timeout).
+          this.#live.delete(id);
+          await this.#open(id);
+          working();
+          await runner.request('session.send', { id, message: text });
+        });
+      } catch (error) {
+        status.set(id, before === 'waiting' && approvals.pendingForSession(id).length === 0 ? 'interrupted' : before);
+        throw error;
+      }
+      if (stored) events.announce(stored);
+    } catch (error) {
+      if (stored) events.remove(stored);
+      throw toHttpError(error);
+    }
+  }
+
+  /** A turn that runs on the plan may finish there; one on the gateway is refused from now on. */
+  #mustReopen(row: Row, live: Live): boolean {
+    const wanted = sessionAuth(row.model, this.#deps.settings.get('claude.auth_mode'));
+    return wanted !== live.auth && !(live.auth === 'plan' && this.#inTurn(row));
+  }
+
+  async #open(id: string): Promise<void> {
+    const prepared = this.#prepare(this.#row(id));
+    if (this.#live.has(id)) await this.#close(id);
+    await this.#start(id, prepared);
+  }
+
+  /**
+   * Everything session.start needs. The snapshot says what the session is; auth, env, token,
+   * rules and MCP definitions are worked out from current values. Changes nothing.
+   */
+  #prepare(row: Pick<Row, 'id' | 'agent' | 'provider' | 'sdkSessionId' | 'configJson'>): Prepared {
+    const { config, settings, rules, mcp } = this.#deps;
+    if (!row.configJson) throw new Error(`session ${row.id} has no config`);
+    this.#requireAuth(row.provider);
+    const authMode = settings.get('claude.auth_mode');
+    const token = sessionAuth(row.configJson.model, authMode) === 'gateway' ? `hst_${randomBytes(32).toString('base64url')}` : null;
+    const full = buildSessionConfig(row.configJson, {
+      authMode,
+      ...(token && { gateway: { url: config.gatewayUrl, token } }),
+      rules: rules.forAgent(row.agent),
+      mcpServers: mcp.pick(row.configJson.mcp),
+      autoCompactWindow: settings.get('sessions.auto_compact_window'),
+      ...(row.sdkSessionId && { resume: row.sdkSessionId }),
+    });
+    return { config: full, snapshot: { ...row.configJson, auth: full.auth }, tokenHash: token && sha256Hex(token) };
+  }
+
+  async #start(id: string, { config, snapshot, tokenHash }: Prepared): Promise<void> {
+    const { db, runner } = this.#deps;
+    db.update(sessions).set({ configJson: snapshot, tokenHash }).where(eq(sessions.id, id)).run();
+    try {
+      await runner.request('session.start', { config });
+    } catch (error) {
+      // It may still open later, with nobody waiting for it.
+      if (isRpcError(error, RPC_ERROR.TIMEOUT)) runner.request('session.close', { id }).catch(() => {});
+      throw error;
+    }
+    this.#live.set(id, { auth: config.auth, authFailed: false });
+  }
+
+  async #halt(id: string): Promise<void> {
+    const { approvals, calls, runner, status } = this.#deps;
+    // Sent before the waiting calls are answered, so that the agent does not act on those answers.
+    const interrupted = this.#live.has(id) ? runner.request('session.interrupt', { id }) : Promise.resolve();
+    interrupted.catch(() => {});
+    approvals.expirePending(id, ['budget']);
+    status.set(id, 'interrupted');
+    calls.expire(id);
+    try {
+      await interrupted;
+    } catch (error) {
+      if (isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE) || isRpcError(error, RPC_ERROR.NOT_CONNECTED)) return;
+      this.#deps.log.warn({ err: error, session: id }, 'interrupt failed, closing the session');
+      await this.#close(id);
+    }
+  }
+
+  async #close(id: string): Promise<void> {
+    try {
+      await this.#deps.runner.request('session.close', { id });
+    } catch (error) {
+      if (!isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE)) throw error;
+    }
+    this.#live.delete(id);
+  }
+
+  /** Closes a session in the background, unless its status has changed by the time it is its turn. */
+  #closeUnless(id: string, keep: (status: SessionStatus) => boolean): void {
+    this.#inOrder(id, async () => {
+      const row = this.#deps.db.select().from(sessions).where(eq(sessions.id, id)).get();
+      if (!row || !keep(row.status)) await this.#close(id);
+    }).catch((error: unknown) => this.#deps.log.warn({ err: error, session: id }, 'could not close the session'));
+  }
+
+  // --- helpers --------------------------------------------------------------
+
+  /** One operation at a time per session, in the order they were asked for. */
+  #inOrder<T>(id: string, run: () => Promise<T>): Promise<T> {
+    const result = (this.#queues.get(id) ?? Promise.resolve()).then(run);
+    const settled = result.then(
+      () => {},
+      () => {},
+    );
+    this.#queues.set(id, settled);
+    void settled.then(() => {
+      if (this.#queues.get(id) === settled) this.#queues.delete(id);
+    });
+    return result;
+  }
+
+  #row(id: string): Row {
+    const row = this.#deps.db.select().from(sessions).where(eq(sessions.id, id)).get();
+    if (!row) throw new HttpError(404, 'session_not_found', 'No such session.');
+    return row;
+  }
+
+  #sessionsOf(taskId: string): Row[] {
+    const { db } = this.#deps;
+    if (!db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).get()) throw new HttpError(404, 'task_not_found', 'No such task.');
+    return db.select().from(sessions).where(eq(sessions.taskId, taskId)).all();
+  }
+
+  #requireRunner(): RunnerHello {
+    const { hello } = this.#deps.runner;
+    if (!hello) throw offline(503);
+    return hello;
+  }
+
+  #requireAuth(provider: Row['provider']): void {
+    if (provider !== 'anthropic' || this.#deps.settings.get('claude.auth_mode') !== 'api_key' || this.#deps.config.anthropicApiKey) return;
+    throw new HttpError(400, 'api_key_missing', 'API key mode needs ANTHROPIC_API_KEY in .env.');
+  }
+
+  #resumeText(id: string): string {
+    const { events } = this.#deps;
+    const notRun = events.last(id, HARNESS_EVENT.notRun);
+    // Only a call the session has not been told about yet.
+    if (!notRun || notRun.seq < (events.last(id, HARNESS_EVENT.message)?.seq ?? 0)) return RESUME_MESSAGE;
+    return `${RESUME_MESSAGE} Your last ${HarnessNotRunEvent.parse(notRun.payload).toolName} call was waiting for approval and did not run.`;
+  }
+
+  #userMessages(id: string): string {
+    return this.#deps.events
+      .ofType(id, HARNESS_EVENT.message)
+      .map((e) => HarnessMessageEvent.parse(e.payload))
+      .filter((m) => m.origin === 'user')
+      .map((m) => m.text)
+      .join('\n\n');
+  }
+}
+
+const isRpcError = (error: unknown, code: number) => error instanceof RpcError && error.code === code;
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const offline = (status: 409 | 503) => new HttpError(status, 'runner_offline', 'The runner is not connected.');
+
+function toHttpError(error: unknown): unknown {
+  if (!(error instanceof RpcError)) return error;
+  return error.code === RPC_ERROR.NOT_CONNECTED ? offline(503) : new HttpError(502, 'session_start_failed', error.message);
+}

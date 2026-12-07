@@ -2,7 +2,16 @@ import type { Logger } from 'pino';
 import type { RawData, WebSocket } from 'ws';
 import type { z } from 'zod';
 import { JsonRpcPeer, RPC_ERROR, RpcError, appApi, runnerApi } from '@harness/shared';
-import type { AppApi, RequestOptions, RunnerApi, RunnerHello } from '@harness/shared';
+import type {
+  AppApi,
+  PermissionCancelledParams,
+  PermissionRequestParams,
+  PermissionResult,
+  RequestOptions,
+  RunnerApi,
+  RunnerHello,
+  SessionEndedParams,
+} from '@harness/shared';
 
 type Connection = {
   id: number;
@@ -21,6 +30,15 @@ export type RunnerStatus = {
   sdkVersion: string | null;
 };
 
+/** What sessions in the runner tell app. Set once, by the session core. */
+export type SessionTraffic = {
+  hello(hello: RunnerHello): void;
+  event(id: string, message: unknown): void;
+  ended(params: SessionEndedParams): void;
+  permissionRequest(params: PermissionRequestParams): Promise<PermissionResult>;
+  permissionCancelled(params: PermissionCancelledParams): void;
+};
+
 /** WebSocket close code sent to a runner connection that a newer one replaced. */
 export const CLOSE_REPLACED = 4000;
 
@@ -35,6 +53,7 @@ export class RunnerHub {
   readonly #heartbeatMs: number;
   readonly #listeners = new Set<() => void>();
   #current: Connection | null = null;
+  #traffic: SessionTraffic | null = null;
   #nextId = 1;
 
   constructor(log: Logger, options: { heartbeatMs?: number } = {}) {
@@ -50,6 +69,15 @@ export class RunnerHub {
       runnerVersion: c?.hello?.runnerVersion ?? null,
       sdkVersion: c?.hello?.sdkVersion ?? null,
     };
+  }
+
+  /** What the connected runner said about itself; null until its runner.hello. */
+  get hello(): RunnerHello | null {
+    return this.#current?.hello ?? null;
+  }
+
+  serve(traffic: SessionTraffic): void {
+    this.#traffic = traffic;
   }
 
   /** Called on every connect, disconnect and hello. */
@@ -92,12 +120,16 @@ export class RunnerHub {
     peer.on('runner.hello', (hello) => {
       conn.hello = hello;
       log.info({ liveSessions: hello.liveSessionIds.length, sdkVersion: hello.sdkVersion }, 'runner hello');
+      this.#traffic?.hello(hello);
       this.#emit();
     });
-    // Session traffic arrives from Phase 1 on.
-    peer.on('session.event', (p) => log.debug({ session: p.id }, 'session.event (not handled before P1)'));
-    peer.on('session.ended', (p) => log.debug({ session: p.id }, 'session.ended (not handled before P1)'));
-    peer.on('permission.cancelled', (p) => log.debug({ session: p.id }, 'permission.cancelled (not handled before P1)'));
+    peer.on('session.event', (p) => this.#traffic?.event(p.id, p.message));
+    peer.on('session.ended', (p) => this.#traffic?.ended(p));
+    peer.on('permission.cancelled', (p) => this.#traffic?.permissionCancelled(p));
+    peer.handle('permission.request', (p) => {
+      if (!this.#traffic) throw new Error('no session core');
+      return this.#traffic.permissionRequest(p);
+    });
 
     socket.on('message', (data, isBinary) => {
       if (isBinary) return;

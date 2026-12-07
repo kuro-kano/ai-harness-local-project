@@ -30,6 +30,7 @@ ENV NODE_ENV=production \
     PORT=3000 \
     INTERNAL_HOST=0.0.0.0 \
     INTERNAL_PORT=3001 \
+    GATEWAY_URL=http://app:3001 \
     DATA_DIR=/data \
     CONFIG_DIR=/config \
     AGENTS_DIR=/agents \

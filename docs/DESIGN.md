@@ -213,7 +213,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 | เกิน budget ของวัน | การ์ดไม่มีปุ่มเพิ่มเงิน ให้ไปเพิ่มใน Settings หรือรอเที่ยงคืน (ดู "การ์ด budget") |
 | เปลี่ยนโหมด auth ระหว่างที่มี session อยู่ | ใช้ค่าปัจจุบันเสมอ (ดู "เปลี่ยนโหมด auth") |
 | runner ต่อ app ไม่ได้ | runner เก็บ event ใน buffer ที่จำกัดขนาด ถ้าเต็มทิ้ง `stream_event` ก่อน แล้วส่งต่อหลัง `runner.hello` |
-| กด Stop task | interrupt ทุก session ล้างคิว ปล่อย lock |
+| กด Stop task | interrupt ทุก session ล้างคิว ปล่อย lock ข้อความที่ค้างในคิวของ Claude Code ยังได้ turn ของมันหลัง interrupt app จึงปิด session ที่หยุดแล้วทันทีที่เริ่ม turn ใหม่ |
 
 ### การ์ด approval
 
@@ -221,6 +221,11 @@ SDK แนบคำเตือนมากับ `canUseTool` ได้ 2 แ�
 
 - **`suppressAlwaysAllowRule`** (rule จะอนุญาตเกินกว่า action นี้ หรือ plugin เป็นคนเริ่ม call): การ์ดไม่มีปุ่ม Always for this agent และ app บังคับซ้ำที่ server: `POST /api/approvals/:id` ที่ตอบ always ให้การ์ดแบบนี้ได้ 400 `always_not_allowed` การ์ดยังรออยู่ ไม่มีอะไรถูกเก็บลง `permission_rules` และห้ามสร้าง rule เองจากคำสั่ง Bash หรือชื่อ tool ไม่ว่า SDK จะเสนอ rule มาหรือไม่
 - **`defaultToNo`** (กดพลาดครั้งเดียวต้องไม่กลายเป็นการอนุญาต): focus เริ่มที่ Deny และ `Ctrl+Enter` ไม่อนุญาตการ์ดนี้
+
+การ์ดไม่มี Always (และ server ตอบ 400 `always_not_allowed` เหมือนกัน) อีก 2 กรณี เพราะไม่มี rule ที่แปลว่า "คำสั่งนี้ตรงตัว":
+
+- **rule ที่ Claude Code จะแยกเป็นหลาย rule**: SDK ต่อ `allowedTools` ด้วย comma แล้ว CLI แยกกลับที่ comma หรือช่องว่างนอกวงเล็บ โดย `)` ตัวแรกปิดวงเล็บเสมอแม้ escape ไว้ `Bash(echo "), Write, (")` จึงกลายเป็น rule ที่อนุญาต `Write` ทุกที่ schema `PermissionRule` ปฏิเสธ rule แบบนี้ทุกทาง: AGENT.md, `permission_rules` และ `session.start` ทั้งสองฝั่ง
+- **SDK ไม่เสนอ rule และคำสั่ง Bash มี `*`**: `*` ใน rule ตรงกับอะไรก็ได้
 
 ### การ์ด budget
 
@@ -490,10 +495,12 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | 4 | `result.modelUsage` | ยอดที่ SDK นับเอง รวม call ของ auto-compact | P4 ใช้เทียบกับ ledger | ไม่ได้ทดสอบ |
 | 5 | `rate_limit_event` | field ชั้นบนบอก window เดียวตาม `rateLimitType` ซึ่งเป็น `seven_day_sonnet`, `seven_day_overage_included` หรือ `overage` ได้ด้วย CLI ส่ง `unifiedWindows` จริงแต่ type ของ TypeScript ไม่มี `utilization` เป็น 0 ถึง 1 และ `resetsAt` เป็นวินาที | เก็บทั้งสองทาง ไม่เก็บ window ของ overage | ไม่ได้ทดสอบ |
 | 6 | `permissionMode` | ถ้าไม่ส่ง อาจเริ่มใน `auto` | ส่งทุกครั้ง | ผ่าน: `acceptEdits` แก้ไฟล์ได้โดยไม่ถาม และ Bash ที่เสี่ยงถึง `canUseTool` ก่อนรัน |
-| 7 | `canUseTool` | มี `toolUseID` เสมอ ปลายทางของ `suggestions` อาจเป็นไฟล์ settings และอาจมี `suppressAlwaysAllowRule` กับ `defaultToNo` | เขียนปลายทางใหม่เป็น `session` ทุกครั้ง และทำตามคำเตือนทั้งสอง (ดู "การ์ด approval") | ผ่านเฉพาะเรื่องปลายทาง: SDK เสนอ `localSettings` หลังเขียนใหม่ คำสั่งเดิมไม่ถามอีกและไม่มีไฟล์ settings ใน workspace ส่วนคำเตือนทั้งสองไม่ได้ทดสอบ |
-| 8 | `AskUserQuestion` | `answers` ใช้ข้อความคำถามเป็น key คำตอบแบบเลือกหลายข้อเป็น string เดียวคั่นด้วย comma | ตอบตามรูปแบบนี้ | ไม่ได้ทดสอบ |
-| 9 | Auth ล้มเหลว | message `assistant` ที่ `error` เป็น `authentication_failed` หรือ result ที่ `api_error_status` เป็น 401 | health ของ Claude เป็นสีแดงจนกว่าจะมี session ที่สำเร็จ | ไม่ได้ทดสอบ |
+| 7 | `canUseTool` | มี `toolUseID` เสมอ ปลายทางของ `suggestions` อาจเป็นไฟล์ settings และอาจมี `suppressAlwaysAllowRule` กับ `defaultToNo` | เขียนปลายทางใหม่เป็น `session` ทุกครั้ง และทำตามคำเตือนทั้งสอง (ดู "การ์ด approval") | ผ่านเฉพาะเรื่องปลายทาง: SDK เสนอ `localSettings` หลังเขียนใหม่ คำสั่งเดิมไม่ถามอีกและไม่มีไฟล์ settings ใน workspace rule จาก Always ผ่านใน session ถัดไปและไม่อนุญาตคำสั่งอื่น ส่วนคำเตือนทั้งสองไม่ได้ทดสอบ |
+| 8 | `AskUserQuestion` | `answers` ใช้ข้อความคำถามเป็น key คำตอบแบบเลือกหลายข้อเป็น string เดียวคั่นด้วย comma | ตอบตามรูปแบบนี้ | ผ่าน |
+| 9 | Auth ล้มเหลว | message `assistant` ที่ `error` เป็น `authentication_failed` หรือ result ที่ `api_error_status` เป็น 401 | health ของ Claude เป็นสีแดงจนกว่าจะมี session ที่สำเร็จ | ผ่าน: result ของ API ที่ล้มเหลวมี `subtype: success` แต่ `is_error: true` บน Gateway CLI ลองซ้ำ 10 ครั้งก่อน (วัดได้ 179 วินาที บน plan 3 วินาที) |
 | 10 | Resume ที่มี `tool_use` ค้าง | CLI ตัด call นั้นออกหรือเติมผลลัพธ์แบบ error ให้ก่อนส่ง request | ดู "Resume หลัง restart" | ผ่าน: kill ระหว่างรออนุมัติแล้ว resume ได้ call ที่ค้างได้ผลลัพธ์แบบ error และคำสั่งไม่ได้รัน |
+| 11 | `allowedTools` | รายการถูกต่อเป็น string เดียวแล้วแยกใหม่ rule ที่มี `)` ตามด้วย comma หรือช่องว่างกลายเป็นหลาย rule | ปฏิเสธ rule แบบนั้น (ดู "การ์ด approval") | ผ่าน: runner ไม่เปิด session ที่มี rule แบบนี้ |
+| 12 | Turn และ `interrupt()` | ทุก turn เริ่มด้วย `system/init` ข้อความที่ค้างในคิวได้ turn ของมันหลัง interrupt แม้ `queued_turn_count` เป็น 0 ส่วน `maxTurns` นับใหม่ทุกข้อความ | ใช้ `init` เป็นสัญญาณเริ่ม turn และปิด session ที่หยุดแล้วถ้ามี `init` ใหม่ | ผ่าน ยกเว้น `maxTurns` ที่ตรวจด้วยมือ |
 
 ## Security & Docker บน Windows
 

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Effort, PermissionMode, SessionAuth } from './enums.ts';
+import { PermissionRule } from './permission-rule.ts';
 
 /**
  * What app sends with session.start: every query() option the runner needs, already
@@ -35,7 +36,7 @@ export const SystemPromptConfig = z.union([
 export type SystemPromptConfig = z.infer<typeof SystemPromptConfig>;
 
 export const ToolsConfig = z.union([
-  z.array(z.string()),
+  z.array(PermissionRule),
   z.strictObject({ type: z.literal('preset'), preset: z.literal('claude_code') }),
 ]);
 export type ToolsConfig = z.infer<typeof ToolsConfig>;
@@ -66,8 +67,9 @@ export const SessionConfig = z.strictObject({
   /** Omitted for ollama sessions. */
   effort: Effort.optional(),
   tools: ToolsConfig,
-  allowedTools: z.array(z.string()),
-  disallowedTools: z.array(z.string()),
+  // Checked on both ends of the runner channel: a rule that would split apart never starts a session.
+  allowedTools: z.array(PermissionRule),
+  disallowedTools: z.array(PermissionRule),
   permissionMode: PermissionMode,
   maxTurns: z.number().int().positive().optional(),
   /** Absolute path, built from `workspacesDir` in runner.hello. */
