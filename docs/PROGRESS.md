@@ -16,14 +16,17 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 - [x] Step 5. Session core
   - [x] `suppressAlwaysAllowRule`: store the card with `alwaysRules: null`. `POST /api/approvals/:id` with `allow_always` answers 400 `always_not_allowed`, and the fallback rule (exact Bash command or tool name) is never built for it.
   - [x] Approval test for that case, with and without SDK suggestions, for Bash and another tool: 400, the card still pending, no `permission_rules` row, nothing sent to the runner; `allow_once` and `deny` still work.
+- [x] Step 5 follow-up, decided by the user before step 6: "always" on file cards, and `DesignSync`
 - [ ] Step 6. Subscription ledger, caps and plan limits
 - [ ] Step 7. Workspace scan
 - [ ] Step 8. UI
   - [ ] Approval card: no "always" button when `alwaysRules` is null; with `defaultToNo`, Deny has the focus and Ctrl+Enter does not approve. Test both.
 - [ ] Step 9. CSP, Docker and final check
+  - [ ] api_key mode: when the gateway gets a 401 from Anthropic, mark the session `error` and Claude health red at once, instead of waiting about 3 minutes for the CLI's retries.
 - [ ] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
   - [ ] Pass `CLAUDE_CODE_OAUTH_TOKEN` and `RUNNER_SECRET` by file descriptor: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` through the SDK's `spawnClaudeCodeProcess`, plus a start wrapper for the runner. Never through `CLAUDE_BG_AUTH_SNAPSHOT_PATH`.
   - [ ] Run the `/proc` contract tests a second time, to show that the change worked. The first run was in step 3; its results are in that step's log and show both secrets.
+  - [ ] Review the reviewer's `Bash(npm test *)`: it runs repository code without approval, and step 3 showed that such code can read the tokens. Propose options to the user before changing it.
 
 After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file is updated, and the step is committed on `phase-1` (only its files, never `.env`, nothing pushed).
 
@@ -167,11 +170,21 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - An answer that was lost with the connection is repeated when the runner asks again about the same call with the same input.
   - Done answers 409 `task_active` while a session works or waits. A later message opens the task again.
   - App's own events are `harness.message`, `harness.error` and `harness.not_run`. The session budget is never above the task's.
-- Open question for the user: "always" on a Write or Edit card. The SDK suggests a mode (`acceptEdits`) or a directory there, not a rule, so the rule from DESIGN.md applies and the bare tool name is stored. `Write` then also covers paths outside the workspace (step 4). `Edit(./**)` would keep it inside, and works for the running session (checked by hand). Nothing can press "always" before the UI of step 8, so decide before then.
 - Left for step 6: the usage tracker needs each `stream_event` and message of plan sessions; `SessionManager.event()` is the place. Setting `limited` from a rejected limit, its resume message and the auto-resume timers. The statuses already keep `limited` over a failed result.
 - Left for step 7: `GET /api/workspaces/:name/scan` and saving `tree_hash`.
 - Known limits:
-  - With a wrong API key, a gateway session stays `running` for about 3 minutes while Claude Code retries the 401, and only then shows the error.
+  - With a wrong API key, a gateway session stays `running` for about 3 minutes while Claude Code retries the 401, and only then shows the error. Step 9 changes this.
   - A message that was still queued when the user pressed Stop is in the transcript, but the agent may never read it.
   - If the runner dies between a session's first `init` and the first write of its transcript, Resume fails with "No conversation found".
-  - `DesignSync` is in the `claude_code` tool preset and not in the always-denied list of DESIGN.md. Not decided yet.
+
+### Step 5 follow-up
+- Files: app `src/sessions/always-rules.ts`, `calls.ts`, `manager.ts`; shared `src/session-config.ts`; tests `session-messages.test.ts`, `sessions.test.ts`, runner `contract.test.ts`, `fake-anthropic.ts`; `docs/DESIGN.md` (the always-denied tools, "การ์ด approval", rows 7 and 13 of the SDK table, known limits).
+- Tests: typecheck, lint and build pass; 501 tests pass, 24 of them contract tests.
+- Decided by the user: a Write or Edit card offers "always" only inside the workspace and stores `Edit(./**)`; `DesignSync` is always denied; the contract test fails on a preset tool that is neither expected nor denied.
+- Decisions made on the way:
+  - `NotebookEdit` follows the same rule, and a bare `Read`, `Glob` or `Grep` is never stored either. Read through a symlink that leads out comes without a suggestion, so the bare `Read` would have been stored.
+  - The fake API now answers `policy_limits`. Without that answer Claude Code leaves out WebFetch and DesignSync in plan mode.
+- For the user to know:
+  - Claude Code still asks about files it protects (`.git/config`, `.mcp.json`, `.claude/settings.json`) after `Edit(./**)`, so "always" on such a card does not stop the question. In `acceptEdits` these are the only cards for files in the workspace.
+  - "Always" on a Read outside the workspace stores the folder the SDK suggests, for example `Read(//sessions/**)`. Unchanged, not decided.
+  - Anthropic can turn on more preset tools with a server-side flag, without an SDK upgrade. The contract test cannot see that.

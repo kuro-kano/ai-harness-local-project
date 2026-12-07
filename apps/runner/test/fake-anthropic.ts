@@ -48,6 +48,8 @@ export async function fakeAnthropic(dir: string) {
       calls.push({ via, method: req.method ?? '', path, headers: req.headers, body });
       const failure = body && failureOf(body);
       if (failure) return sendJson(res, failure.status, { type: 'error', error: { type: 'fake_error', message: failure.message } });
+      // Without an answer Claude Code leaves out the tools an organization could forbid.
+      if (path === '/api/claude_code/policy_limits') return sendJson(res, 200, { restrictions: {} });
       if (req.method === 'POST' && path === '/v1/messages' && body) return sendMessage(res, body);
       if (req.method === 'POST' && path === '/v1/messages/count_tokens') return sendJson(res, 200, { input_tokens: 10 });
       return sendJson(res, 404, { type: 'error', error: { type: 'not_found_error', message: 'Not found' } });

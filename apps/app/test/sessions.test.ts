@@ -359,6 +359,7 @@ describe('approval cards', () => {
     ['the suggested rule', { suggestions: SUGGESTED }, 'Bash(npm test *)', { toolName: 'Bash', ruleContent: 'npm test *' }],
     ['the exact command', { input: { command: 'node -e "f(1)"' } }, 'Bash(node -e "f\\(1\\)")', { toolName: 'Bash', ruleContent: 'node -e "f(1)"' }],
     ['the tool name', { toolName: 'mcp__docs__search', input: {} }, 'mcp__docs__search', { toolName: 'mcp__docs__search' }],
+    ['the workspace for a file in it', { toolName: 'Write', input: { file_path: 'notes/a.txt', content: 'x' } }, 'Edit(./**)', { toolName: 'Edit', ruleContent: './**' }],
   ])('always stores %s for this agent, applies it to this session and to later ones', async (_name, params, rule, value) => {
     const call = await ask(ids.sessionId, params);
     expect((await answer(cards(ids.sessionId)[0]!, tool('allow_always'))).status).toBe(200);
@@ -397,8 +398,11 @@ describe('approval cards', () => {
     });
   });
 
-  it('never offers always for a command that would turn into other rules', async () => {
-    await ask(ids.sessionId, { input: { command: 'echo "), Write, ("' } });
+  it.each([
+    ['a command that would turn into other rules', { input: { command: 'echo "), Write, ("' } }],
+    ['a file outside the workspace', { toolName: 'Edit', input: { file_path: '/workspaces/other/a.txt', old_string: 'a', new_string: 'b' } }],
+  ])('never offers always for %s', async (_name, params) => {
+    await ask(ids.sessionId, params);
     const [card] = cards(ids.sessionId);
     expect(card).toMatchObject({ request: { alwaysRules: null } });
     expect(await answer(card!, tool('allow_always'))).toMatchObject({ status: 400, code: 'always_not_allowed' });

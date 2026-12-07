@@ -52,7 +52,7 @@ describe('storedMessage', () => {
 });
 
 describe('alwaysRules', () => {
-  const bash = (command: string, suggestions?: unknown[]) => alwaysRules({ toolName: 'Bash', input: { command }, suggestions });
+  const bash = (command: string, suggestions?: unknown[]) => alwaysRules({ toolName: 'Bash', input: { command }, suggestions }, '/workspaces/demo');
 
   it('takes only allow rules from the suggestions', () => {
     const add = (behavior: string, ...rules: object[]) => ({ type: 'addRules', behavior, destination: 'session', rules });
@@ -69,7 +69,37 @@ describe('alwaysRules', () => {
     expect(bash('rm $(ls *.log)')).toBeNull();
     expect(bash('echo "), Write, ("')).toBeNull();
     expect(bash('x', [{ type: 'addRules', behavior: 'allow', rules: [{ toolName: 'Bash', ruleContent: 'echo "), Write, ("' }] }])).toBeNull();
-    expect(alwaysRules({ toolName: 'Bash', input: {} })).toBeNull();
+    expect(alwaysRules({ toolName: 'Bash', input: {} }, '/workspaces/demo')).toBeNull();
+  });
+
+  describe('file tools', () => {
+    const MODE = { type: 'setMode', mode: 'acceptEdits', destination: 'session' };
+    const suggest = (toolName: string, ruleContent?: string) => [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName, ruleContent }] }];
+    const rulesFor = (toolName: string, file: unknown, extra: object = {}) =>
+      alwaysRules({ toolName, input: { [toolName === 'NotebookEdit' ? 'notebook_path' : 'file_path']: file }, suggestions: [MODE], ...extra }, '/workspaces/demo');
+
+    it.each(['Write', 'Edit', 'NotebookEdit'])('%s: the workspace for a path inside it, nothing for any other', (toolName) => {
+      for (const file of ['/workspaces/demo/a.txt', '/workspaces/demo/x/../a.txt', 'notes/a.txt', '/workspaces/demo/..a']) {
+        expect(rulesFor(toolName, file), file).toEqual(['Edit(./**)']);
+      }
+      for (const file of ['/etc/x', '/workspaces/demo-2/a.txt', '/workspaces/demo/../other/a.txt', '../a.txt', '/workspaces/demo', '', undefined]) {
+        expect(rulesFor(toolName, file), String(file)).toBeNull();
+        expect(rulesFor(toolName, file, { suggestions: suggest('Edit', '//etc/**') }), String(file)).toBeNull();
+      }
+    });
+
+    it('a path inside that leads outside through a symlink gets nothing', () => {
+      expect(rulesFor('Write', '/workspaces/demo/link/a.txt', { blockedPath: '/workspaces/other/a.txt' })).toBeNull();
+    });
+
+    it('keeps a narrower rule the SDK suggests', () => {
+      expect(rulesFor('Write', '/workspaces/demo/.claude/skills/x/SKILL.md', { suggestions: suggest('Edit', '/.claude/skills/x/**') })).toEqual(['Edit(/.claude/skills/x/**)']);
+    });
+
+    it.each(['Write', 'Edit', 'NotebookEdit', 'Read', 'Glob', 'Grep'])('never the bare name %s, not even when the SDK suggests it', (toolName) => {
+      expect(rulesFor(toolName, '/workspaces/demo/a.txt', { suggestions: suggest(toolName) })).toBeNull();
+      expect(rulesFor(toolName, '/workspaces/demo/a.txt', { suggestions: [] }) ?? []).not.toContain(toolName);
+    });
   });
 });
 

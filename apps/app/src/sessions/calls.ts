@@ -35,13 +35,13 @@ export class Calls {
     this.#deps = deps;
   }
 
-  /** Shows the card, or finds the one this call already has, and waits for its answer. */
-  request(params: PermissionRequestParams): Promise<PermissionResult> {
+  /** Shows the card, or finds the one this call already has, and waits for its answer. `cwd` is the session's workspace. */
+  request(params: PermissionRequestParams, cwd: string): Promise<PermissionResult> {
     const key = keyOf(params.id, params.toolUseId);
     const earlier = this.#answered.get(key);
     if (earlier && earlier.input === JSON.stringify(params.input)) return Promise.resolve(earlier.result);
 
-    if (!this.#card(params.id, params.toolUseId) && !this.#createCard(params)) {
+    if (!this.#card(params.id, params.toolUseId) && !this.#createCard(params, cwd)) {
       return Promise.resolve({ behavior: 'deny', message: 'The questions could not be read.' });
     }
     return new Promise((answer) => this.#waiting.set(key, { input: params.input, answer }));
@@ -112,7 +112,7 @@ export class Calls {
     return this.#deps.approvals.pendingForSession(sessionId).filter(isCall).find((c) => c.request.toolUseId === toolUseId);
   }
 
-  #createCard(params: PermissionRequestParams): boolean {
+  #createCard(params: PermissionRequestParams, cwd: string): boolean {
     const { approvals } = this.#deps;
     if (params.toolName === ASK_USER_QUESTION) {
       const questions = z.array(UserQuestion).min(1).safeParse(params.input.questions);
@@ -128,7 +128,7 @@ export class Calls {
       description: params.description ?? null,
       decisionReason: params.decisionReason ?? null,
       blockedPath: params.blockedPath ?? null,
-      alwaysRules: alwaysRules(params),
+      alwaysRules: alwaysRules(params, cwd),
       defaultToNo: params.defaultToNo ?? false,
     });
     return true;

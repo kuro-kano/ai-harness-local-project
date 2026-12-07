@@ -109,7 +109,7 @@ Harness แปลง AGENT.md เป็น option ของ SDK ตามตา�
 | --- | --- |
 | `tools` | `tools` (กำหนดว่ามี tool อะไร) + harness tools ตาม role + `AskUserQuestion` เฉพาะ main |
 | `allow` | `allowedTools` (อนุมัติอัตโนมัติ ไม่ได้จำกัด tool) + `mcp__harness__*` + rule แบบ allow จาก `permission_rules` ไม่ใส่ `AskUserQuestion` เพื่อให้คำถามขึ้นการ์ดเสมอ |
-| `deny` | `disallowedTools` + rule แบบ deny จาก `permission_rules` + tool ที่ห้ามเสมอ: `Agent`, `Workflow`, `RemoteTrigger`, `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, `SendMessage`, `ListAgents` (ห้ามเปิด agent ตั้งเวลา หรือคุยกับ session อื่นนอก harness) app ใส่ให้ และ runner ใส่ซ้ำอีกชั้น |
+| `deny` | `disallowedTools` + rule แบบ deny จาก `permission_rules` + tool ที่ห้ามเสมอ: `Agent`, `Workflow`, `RemoteTrigger`, `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, `SendMessage`, `ListAgents`, `DesignSync` (ห้ามเปิด agent ตั้งเวลา คุยกับ session อื่น หรือเขียนลงบัญชี claude.ai นอก harness) app ใส่ให้ และ runner ใส่ซ้ำอีกชั้น contract test ไม่ผ่านเมื่อ preset `claude_code` มี tool ที่ไม่อยู่ทั้งในรายการนี้และในรายการที่คาดไว้ |
 | `permission_mode` | `default`: tool นอก allow ขึ้น Approval card · `acceptEdits`: แก้ไฟล์ใน workspace ได้เลย · `dontAsk`: tool นอก allow ถูกปฏิเสธ ไม่รอ user · ส่งค่านี้ให้ SDK ทุกครั้ง |
 | `system_prompt` | `claude_code` = preset `claude_code` + `append` · `custom` = เนื้อหา AGENT.md ล้วน · ทั้งคู่ต่อท้ายด้วย `CLAUDE.md` ของ workspace (ไม่เกิน 8,000 ตัวอักษร) และ Harness protocol |
 | `model: ollama:*` | provider `ollama` ใน Gateway, ไม่ส่ง `effort`, ไม่มี `WebSearch` |
@@ -204,7 +204,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 | เกิน budget ของ session หรือ task (และของวันในโหมด API key) | โหมด API key: Gateway ปฏิเสธ request ถัดไป โหมด subscription: app interrupt session หลัง message ที่ทำให้เกิน ทั้งสองโหมดขึ้นการ์ด budget (ดู "การ์ด budget") |
 | limit 5 ชั่วโมงใช้ไปเกินเกณฑ์ (ค่าเริ่มต้น 85%) | ไม่เริ่ม worker ใหม่ ให้รอในคิว ส่วน session ที่รันอยู่ทำต่อ |
 | ชน limit 5 ชั่วโมงหรือรายสัปดาห์ (`rate_limit_event` เป็น `rejected`) | session เป็น `limited` ไฟอำพัน ขึ้นการ์ดบอกเวลา reset และทำต่อเองเมื่อ reset ถ้าเปิดไว้ |
-| tool ที่ไม่อยู่ใน `allow` (mode `default`) | Approval card: Allow once / Always for this agent / Deny เฉพาะ session นั้นรอ Always เก็บ rule ที่ SDK เสนอ ถ้า SDK ไม่เสนอ เก็บคำสั่ง Bash นั้นตรงตัว หรือชื่อ tool สำหรับ tool อื่น ยกเว้นเมื่อ SDK ห้าม (ดู "การ์ด approval") |
+| tool ที่ไม่อยู่ใน `allow` (mode `default`) | Approval card: Allow once / Always for this agent / Deny เฉพาะ session นั้นรอ Always เก็บ rule ที่ SDK เสนอ ถ้า SDK ไม่เสนอ เก็บคำสั่ง Bash นั้นตรงตัว, `Edit(./**)` สำหรับการเขียนไฟล์ใน workspace หรือชื่อ tool สำหรับ tool ที่ไม่มี path ยกเว้นเมื่อ SDK ห้าม (ดู "การ์ด approval") |
 | Ollama ไม่ตอบ | local job ใช้ Haiku 5.5 แทน (ปิดได้) worker บน `ollama:*` รอในคิวพร้อมแจ้งใน UI |
 | app หรือ runner restart | session ที่ app คิดว่ารันอยู่แต่ไม่อยู่ใน `runner.hello` เป็น `interrupted` กด Resume เพื่อทำต่อจาก transcript ส่วน session ที่ runner มีแต่ app ไม่ได้รออยู่ถูกปิด |
 | restart ระหว่างมีการ์ด approval หรือคำถามรออยู่ | การ์ดหมดอายุ session เป็น `interrupted` คำสั่งนั้นไม่ได้รัน (ดู "Resume หลัง restart") |
@@ -226,6 +226,13 @@ SDK แนบคำเตือนมากับ `canUseTool` ได้ 2 แ�
 
 - **rule ที่ Claude Code จะแยกเป็นหลาย rule**: SDK ต่อ `allowedTools` ด้วย comma แล้ว CLI แยกกลับที่ comma หรือช่องว่างนอกวงเล็บ โดย `)` ตัวแรกปิดวงเล็บเสมอแม้ escape ไว้ `Bash(echo "), Write, (")` จึงกลายเป็น rule ที่อนุญาต `Write` ทุกที่ schema `PermissionRule` ปฏิเสธ rule แบบนี้ทุกทาง: AGENT.md, `permission_rules` และ `session.start` ทั้งสองฝั่ง
 - **SDK ไม่เสนอ rule และคำสั่ง Bash มี `*`**: `*` ใน rule ตรงกับอะไรก็ได้
+
+**การ์ดของ tool ที่ใช้ไฟล์** ขึ้นกับ path เพราะชื่อ tool เปล่าๆ อนุญาตทุกไฟล์ที่ runner เข้าถึงได้ ส่วน SDK เสนอแค่ mode หรือโฟลเดอร์ ซึ่งไม่ใช่ rule:
+
+- **`Write`, `Edit`, `NotebookEdit` ใน workspace**: มี Always เก็บ `Edit(./**)` ซึ่งครอบทั้งสาม tool และการ์ดแสดง rule นี้ ถ้า SDK เสนอ rule ที่มี path ใช้ของ SDK
+- **นอก workspace** (รวม `..` และ symlink ที่ชี้ออก): ไม่มี Always มีแค่ Allow once กับ Deny และ server ตอบ 400 `always_not_allowed` เหมือนกัน
+- **ไม่เก็บชื่อเปล่าของ `Write`, `Edit`, `NotebookEdit`, `Read`, `Glob` และ `Grep`** แม้ SDK จะเสนอมา
+- ไฟล์ที่ Claude Code กันไว้เอง เช่น `.git/config`, `.mcp.json` และ `.claude/settings.json` ยังถามทุกครั้งแม้มี `Edit(./**)` แล้ว
 
 ### การ์ด budget
 
@@ -495,12 +502,13 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | 4 | `result.modelUsage` | ยอดที่ SDK นับเอง รวม call ของ auto-compact | P4 ใช้เทียบกับ ledger | ไม่ได้ทดสอบ |
 | 5 | `rate_limit_event` | field ชั้นบนบอก window เดียวตาม `rateLimitType` ซึ่งเป็น `seven_day_sonnet`, `seven_day_overage_included` หรือ `overage` ได้ด้วย CLI ส่ง `unifiedWindows` จริงแต่ type ของ TypeScript ไม่มี `utilization` เป็น 0 ถึง 1 และ `resetsAt` เป็นวินาที | เก็บทั้งสองทาง ไม่เก็บ window ของ overage | ไม่ได้ทดสอบ |
 | 6 | `permissionMode` | ถ้าไม่ส่ง อาจเริ่มใน `auto` | ส่งทุกครั้ง | ผ่าน: `acceptEdits` แก้ไฟล์ได้โดยไม่ถาม และ Bash ที่เสี่ยงถึง `canUseTool` ก่อนรัน |
-| 7 | `canUseTool` | มี `toolUseID` เสมอ ปลายทางของ `suggestions` อาจเป็นไฟล์ settings และอาจมี `suppressAlwaysAllowRule` กับ `defaultToNo` | เขียนปลายทางใหม่เป็น `session` ทุกครั้ง และทำตามคำเตือนทั้งสอง (ดู "การ์ด approval") | ผ่านเฉพาะเรื่องปลายทาง: SDK เสนอ `localSettings` หลังเขียนใหม่ คำสั่งเดิมไม่ถามอีกและไม่มีไฟล์ settings ใน workspace rule จาก Always ผ่านใน session ถัดไปและไม่อนุญาตคำสั่งอื่น ส่วนคำเตือนทั้งสองไม่ได้ทดสอบ |
+| 7 | `canUseTool` | มี `toolUseID` เสมอ ปลายทางของ `suggestions` อาจเป็นไฟล์ settings และอาจมี `suppressAlwaysAllowRule` กับ `defaultToNo` | เขียนปลายทางใหม่เป็น `session` ทุกครั้ง และทำตามคำเตือนทั้งสอง (ดู "การ์ด approval") | ผ่านเฉพาะเรื่องปลายทาง: SDK เสนอ `localSettings` หลังเขียนใหม่ คำสั่งเดิมไม่ถามอีกและไม่มีไฟล์ settings ใน workspace rule จาก Always ผ่านใน session ถัดไปและไม่อนุญาตคำสั่งอื่น `Edit(./**)` ครอบเฉพาะใน workspace และ `Write` ผ่าน symlink ที่ชี้ออกนอกมาพร้อม `suppressAlwaysAllowRule` ส่วน `defaultToNo` ไม่ได้ทดสอบ |
 | 8 | `AskUserQuestion` | `answers` ใช้ข้อความคำถามเป็น key คำตอบแบบเลือกหลายข้อเป็น string เดียวคั่นด้วย comma | ตอบตามรูปแบบนี้ | ผ่าน |
 | 9 | Auth ล้มเหลว | message `assistant` ที่ `error` เป็น `authentication_failed` หรือ result ที่ `api_error_status` เป็น 401 | health ของ Claude เป็นสีแดงจนกว่าจะมี session ที่สำเร็จ | ผ่าน: result ของ API ที่ล้มเหลวมี `subtype: success` แต่ `is_error: true` บน Gateway CLI ลองซ้ำ 10 ครั้งก่อน (วัดได้ 179 วินาที บน plan 3 วินาที) |
 | 10 | Resume ที่มี `tool_use` ค้าง | CLI ตัด call นั้นออกหรือเติมผลลัพธ์แบบ error ให้ก่อนส่ง request | ดู "Resume หลัง restart" | ผ่าน: kill ระหว่างรออนุมัติแล้ว resume ได้ call ที่ค้างได้ผลลัพธ์แบบ error และคำสั่งไม่ได้รัน |
 | 11 | `allowedTools` | รายการถูกต่อเป็น string เดียวแล้วแยกใหม่ rule ที่มี `)` ตามด้วย comma หรือช่องว่างกลายเป็นหลาย rule | ปฏิเสธ rule แบบนั้น (ดู "การ์ด approval") | ผ่าน: runner ไม่เปิด session ที่มี rule แบบนี้ |
 | 12 | Turn และ `interrupt()` | ทุก turn เริ่มด้วย `system/init` ข้อความที่ค้างในคิวได้ turn ของมันหลัง interrupt แม้ `queued_turn_count` เป็น 0 ส่วน `maxTurns` นับใหม่ทุกข้อความ | ใช้ `init` เป็นสัญญาณเริ่ม turn และปิด session ที่หยุดแล้วถ้ามี `init` ใหม่ | ผ่าน ยกเว้น `maxTurns` ที่ตรวจด้วยมือ |
+| 13 | tool ใน preset `claude_code` | ต่างกันตามโหมด auth, policy ขององค์กร (`/api/claude_code/policy_limits`), feature flag จาก server และการมี `canUseTool` ใน `init` ชื่อ `Agent` ยังเป็น `Task` | ห้ามเสมอตามตาราง AGENT.md | ผ่าน: ทุก tool ของทั้งสองโหมดอยู่ในรายการที่คาดไว้หรือที่ห้ามเสมอ ตรวจโดยไม่มี feature flag จาก server |
 
 ## Security & Docker บน Windows
 
@@ -858,6 +866,7 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
   - `cat /proc/<pid>/environ` ตรงๆ ใน mode `acceptEdits` ขึ้น Approval ก่อน ส่วน `Read` และ `Grep` ไม่ยอมอ่านไฟล์นี้
   - ก่อน P5: อย่าใช้ `reviewer` อย่ากด Always และอย่าอนุมัติคำสั่งที่รันโค้ดจาก repo กับ repo ที่ไม่ไว้ใจ
   - ทางแก้จริงคือ sandbox ให้ Bash ของ agent ซึ่งเป็นงานแรกของ P5
+- Anthropic เปิด tool เพิ่มใน preset `claude_code` ผ่าน feature flag ได้โดยไม่ต้องอัปเกรด SDK contract test ใช้ API ปลอมจึงไม่เห็นกรณีนี้
 - Ledger ในโหมด subscription ขาด call ของ auto-compact และอาจนับ output ต่ำกว่าจริงเมื่อ `stream_event` ถูกทิ้งระหว่างที่ runner ต่อ app ไม่ได้ จนกว่า P4 จะเทียบกับ `result.modelUsage`
 - TypeScript pin ที่ 6.0.3 เพราะ typescript-eslint ยังไม่รองรับ TypeScript 7.0
 - `claude auth status` ไม่ได้ตรวจว่า token ใช้ได้จริง health สีเขียวในโหมด subscription จึงแปลว่า "พบ token" เท่านั้น

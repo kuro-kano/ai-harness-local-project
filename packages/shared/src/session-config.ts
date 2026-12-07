@@ -9,9 +9,10 @@ import { PermissionRule } from './permission-rule.ts';
  */
 
 /**
- * Built-in tools that start agents, schedule work or talk to other sessions outside the
- * harness. Every session denies them: app puts them in disallowedTools and the runner adds
- * them again.
+ * Built-in tools that start agents, schedule work, talk to other sessions or write to the
+ * claude.ai account outside the harness. Every session denies them: app puts them in
+ * disallowedTools and the runner adds them again. The contract test fails when the SDK's preset
+ * has a tool that is neither here nor expected.
  */
 export const ALWAYS_DENIED_TOOLS = [
   'Agent',
@@ -23,6 +24,7 @@ export const ALWAYS_DENIED_TOOLS = [
   'ScheduleWakeup',
   'SendMessage',
   'ListAgents',
+  'DesignSync',
 ] as const;
 
 export const SystemPromptConfig = z.union([

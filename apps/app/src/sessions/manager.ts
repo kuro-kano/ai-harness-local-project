@@ -310,10 +310,10 @@ export class SessionManager implements SessionTraffic {
 
   permissionRequest(params: PermissionRequestParams): Promise<PermissionResult> {
     const row = this.#deps.db.select().from(sessions).where(eq(sessions.id, params.id)).get();
-    if (!row || !WORKING.includes(row.status)) {
+    if (!row?.configJson || !WORKING.includes(row.status)) {
       return Promise.resolve({ behavior: 'deny', message: 'The session was stopped.', interrupt: true });
     }
-    const answer = this.#deps.calls.request(params);
+    const answer = this.#deps.calls.request(params, row.configJson.cwd);
     if (this.#deps.calls.hasPending(params.id)) this.#deps.status.set(params.id, 'waiting');
     return answer;
   }
