@@ -2,13 +2,14 @@ import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { matchGatewayRoute } from '@harness/shared';
 import type { GatewayRoute } from '@harness/shared';
+import type { Dispatcher } from 'undici';
 import { z } from 'zod';
 import type { AppContext } from '../context.ts';
 import { describeExceeded } from '../services/budget.ts';
 import { errorMessage } from '../services/ollama.ts';
 import { estimateInputTokens } from './count-tokens.ts';
 import { BUDGET_EXCEEDED_PREFIX, sendAnthropicError } from './errors.ts';
-import { callUpstream, clientHeaders, upstreamHeaders, upstreamUrl, withOllamaModel } from './forward.ts';
+import { callUpstream, clientHeaders, ollamaDispatcher, upstreamHeaders, upstreamUrl, withOllamaModel } from './forward.ts';
 import { MOCK_USAGE, formatSse, mockMessage, mockStreamEvents } from './mock-provider.ts';
 import { extractToken, findSessionByToken } from './session-auth.ts';
 import type { GatewaySession } from './session-auth.ts';
@@ -48,6 +49,8 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
   app.addHook('preClose', async () => {
     for (const controller of inFlight) controller.abort();
   });
+  const ollamaPool = ollamaDispatcher();
+  app.addHook('onClose', () => ollamaPool.destroy());
 
   // Before the body is read: a refused request never makes app buffer it.
   app.addHook('onRequest', async (request, reply) => {
@@ -98,7 +101,7 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
   async function anthropic(request: FastifyRequest, reply: FastifyReply, call: GatewayCall): Promise<FastifyReply> {
     const apiKey = ctx.config.anthropicApiKey;
     if (!apiKey) return sendAnthropicError(reply, 401, 'authentication_error', 'ANTHROPIC_API_KEY is not set in .env.');
-    const upstream = await forward(request, reply, ctx.config.anthropicApiUrl, rawBody(request), apiKey);
+    const upstream = await forward(request, reply, ctx.config.anthropicApiUrl, rawBody(request), { apiKey });
     return upstream ? relay(request, reply, call, upstream) : reply;
   }
 
@@ -110,7 +113,7 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
       if (!json) return sendAnthropicError(reply, 400, 'invalid_request_error', 'body: not a JSON object');
       body = withOllamaModel(json, call.session.model);
     }
-    const upstream = await forward(request, reply, ctx.config.ollamaUrl, body);
+    const upstream = await forward(request, reply, ctx.config.ollamaUrl, body, { dispatcher: ollamaPool });
     if (!upstream) return reply;
     if (call.route === 'count_tokens' && json && NOT_SUPPORTED.has(upstream.status)) {
       await upstream.body?.cancel();
@@ -144,7 +147,7 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
     reply: FastifyReply,
     baseUrl: string,
     body: Buffer | undefined,
-    apiKey?: string,
+    { apiKey, dispatcher }: { apiKey?: string; dispatcher?: Dispatcher },
   ): Promise<Response | null> {
     const url = upstreamUrl(baseUrl, request.method, rawUrl(request));
     if (!url) {
@@ -160,7 +163,7 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
     });
     try {
       const headers = upstreamHeaders(request.headers, apiKey);
-      return await callUpstream(ctx.fetch, { url, method: request.method, headers, body, signal: controller.signal });
+      return await callUpstream(ctx.fetch, { url, method: request.method, headers, body, signal: controller.signal, dispatcher });
     } catch (error) {
       if (!controller.signal.aborted) request.log.warn({ err: error, host: url.host }, 'gateway: provider unreachable');
       sendAnthropicError(reply, 502, 'api_error', `Cannot reach ${url.host}: ${errorMessage(error)}`);

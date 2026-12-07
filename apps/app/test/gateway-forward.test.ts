@@ -2,8 +2,9 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest } from 'node:http';
 import type { IncomingHttpHeaders, IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { afterEach, describe, expect, it } from 'vitest';
-import { upstreamUrl } from '../src/gateway/forward.ts';
+import { OLLAMA_SILENCE_TIMEOUT_MS, upstreamUrl } from '../src/gateway/forward.ts';
 import { insertSession, startHarness, usageRows, waitUntil } from './helpers.ts';
 import type { SessionSeed, TestHarness } from './helpers.ts';
 
@@ -332,6 +333,40 @@ describe('gateway → Ollama', () => {
     expect(await (await count()).json()).toEqual({ input_tokens: 3 });
     status = 500;
     expect((await count()).status).toBe(500);
+  });
+
+  it('waits for a slow Ollama longer than fetch does by default', { timeout: 20_000 }, async () => {
+    // Longer than undici's timers need to notice a limit: they tick about once a second.
+    const pause = () => new Promise((r) => setTimeout(r, 2500));
+    const up = await upstream(async (req, res) => {
+      if (!req.url.includes('headers-first')) await pause();
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).write(START);
+      await pause();
+      res.end(END);
+    });
+    const base = await gateway(up.url);
+    // fetch's own 5 minutes, shortened to less than either pause. The test's client waits longer.
+    const original = getGlobalDispatcher();
+    const impatient = new Agent({ headersTimeout: 200, bodyTimeout: 200 });
+    const client = new Agent();
+    setGlobalDispatcher(impatient);
+    try {
+      const post = async (provider: 'ollama' | 'anthropic', query = '') => {
+        const headers = { 'x-api-key': session({ provider }).token };
+        const res = await fetch(`${base}/v1/messages${query}`, { method: 'POST', headers, body: '{"stream":true}', dispatcher: client });
+        return { status: res.status, text: await res.text().catch(() => 'cut') };
+      };
+      const [ollama, noHeaders, noBody] = await Promise.all([post('ollama'), post('anthropic'), post('anthropic', '?headers-first')]);
+      expect(ollama).toEqual({ status: 200, text: START + END });
+      // Controls: without the dispatcher, the same two waits fail.
+      expect(noHeaders.status).toBe(502);
+      expect(noBody).toEqual({ status: 200, text: 'cut' });
+    } finally {
+      setGlobalDispatcher(original);
+      await Promise.all([impatient.destroy(), client.destroy()]);
+    }
+    // Claude Code 2.1.337: API_TIMEOUT_MS is 600,000 unless set.
+    expect(OLLAMA_SILENCE_TIMEOUT_MS).toBeGreaterThan(600_000);
   });
 
   it('refuses a body that is not a JSON object', async () => {

@@ -1,59 +1,12 @@
-import type { AddressInfo } from 'node:net';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WebSocketServer } from 'ws';
-import type { WebSocket } from 'ws';
-import { JsonRpcPeer, appApi, runnerApi } from '@harness/shared';
-import type { AppApi, RunnerApi, RunnerHello } from '@harness/shared';
+import type { RunnerHello } from '@harness/shared';
 import type { ExecFn } from '../src/claude-cli.ts';
 import { RunnerConnection } from '../src/connection.ts';
 import { registerHandlers } from '../src/handlers.ts';
+import { SECRET, fakeApp, until } from './fake-app.ts';
 
-const SECRET = 'r'.repeat(64);
 const log = pino({ level: 'silent' });
-
-type ServerConn = { socket: WebSocket; auth: string | undefined; hellos: RunnerHello[]; peer: JsonRpcPeer<AppApi, RunnerApi> };
-
-/** A stand-in for app's /internal: checks the secret, records hellos, can call the runner. */
-async function fakeApp(options: { accept?: () => boolean } = {}) {
-  const conns: ServerConn[] = [];
-  let refused = 0;
-  const wss = new WebSocketServer({
-    host: '127.0.0.1',
-    port: 0,
-    verifyClient: (info, done) => {
-      const ok = info.req.headers.authorization === `Bearer ${SECRET}` && (options.accept?.() ?? true);
-      if (!ok) refused++;
-      done(ok, 401);
-    },
-  });
-  await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
-  wss.on('connection', (socket, req) => {
-    const conn: ServerConn = {
-      socket,
-      auth: req.headers.authorization,
-      hellos: [],
-      peer: new JsonRpcPeer({ local: appApi, remote: runnerApi, send: (text) => socket.send(text) }),
-    };
-    conn.peer.on('runner.hello', (hello) => {
-      conn.hellos.push(hello);
-    });
-    socket.on('message', (data: Buffer) => void conn.peer.receive(data.toString('utf8')));
-    socket.on('close', () => conn.peer.close());
-    conns.push(conn);
-  });
-  const { port } = wss.address() as AddressInfo;
-  return {
-    url: `ws://127.0.0.1:${port}/internal`,
-    conns,
-    refused: () => refused,
-    close: () =>
-      new Promise<void>((resolve) => {
-        for (const c of wss.clients) c.terminate();
-        wss.close(() => resolve());
-      }),
-  };
-}
 
 const hello = (): RunnerHello => ({ liveSessionIds: [], runnerVersion: '0.0.0', sdkVersion: '0.3.337', workspacesDir: '/workspaces' });
 const fastBackoff = { baseMs: 10, maxMs: 200, jitter: 0 };
@@ -76,18 +29,16 @@ async function setup(options: Parameters<typeof fakeApp>[0] & { exec?: ExecFn; i
     backoff: fastBackoff,
     idleTimeoutMs: options.idleTimeoutMs,
     register: (peer) =>
-      registerHandlers(peer, { config: { workspacesDir: '/nonexistent' }, exec, claudeExecutable: () => '/fake/claude', env: {} }),
+      registerHandlers(peer, {
+        config: { workspacesDir: '/nonexistent' },
+        exec,
+        claudeExecutable: () => '/fake/claude',
+        env: {},
+        sessions: { start: vi.fn(), send: vi.fn(), interrupt: vi.fn(), close: vi.fn() },
+      }),
   });
   cleanup.push(app.close, () => connection.stop());
   return { app, connection, exec };
-}
-
-async function until(check: () => boolean, timeoutMs = 3000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > timeoutMs) throw new Error('timed out');
-    await new Promise((r) => setTimeout(r, 5));
-  }
 }
 
 describe('RunnerConnection', () => {

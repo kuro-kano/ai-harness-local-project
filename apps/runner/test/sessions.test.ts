@@ -1,0 +1,296 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pino } from 'pino';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { JsonRpcPeer, RPC_ERROR, appApi, runnerApi } from '@harness/shared';
+import type { PermissionRequestParams, PermissionResult, SessionConfig } from '@harness/shared';
+import { AppChannel } from '../src/app-channel.ts';
+import type { RunnerPeer } from '../src/connection.ts';
+import { SessionService } from '../src/sessions.ts';
+import { until } from './fake-app.ts';
+import type { AppPeer } from './fake-app.ts';
+import { fakeQuery, sessionConfig } from './fake-query.ts';
+
+const log = pino({ level: 'silent' });
+let root: string;
+beforeEach(() => {
+  root = mkdtempSync(path.join(tmpdir(), 'harness-sessions-'));
+  mkdirSync(path.join(root, 'demo'));
+});
+afterEach(() => {
+  vi.useRealTimers();
+  rmSync(root, { recursive: true, force: true });
+});
+
+type Note = [method: string, params: Record<string, unknown>];
+
+function setup(options: Parameters<typeof fakeQuery>[0] = {}) {
+  const { query, queries } = fakeQuery(options);
+  const channel = new AppChannel({ log });
+  const notes: Note[] = [];
+  const asks: { params: PermissionRequestParams; answer: (r: PermissionResult) => void; fail: (e: Error) => void }[] = [];
+  /** Connects a new pair of peers, as after a reconnect. */
+  const connect = () => {
+    const runnerPeer: RunnerPeer = new JsonRpcPeer({ local: runnerApi, remote: appApi, send: (text) => void appPeer.receive(text) });
+    const appPeer: AppPeer = new JsonRpcPeer({ local: appApi, remote: runnerApi, send: (text) => void runnerPeer.receive(text) });
+    for (const method of ['session.event', 'session.ended', 'permission.cancelled'] as const) {
+      appPeer.on(method, (params) => void notes.push([method, params]));
+    }
+    appPeer.handle('permission.request', (params) => new Promise((answer, fail) => asks.push({ params, answer, fail })));
+    channel.attach(runnerPeer);
+    return () => {
+      runnerPeer.close();
+      channel.detach();
+    };
+  };
+  const disconnect = connect();
+  const sessions = new SessionService({
+    query,
+    channel,
+    workspacesDir: root,
+    claudeExecutable: () => '/fake/claude',
+    env: { PATH: '/usr/bin' },
+    log,
+    exitGraceMs: 1000,
+  });
+  const start = (overrides: Partial<SessionConfig> = {}) => sessions.start(sessionConfig({ cwd: path.join(root, 'demo'), ...overrides }));
+  const ended = () => notes.filter(([m]) => m === 'session.ended').map(([, p]) => p);
+  return { sessions, queries, notes, asks, start, ended, connect, disconnect };
+}
+
+const RESULT = { type: 'result', subtype: 'success' };
+const flush = () => new Promise((r) => setImmediate(r));
+const notLive = { code: RPC_ERROR.SESSION_NOT_LIVE };
+
+describe('SessionService', () => {
+  it('feeds messages to one query() and forwards every SDK message in order', async () => {
+    const { sessions, queries, notes, start } = setup();
+    await start();
+    expect(sessions.liveIds).toEqual(['s1']);
+    sessions.send('s1', 'one');
+    sessions.send('s1', 'two');
+    await until(() => queries[0]!.received.length === 2);
+    expect(queries[0]!.received).toEqual(['one', 'two']);
+    const sent = [{ type: 'system', subtype: 'init' }, { type: 'stream_event', event: {} }, { type: 'rate_limit_event', rate_limit_info: {} }, RESULT];
+    sent.forEach(queries[0]!.emit);
+    await until(() => notes.length === 4);
+    expect(notes).toEqual(sent.map((message) => ['session.event', { id: 's1', message }]));
+    expect(queries).toHaveLength(1);
+  });
+
+  it('refuses a cwd that is not a real folder directly under the workspaces root, and starts no process', async () => {
+    const { queries, start } = setup();
+    mkdirSync(path.join(root, 'demo', 'sub'));
+    writeFileSync(path.join(root, 'file'), '');
+    symlinkSync('/etc', path.join(root, 'link'));
+    const bad = [root, '/etc', 'demo', path.join(root, 'demo', 'sub'), `${root}/demo/../demo`, `${root}/demo/`, `${root}/missing`, `${root}/file`, `${root}/link`];
+    for (const cwd of bad) await expect(start({ cwd }), cwd).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+    expect(queries).toEqual([]);
+  });
+
+  it('refuses a second start of an open session, and calls for one that is not open', async () => {
+    const { sessions, start } = setup();
+    await start();
+    await expect(start()).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+    expect(() => sessions.send('other', 'x')).toThrow(expect.objectContaining(notLive));
+    await expect(sessions.interrupt('other')).rejects.toMatchObject(notLive);
+    await expect(sessions.close('other')).rejects.toMatchObject(notLive);
+  });
+
+  it('interrupts the query and keeps the session open', async () => {
+    const { sessions, queries, start } = setup();
+    await start();
+    await sessions.interrupt('s1');
+    expect(queries[0]!.interrupts).toBe(1);
+    expect(sessions.liveIds).toEqual(['s1']);
+  });
+
+  it('closes on request, then allows a resume', async () => {
+    const { sessions, queries, start, ended } = setup();
+    await start();
+    await sessions.close('s1');
+    expect(queries[0]!.closed).toBe(true);
+    expect(ended()).toEqual([{ id: 's1', subtype: null, reason: 'closed', error: null }]);
+    expect(() => sessions.send('s1', 'x')).toThrow(expect.objectContaining(notLive));
+    await start({ resume: 'sdk-1' });
+    expect(queries[1]!.options.resume).toBe('sdk-1');
+  });
+
+  it('reports a process that fails or exits on its own', async () => {
+    const { queries, start, ended } = setup();
+    await start();
+    queries[0]!.exit(new Error('Claude Code process exited with code 1'));
+    await until(() => ended().length === 1);
+    await start();
+    queries[1]!.emit({ type: 'result', subtype: 'error_max_turns' });
+    queries[1]!.exit();
+    await until(() => ended().length === 2);
+    expect(ended()).toEqual([
+      { id: 's1', subtype: null, reason: 'error', error: 'Claude Code process exited with code 1' },
+      { id: 's1', subtype: 'error_max_turns', reason: 'exited', error: null },
+    ]);
+  });
+});
+
+describe('idle close', () => {
+  const useFakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+  it('closes the input after the idle timeout that follows a result', async () => {
+    const { sessions, queries, start, ended } = setup();
+    await start({ idleTimeoutMs: 5000 });
+    useFakeTimers();
+    sessions.send('s1', 'work');
+    vi.advanceTimersByTime(60_000);
+    expect(queries[0]!.inputEnded).toBe(false);
+    queries[0]!.emit(RESULT);
+    await flush();
+    vi.advanceTimersByTime(4999);
+    await flush();
+    expect(sessions.liveIds).toEqual(['s1']);
+    vi.advanceTimersByTime(1);
+    expect(() => sessions.send('s1', 'late')).toThrow(expect.objectContaining(notLive));
+    await flush();
+    await flush();
+    expect(ended()).toEqual([{ id: 's1', subtype: 'success', reason: 'idle_timeout', error: null }]);
+    expect(queries[0]!.closed).toBe(false);
+  });
+
+  it('does not close while a queued message runs another turn', async () => {
+    const { sessions, queries, start } = setup();
+    await start({ idleTimeoutMs: 5000 });
+    useFakeTimers();
+    sessions.send('s1', 'one');
+    sessions.send('s1', 'two');
+    queries[0]!.emit(RESULT);
+    queries[0]!.emit({ type: 'system', subtype: 'init' });
+    await flush();
+    vi.advanceTimersByTime(3_600_000);
+    await flush();
+    expect(sessions.liveIds).toEqual(['s1']);
+    queries[0]!.emit(RESULT);
+    // Not part of a turn, so the timer goes on.
+    queries[0]!.emit({ type: 'rate_limit_event' });
+    await flush();
+    vi.advanceTimersByTime(5000);
+    await flush();
+    expect(queries[0]!.inputEnded).toBe(true);
+  });
+
+  it('closes a session that never got a message', async () => {
+    const { queries, start } = setup();
+    useFakeTimers();
+    await start({ idleTimeoutMs: 5000 });
+    vi.advanceTimersByTime(5000);
+    await flush();
+    expect(queries[0]!.inputEnded).toBe(true);
+  });
+
+  it('kills a process that does not exit, and a restart waits for it', async () => {
+    const { queries, start, ended } = setup({ ignoreInputEnd: true });
+    useFakeTimers();
+    await start({ idleTimeoutMs: 5000 });
+    vi.advanceTimersByTime(5000);
+    await flush();
+    const restart = start({ resume: 'sdk-1' });
+    await flush();
+    expect(queries).toHaveLength(1);
+    vi.advanceTimersByTime(1000);
+    await restart;
+    expect(queries[0]!.closed).toBe(true);
+    expect(ended()).toMatchObject([{ reason: 'idle_timeout' }]);
+    expect(queries).toHaveLength(2);
+  });
+});
+
+describe('canUseTool', () => {
+  const ask = (q: ReturnType<typeof setup>['queries'][number], toolName: string, input: Record<string, unknown>, more = {}) =>
+    q.options.canUseTool!(toolName, input, { signal: new AbortController().signal, toolUseID: 'toolu_1', requestId: 'r1', ...more });
+  const suggestions = [
+    { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm test' }], behavior: 'allow', destination: 'localSettings' },
+  ];
+
+  it('sends the call with its hints to app and returns the answer', async () => {
+    const { queries, asks, start } = setup();
+    await start();
+    const hints = { title: 'T', description: 'D', decisionReason: 'R', blockedPath: '/etc', suppressAlwaysAllowRule: true, defaultToNo: true };
+    const answer = ask(queries[0]!, 'Bash', { command: 'npm test' }, { ...hints, suggestions });
+    await until(() => asks.length === 1);
+    expect(asks[0]!.params).toEqual({ id: 's1', toolName: 'Bash', input: { command: 'npm test' }, toolUseId: 'toolu_1', suggestions, ...hints });
+    asks[0]!.answer({ behavior: 'deny', message: 'No.', interrupt: true });
+    expect(await answer).toEqual({ behavior: 'deny', message: 'No.', interrupt: true });
+  });
+
+  it('rewrites the destination of every rule to the session', async () => {
+    const { queries, asks, start } = setup();
+    await start();
+    const answer = ask(queries[0]!, 'Bash', { command: 'npm test' }, { suggestions });
+    await until(() => asks.length === 1);
+    asks[0]!.answer({ behavior: 'allow', updatedPermissions: [...suggestions, { ...suggestions[0], destination: 'userSettings' }] });
+    expect(await answer).toEqual({
+      behavior: 'allow',
+      updatedInput: { command: 'npm test' },
+      updatedPermissions: Array(2).fill({ ...suggestions[0], destination: 'session' }),
+    });
+  });
+
+  it('carries question answers back in updatedInput', async () => {
+    const { queries, asks, start } = setup();
+    await start();
+    const questions = [{ question: 'Which?', header: 'Pick', multiSelect: true, options: [] }];
+    const answer = ask(queries[0]!, 'AskUserQuestion', { questions });
+    await until(() => asks.length === 1);
+    const updatedInput = { questions, answers: { 'Which?': 'A, B' } };
+    asks[0]!.answer({ behavior: 'allow', updatedInput });
+    expect(await answer).toEqual({ behavior: 'allow', updatedInput });
+  });
+
+  it('asks again after a reconnect, with the same toolUseId', async () => {
+    const { queries, asks, start, connect, disconnect } = setup();
+    await start();
+    const answer = ask(queries[0]!, 'Bash', { command: 'x' });
+    await until(() => asks.length === 1);
+    disconnect();
+    await flush();
+    connect();
+    await until(() => asks.length === 2);
+    expect(asks[1]!.params).toEqual(asks[0]!.params);
+    asks[1]!.answer({ behavior: 'allow' });
+    expect(await answer).toEqual({ behavior: 'allow', updatedInput: { command: 'x' } });
+  });
+
+  it('tells app when the SDK gives up on a call, also after a reconnect', async () => {
+    const { queries, asks, notes, start, connect, disconnect } = setup();
+    await start();
+    const controller = new AbortController();
+    const answer = ask(queries[0]!, 'Bash', { command: 'x' }, { signal: controller.signal });
+    await until(() => asks.length === 1);
+    disconnect();
+    controller.abort();
+    expect(await answer).toMatchObject({ behavior: 'deny' });
+    expect(notes).toEqual([]);
+    connect();
+    await until(() => notes.length === 1);
+    expect(notes).toEqual([['permission.cancelled', { id: 's1', toolUseId: 'toolu_1' }]]);
+    expect(asks).toHaveLength(1);
+  });
+
+  it('cancels waiting approvals before session.ended when the process dies', async () => {
+    const { queries, asks, notes, start } = setup();
+    await start();
+    void ask(queries[0]!, 'Bash', { command: 'x' });
+    await until(() => asks.length === 1);
+    queries[0]!.exit(new Error('killed'));
+    await until(() => notes.length === 2);
+    expect(notes.map(([method]) => method)).toEqual(['permission.cancelled', 'session.ended']);
+  });
+
+  it('denies the call when app answers with an error', async () => {
+    const { queries, asks, start } = setup();
+    await start();
+    const answer = ask(queries[0]!, 'Bash', { command: 'x' });
+    await until(() => asks.length === 1);
+    asks[0]!.fail(new Error('boom'));
+    expect(await answer).toEqual({ behavior: 'deny', message: 'The harness could not ask the user for approval.' });
+  });
+});

@@ -1,7 +1,9 @@
-import { appendFile, lstat, mkdir, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { appendFile, lstat, mkdir, open, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { WorkspaceName } from '@harness/shared';
-import type { WorkspaceCreateResult } from '@harness/shared';
+import { RPC_ERROR, RpcError, WorkspaceName } from '@harness/shared';
+import type { WorkspaceCreateResult, WorkspaceScanResult } from '@harness/shared';
 import type { ExecFn } from './claude-cli.ts';
 
 const HARNESS_IGNORE = '.harness/';
@@ -14,6 +16,69 @@ export function workspacePath(root: string, name: string): string {
   const dir = path.resolve(resolvedRoot, parsed.data);
   if (path.dirname(dir) !== resolvedRoot) throw new Error(`Workspace path escapes the root: ${name}`);
   return dir;
+}
+
+/** Throws INVALID_PARAMS unless `cwd` is a real folder directly under the workspaces root. */
+export async function assertWorkspaceDir(root: string, cwd: string): Promise<void> {
+  const name = path.basename(cwd);
+  const valid = WorkspaceName.safeParse(name).success && workspacePath(root, name) === cwd;
+  // lstat: a symlink could point anywhere.
+  const info = valid ? await lstat(cwd).catch(() => null) : null;
+  if (!info?.isDirectory()) throw new RpcError(RPC_ERROR.INVALID_PARAMS, `cwd is not a workspace folder: ${JSON.stringify(cwd)}`);
+}
+
+const SCAN_SKIP = new Set(['.git', 'node_modules', '.harness']);
+const SCAN_MAX_FILES = 2000;
+const CLAUDE_MD_MAX_BYTES = 64 * 1024;
+
+/** workspace.scan: the file list and the root CLAUDE.md. Symlinks are listed but never followed. */
+export async function scanWorkspace(root: string, name: string): Promise<WorkspaceScanResult> {
+  const dir = workspacePath(root, name);
+  await assertWorkspaceDir(root, dir);
+  const files: string[] = [];
+  const walk = async (relative: string): Promise<void> => {
+    for (const entry of await readdir(path.join(dir, relative), { withFileTypes: true })) {
+      if (SCAN_SKIP.has(entry.name)) continue;
+      const child = path.posix.join(relative, entry.name);
+      if (entry.isDirectory()) await walk(child);
+      else files.push(child);
+    }
+  };
+  await walk('');
+  // Code unit order: the hash must not depend on the locale.
+  files.sort();
+  const { text, truncated } = await readClaudeMd(path.join(dir, 'CLAUDE.md'));
+  return {
+    name,
+    files: files.slice(0, SCAN_MAX_FILES),
+    truncated: files.length > SCAN_MAX_FILES,
+    treeHash: createHash('sha256').update(files.join('\0')).digest('hex'),
+    claudeMd: text,
+    claudeMdTruncated: truncated,
+  };
+}
+
+async function readClaudeMd(file: string): Promise<{ text: string | null; truncated: boolean }> {
+  const missing = { text: null, truncated: false };
+  // Not a regular file (a symlink could lead out of the workspace, a pipe would block): no CLAUDE.md.
+  if (!(await lstat(file).catch(() => null))?.isFile()) return missing;
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null);
+  if (!handle) return missing;
+  try {
+    const buffer = Buffer.alloc(CLAUDE_MD_MAX_BYTES + 1);
+    let length = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length);
+      length += bytesRead;
+      if (bytesRead === 0 || length === buffer.length) break;
+    }
+    const truncated = length > CLAUDE_MD_MAX_BYTES;
+    // `stream` leaves out a character that the limit cut in half.
+    const text = new TextDecoder().decode(buffer.subarray(0, Math.min(length, CLAUDE_MD_MAX_BYTES)), { stream: truncated });
+    return { text, truncated };
+  } finally {
+    await handle.close();
+  }
 }
 
 /**

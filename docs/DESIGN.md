@@ -113,7 +113,7 @@ Harness แปลง AGENT.md เป็น option ของ SDK ตามตา�
 | `permission_mode` | `default`: tool นอก allow ขึ้น Approval card · `acceptEdits`: แก้ไฟล์ใน workspace ได้เลย · `dontAsk`: tool นอก allow ถูกปฏิเสธ ไม่รอ user · ส่งค่านี้ให้ SDK ทุกครั้ง |
 | `system_prompt` | `claude_code` = preset `claude_code` + `append` · `custom` = เนื้อหา AGENT.md ล้วน · ทั้งคู่ต่อท้ายด้วย `CLAUDE.md` ของ workspace (ไม่เกิน 8,000 ตัวอักษร) และ Harness protocol |
 | `model: ollama:*` | provider `ollama` ใน Gateway, ไม่ส่ง `effort`, ไม่มี `WebSearch` |
-| ทุก agent | `settingSources: []` (ไม่โหลด settings/hooks ที่มากับ repo), `maxTurns`, budget ที่ Gateway |
+| ทุก agent | `settingSources: []` (ไม่โหลด settings/hooks ที่มากับ repo), `strictMcpConfig: true` (ใช้เฉพาะ MCP server ที่ app ส่ง ไม่โหลด `.mcp.json` ของ repo หรือของบัญชี), `maxTurns`, budget ที่ Gateway |
 
 ตอนเริ่ม session app เก็บ config ที่ประกอบแล้วไว้ใน `sessions.config_json` (ไม่เก็บ env และ token ส่วน MCP server เก็บแค่ชื่อ แล้วอ่านรายละเอียดจาก `config/mcp.json` ใหม่ทุกครั้งที่เริ่ม เพราะในนั้นมี token ได้) การแก้ AGENT.md จึงมีผลกับ session ใหม่เท่านั้น ส่วน session ที่ resume ใช้ prompt, tools, model และ effort จาก snapshot เดิม
 
@@ -233,7 +233,7 @@ session หนึ่งมีการ์ด budget ที่รออยู่�
 
 ### Resume หลัง restart
 
-- Claude Code ซ่อม transcript เองตอน resume: `tool_use` ที่ไม่มี `tool_result` ถูกตัดออกหรือได้ผลลัพธ์แบบ error (อ่านจากโค้ด CLI ของ SDK 0.3.337 ส่วน contract test ใน P1 step 3 จะพิสูจน์กับ CLI จริง) ถ้า test ไม่ผ่าน ทางสำรองคือ `resume` พร้อม `resumeSessionAt` ที่ชี้ข้อความสุดท้ายก่อน call ที่ค้าง โดยใช้ uuid จากตาราง `events`
+- Claude Code ซ่อม transcript เองตอน resume: `tool_use` ที่ไม่มี `tool_result` ถูกตัดออกหรือได้ผลลัพธ์แบบ error contract test ยืนยันกับ CLI จริงของ SDK 0.3.337 แล้ว ทั้งเมื่อ runner ตายตัวเดียวและเมื่อตายพร้อม CLI: call ที่ค้างได้ `tool_result` แบบ `is_error` และ turn ถัดไปจบปกติ ถ้า SDK version อื่นไม่ผ่าน test นี้ ทางสำรองคือ `resume` พร้อม `resumeSessionAt` ที่ชี้ข้อความสุดท้ายก่อน call ที่ค้าง โดยใช้ uuid จากตาราง `events`
 - ข้อความที่ app ส่งตอน Resume:
   - ทั่วไป: `The session was interrupted. Continue where you left off.`
   - มี tool ค้างรออนุมัติ: `The session was interrupted. Continue where you left off. Your last <tool> call was waiting for approval and did not run.`
@@ -437,6 +437,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 - **cwd**: app ประกอบจาก `workspacesDir` ใน `runner.hello` ส่วน runner รับเฉพาะโฟลเดอร์จริงที่อยู่ใต้ `workspacesDir` โดยตรงและไม่ใช่ symlink ถ้าไม่ผ่านตอบ `INVALID_PARAMS` และไม่เปิด process
 - **`workspace.scan`** ตอบ `claudeMd` และ `claudeMdTruncated` ด้วย เพราะ app ไม่ได้ mount `workspaces/`
 - **`session.send`** ถึง session ที่ปิดแล้วตอบ error `SESSION_NOT_LIVE` แล้ว app จะ resume ให้
+- **`liveSessionIds`** ใน `runner.hello` รวม session ที่จบระหว่างที่ต่อ app ไม่ได้ เพราะผลลัพธ์และ `session.ended` ยังรออยู่ใน buffer ถ้าไม่รวม app จะตั้งเป็น `interrupted` ก่อนได้อ่านผลลัพธ์
 
 env ของ session เริ่มจาก `{ ...process.env, ...config.env }` แล้ว runner ตัดตัวแปรออกตาม `auth`:
 
@@ -444,7 +445,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | --- | --- | --- |
 | ทุก session | `ANTHROPIC_API_KEY` (Claude Code จะใช้ key แทน plan), `RUNNER_SECRET` และ `APP_INTERNAL_URL` (shell ของ agent จะต่อ `/internal` แทน runner ได้), `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (ดู "ความต่างของ SDK") | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` |
 | `auth: plan` (Claude โหมด subscription) | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` | `CLAUDE_CODE_OAUTH_TOKEN` จาก env ของ runner |
-| `auth: gateway` (Ollama และ Claude โหมด API key) | `CLAUDE_CODE_OAUTH_TOKEN` | `ANTHROPIC_BASE_URL` = `GATEWAY_URL` และ `ANTHROPIC_AUTH_TOKEN` = session token ถ้าขาดตัวใดตัวหนึ่งจะไม่เริ่ม ส่วน Ollama เพิ่ม `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL` และไม่ส่ง effort |
+| `auth: gateway` (Ollama และ Claude โหมด API key) | `CLAUDE_CODE_OAUTH_TOKEN` | `ANTHROPIC_BASE_URL` = `GATEWAY_URL` และ `ANTHROPIC_AUTH_TOKEN` = session token ถ้าขาดตัวใดตัวหนึ่งจะไม่เริ่ม ส่วน Ollama เพิ่ม `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL` กับ `API_FORCE_IDLE_TIMEOUT=0` (เฉพาะ Ollama ดู "Model Gateway" ข้อ 6) และไม่ส่ง effort |
 
 `GATEWAY_URL` เป็นตัวแปรของ app: Dockerfile ของ app ตั้งเป็น `http://app:3001` ตอน dev ค่าเริ่มต้นคือ `http://127.0.0.1:<INTERNAL_PORT>`
 
@@ -454,10 +455,10 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 
 1. รับ session token จาก `Authorization: Bearer` หรือ `x-api-key` แล้วหา session และ task
 2. ในโหมด subscription ตอบ 403 `permission_error` ให้ session ของ Claude
-3. session ของ Claude เรียกได้เฉพาะ `POST /v1/messages`, `POST /v1/messages/count_tokens` และ `GET /v1/models[/<id>]` path อื่นตอบ 404 เพราะบาง path เสียเงินแต่ไม่คืน usage เช่น `POST /v1/messages/batches` ซึ่งจะหลุดจาก ledger session บน Ollama ใช้รายการเดียวกัน รายการนี้ยังไม่ได้เทียบกับ CLI จริง contract test ใน P1 step 3 จะบันทึกทุก method และ path ที่ CLI เรียก ถ้ามี path นอกรายการ ให้หยุดและถามก่อนแก้
+3. session ของ Claude เรียกได้เฉพาะ `POST /v1/messages`, `POST /v1/messages/count_tokens` และ `GET /v1/models[/<id>]` path อื่นตอบ 404 เพราะบาง path เสียเงินแต่ไม่คืน usage เช่น `POST /v1/messages/batches` ซึ่งจะหลุดจาก ledger session บน Ollama ใช้รายการเดียวกัน contract test เทียบกับ CLI จริงแล้ว (SDK 0.3.337): session ที่มี tool call เรียกแค่ `POST /v1/messages` ถ้า version ใหม่เรียก path นอกรายการ test จะไม่ผ่าน ให้หยุดและถามก่อนแก้
 4. ก่อนส่งต่อ `POST /v1/messages` เช็ค budget ของ session, task และวัน (วันนับเฉพาะ `usage.source` = `gateway`) ถ้าเกินตอบ HTTP 400 แบบ Anthropic error ที่ข้อความขึ้นต้นด้วย `HARNESS_BUDGET_EXCEEDED` และสร้างการ์ด budget ส่วน `count_tokens` ไม่เช็ค
 5. Anthropic: ส่งต่อไป `https://api.anthropic.com` ด้วย method, path, query และ body เดิมทุก byte ใส่ `x-api-key` จริง และส่ง header `anthropic-*` ต่อ ไม่ส่ง `Authorization`, `x-api-key` และ cookie ของ client และไม่ตาม redirect เพื่อไม่ให้ key ไปถึง host อื่น
-6. Ollama: ส่งต่อไป `OLLAMA_URL` path เดิม และเขียน `model` ใน body ใหม่เป็น model ของ session (ครอบ call พื้นหลังของ Claude Code ด้วย)
+6. Ollama: ส่งต่อไป `OLLAMA_URL` path เดิม และเขียน `model` ใน body ใหม่เป็น model ของ session (ครอบ call พื้นหลังของ Claude Code ด้วย) รอ Ollama ที่เงียบได้ 30 นาที ทั้งก่อน header และระหว่าง chunk แทน 5 นาทีของ `fetch` เพราะต้องไม่เลิกก่อน Claude Code ซึ่งรอไม่เกิน `API_TIMEOUT_MS` (ค่าเริ่มต้น 10 นาทีใน SDK 0.3.337) session บน Ollama ได้ `API_FORCE_IDLE_TIMEOUT=0` เพราะถ้าไม่ตั้ง idle timer ของ CLI ตัดที่ 6 นาที (วัดได้ 360 วินาที ตั้งแล้วได้ 600 วินาที) เมื่อ Claude Code ตัดการเชื่อมต่อ Gateway ยกเลิก request ไป Ollama ทันที
 7. Stream กลับทันทีโดยไม่ buffer พร้อมอ่าน usage จาก `message_start` และ `message_delta` แล้วเขียนลง `usage`
 8. `count_tokens` ที่ Ollama ไม่รองรับ → ประมาณจากจำนวนตัวอักษร ÷ 4
 9. Provider `mock` ตอบ SSE ตายตัว ใช้ใน test ไม่เสียเงิน และเขียนลง `usage` เหมือน provider อื่น
@@ -477,20 +478,20 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 
 ### ความต่างของ SDK (ตรวจกับ SDK 0.3.337)
 
-ทุกข้อในตารางนี้ตรวจกับ `@anthropic-ai/claude-agent-sdk` 0.3.337 (Claude Code CLI 2.1.337 ที่มากับ SDK) โดยอ่าน type และโค้ดของ CLI ยังไม่ได้รันจริง ช่อง Contract test จะเติมผลหลัง P1 step 3 **เมื่ออัปเกรด SDK ต้องตรวจทุกข้อใหม่** แล้วแก้เลข version ที่นี่และทุกที่ใน doc ที่เขียนว่า "SDK 0.3.337"
+ทุกข้อในตารางนี้ตรวจกับ `@anthropic-ai/claude-agent-sdk` 0.3.337 (Claude Code CLI 2.1.337 ที่มากับ SDK) โดยอ่าน type และโค้ดของ CLI ส่วนช่อง Contract test คือผลจากการรัน CLI จริงกับ server ปลอม (`apps/runner/test/contract.test.ts`, 2026-12-07) **เมื่ออัปเกรด SDK ต้องตรวจทุกข้อใหม่** แล้วแก้เลข version ที่นี่และทุกที่ใน doc ที่เขียนว่า "SDK 0.3.337"
 
 | # | เรื่อง | SDK 0.3.337 ทำอะไร | Harness ทำอะไร | Contract test |
 | --- | --- | --- | --- | --- |
-| 1 | `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` | ไม่ยอมเริ่ม session ถ้าไม่มี bubblewrap ซึ่ง image ของ runner ไม่มี และ seccomp ของ Docker กับ `cap_drop: ALL` มักไม่ให้สร้าง namespace ที่ bubblewrap ต้องใช้ ทั้งยังบังคับ permission mode เป็น `default` ทำให้ `acceptEdits` ถามทุกการแก้ไฟล์ และ `dontAsk` ขึ้นการ์ดแทนการปฏิเสธ | ไม่ตั้ง และ runner ตัดออกจาก env ของทุก session | ไม่ทดสอบ เพราะไม่ใช้ |
-| 2 | Token ใน env ของ Bash, hooks และ MCP stdio | CLI ตัด `CLAUDE_CODE_OAUTH_TOKEN` ออกเองแม้ไม่ตั้งตัวแปรในข้อ 1 แต่ไม่รู้จัก `RUNNER_SECRET` | runner ตัด `RUNNER_SECRET` และ `APP_INTERNAL_URL` ก่อนเปิด CLI | รอ step 3 (`env` ใน Bash) |
-| 3 | Message `assistant` | ส่งแยกทีละ content block ใช้ `message.id` เดียวกัน `stop_reason` เป็น null และ `usage` ยังไม่ใช่ค่าสุดท้าย ค่า output สุดท้ายอยู่ใน `message_delta` | ledger หนึ่งแถวต่อ message id | ไม่อยู่ใน step 3 |
-| 4 | `result.modelUsage` | ยอดที่ SDK นับเอง รวม call ของ auto-compact | P4 ใช้เทียบกับ ledger | ไม่อยู่ใน step 3 |
-| 5 | `rate_limit_event` | field ชั้นบนบอก window เดียวตาม `rateLimitType` ซึ่งเป็น `seven_day_sonnet`, `seven_day_overage_included` หรือ `overage` ได้ด้วย CLI ส่ง `unifiedWindows` จริงแต่ type ของ TypeScript ไม่มี `utilization` เป็น 0 ถึง 1 และ `resetsAt` เป็นวินาที | เก็บทั้งสองทาง ไม่เก็บ window ของ overage | ไม่อยู่ใน step 3 |
-| 6 | `permissionMode` | ถ้าไม่ส่ง อาจเริ่มใน `auto` | ส่งทุกครั้ง | รอ step 3 (`acceptEdits` แก้ไฟล์ได้โดยไม่ถาม และ Bash ที่เสี่ยงถึง `canUseTool`) |
-| 7 | `canUseTool` | มี `toolUseID` เสมอ ปลายทางของ `suggestions` อาจเป็นไฟล์ settings และอาจมี `suppressAlwaysAllowRule` กับ `defaultToNo` | เขียนปลายทางใหม่เป็น `session` ทุกครั้ง และทำตามคำเตือนทั้งสอง (ดู "การ์ด approval") | ไม่อยู่ใน step 3 |
-| 8 | `AskUserQuestion` | `answers` ใช้ข้อความคำถามเป็น key คำตอบแบบเลือกหลายข้อเป็น string เดียวคั่นด้วย comma | ตอบตามรูปแบบนี้ | ไม่อยู่ใน step 3 |
-| 9 | Auth ล้มเหลว | message `assistant` ที่ `error` เป็น `authentication_failed` หรือ result ที่ `api_error_status` เป็น 401 | health ของ Claude เป็นสีแดงจนกว่าจะมี session ที่สำเร็จ | ไม่อยู่ใน step 3 |
-| 10 | Resume ที่มี `tool_use` ค้าง | CLI ตัด call นั้นออกหรือเติมผลลัพธ์แบบ error ให้ก่อนส่ง request | ดู "Resume หลัง restart" | รอ step 3 (kill ระหว่างรออนุมัติแล้ว resume) |
+| 1 | `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` | ไม่ยอมเริ่ม session ถ้าไม่มี bubblewrap ซึ่ง image ของ runner ไม่มี และ seccomp ของ Docker กับ `cap_drop: ALL` มักไม่ให้สร้าง namespace ที่ bubblewrap ต้องใช้ ทั้งยังบังคับ permission mode เป็น `default` ทำให้ `acceptEdits` ถามทุกการแก้ไฟล์ และ `dontAsk` ขึ้นการ์ดแทนการปฏิเสธ | ไม่ตั้ง และ runner ตัดออกจาก env ของทุก session จนกว่า P5 จะมี sandbox | ไม่ทดสอบ เพราะไม่ใช้ |
+| 2 | Token ใน env ของ Bash, hooks และ MCP stdio | CLI ตัด `CLAUDE_CODE_OAUTH_TOKEN` ออกเองแม้ไม่ตั้งตัวแปรในข้อ 1 แต่ไม่รู้จัก `RUNNER_SECRET` | runner ตัด `RUNNER_SECRET` และ `APP_INTERNAL_URL` ก่อนเปิด CLI | ผ่าน: `env` ใน Bash ไม่มีทั้งสองตัวและไม่มี `APP_INTERNAL_URL` ทั้ง `auth: plan` และ `gateway` แต่ยังอ่านผ่าน `/proc` ได้ (ดู "ข้อจำกัดที่รู้แล้ว") |
+| 3 | Message `assistant` | ส่งแยกทีละ content block ใช้ `message.id` เดียวกัน `stop_reason` เป็น null และ `usage` ยังไม่ใช่ค่าสุดท้าย ค่า output สุดท้ายอยู่ใน `message_delta` | ledger หนึ่งแถวต่อ message id | ไม่ได้ทดสอบ |
+| 4 | `result.modelUsage` | ยอดที่ SDK นับเอง รวม call ของ auto-compact | P4 ใช้เทียบกับ ledger | ไม่ได้ทดสอบ |
+| 5 | `rate_limit_event` | field ชั้นบนบอก window เดียวตาม `rateLimitType` ซึ่งเป็น `seven_day_sonnet`, `seven_day_overage_included` หรือ `overage` ได้ด้วย CLI ส่ง `unifiedWindows` จริงแต่ type ของ TypeScript ไม่มี `utilization` เป็น 0 ถึง 1 และ `resetsAt` เป็นวินาที | เก็บทั้งสองทาง ไม่เก็บ window ของ overage | ไม่ได้ทดสอบ |
+| 6 | `permissionMode` | ถ้าไม่ส่ง อาจเริ่มใน `auto` | ส่งทุกครั้ง | ผ่าน: `acceptEdits` แก้ไฟล์ได้โดยไม่ถาม และ Bash ที่เสี่ยงถึง `canUseTool` ก่อนรัน |
+| 7 | `canUseTool` | มี `toolUseID` เสมอ ปลายทางของ `suggestions` อาจเป็นไฟล์ settings และอาจมี `suppressAlwaysAllowRule` กับ `defaultToNo` | เขียนปลายทางใหม่เป็น `session` ทุกครั้ง และทำตามคำเตือนทั้งสอง (ดู "การ์ด approval") | ผ่านเฉพาะเรื่องปลายทาง: SDK เสนอ `localSettings` หลังเขียนใหม่ คำสั่งเดิมไม่ถามอีกและไม่มีไฟล์ settings ใน workspace ส่วนคำเตือนทั้งสองไม่ได้ทดสอบ |
+| 8 | `AskUserQuestion` | `answers` ใช้ข้อความคำถามเป็น key คำตอบแบบเลือกหลายข้อเป็น string เดียวคั่นด้วย comma | ตอบตามรูปแบบนี้ | ไม่ได้ทดสอบ |
+| 9 | Auth ล้มเหลว | message `assistant` ที่ `error` เป็น `authentication_failed` หรือ result ที่ `api_error_status` เป็น 401 | health ของ Claude เป็นสีแดงจนกว่าจะมี session ที่สำเร็จ | ไม่ได้ทดสอบ |
+| 10 | Resume ที่มี `tool_use` ค้าง | CLI ตัด call นั้นออกหรือเติมผลลัพธ์แบบ error ให้ก่อนส่ง request | ดู "Resume หลัง restart" | ผ่าน: kill ระหว่างรออนุมัติแล้ว resume ได้ call ที่ค้างได้ผลลัพธ์แบบ error และคำสั่งไม่ได้รัน |
 
 ## Security & Docker บน Windows
 
@@ -500,7 +501,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | --- | --- |
 | เว็บอื่นยิง `localhost:3000` ผ่าน browser (CSRF, DNS rebinding) | รหัสผ่าน, cookie `HttpOnly` + `SameSite=Strict`, ตรวจ `Host` (localhost/127.0.0.1/::1) และ `Origin` ทุก request ที่ไม่ใช่ GET/HEAD และตอนเปิด WebSocket โดย `Origin` ต้องเท่ากับ `http://<Host>` ทุกตัวอักษร (กันหน้าเว็บจาก port อื่นบน localhost ด้วย และใช้ได้กับทุก `HARNESS_PORT`) ส่วน Vite proxy ตอน dev ห้ามตั้ง `changeOrigin` เพื่อให้ Host กับ Origin ยังตรงกัน |
 | agent ขโมย credential | โหมด API key: key อยู่ใน `app` เท่านั้น runner ได้ session token ที่ใช้ได้เฉพาะ Gateway ภายใน Docker network และถูก budget ครอบ โหมด subscription: `CLAUDE_CODE_OAUTH_TOKEN` อยู่ใน env ของ runner เท่านั้น Claude Code ตัด token ออกจาก env ของ Bash, hooks และ MCP stdio เอง (SDK 0.3.337) และ session ที่ผ่าน Gateway ไม่ได้ token นี้เลย ไม่ใช้ `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (ดู "ความต่างของ SDK" ข้อ 1) ส่วนการอ่านผ่าน `/proc` ดู "ข้อจำกัดที่รู้แล้ว" |
-| agent ปลอมเป็น runner | runner ตัด `RUNNER_SECRET` และ `APP_INTERNAL_URL` ออกจาก env ของทุก session shell ของ agent จึงไม่ได้ secret ที่ใช้ต่อ `/internal` ทาง env |
+| agent ปลอมเป็น runner | runner ตัด `RUNNER_SECRET` และ `APP_INTERNAL_URL` ออกจาก env ของทุก session shell ของ agent จึงไม่ได้ secret ที่ใช้ต่อ `/internal` ทาง env แต่ยังอ่านผ่าน `/proc` ได้จนกว่า P5 จะปิด (ดู "ข้อจำกัดที่รู้แล้ว") |
 | agent ใช้เงินนอก ledger | Gateway รับเฉพาะ path ที่นับ usage ได้หรือไม่เสียเงิน (ดู "Model Gateway" ข้อ 3) |
 | script แปลกปลอมในหน้าเว็บ | CSP: `script-src 'self'` ไม่มี `unsafe-inline` และ `wasm-unsafe-eval` ส่วน `style-src 'self' 'unsafe-inline'` จำเป็นสำหรับ Monaco |
 | ใช้ plan ผิดเงื่อนไข | ใช้คนเดียวบนเครื่องตัวเอง ไม่เปิดให้คนอื่น login หรือใช้งานผ่าน harness และให้ request ของ Claude ทุกตัวผ่าน Claude Code (Agent SDK) ไม่เรียก API ตรงด้วย OAuth token |
@@ -648,7 +649,7 @@ web_search_per_1000: 10
 | P2 Planner | Planner (structured output, `xhigh`, caching), Plan card (แก้ inline, revise, คำถาม), Confirm → main, ข้าม Planner | ทุก task ใหม่ได้ Plan card, แก้แบบ chat ได้, Confirm แล้วรันตามแผน |
 | P3 Orchestration | harness tools, mailbox, คิว (depends\_on, concurrency, write lock), Plan delta, fallback, session tree | main แตก 2 worker ที่มี depends\_on แล้วได้ report ครบ, worker ถามแม่ได้, spawn นอกแผนต้องอนุมัติ |
 | P4 Usage & local jobs | หน้า Usage, Ollama jobs (title, workspace summary, บีบ report, handoff) + fallback, auto-compact, ตรวจ cache | เห็น cost และ cache hit rate ตามวัน/agent, ปิด Ollama แล้วระบบยังทำงาน |
-| P5 Hardening & polish | `PreToolUse` hook, egress proxy, ปิดการอ่าน secret ผ่าน `/proc` (ตามผลวัดใน P1 step 3), MCP UI, notification, command palette, fork/export, `docs/SECURITY.md` | ผ่าน threat-model checklist, runner ออกเน็ตได้เฉพาะ allowlist |
+| P5 Hardening & polish | sandbox ให้ Bash ของ agent (bubblewrap + seccomp profile เอง + เปิด `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`) เพื่อปิดการอ่าน secret ผ่าน `/proc`, `PreToolUse` hook, egress proxy, MCP UI, notification, command palette, fork/export, `docs/SECURITY.md` | contract test ของ `/proc` ไม่เห็น secret, ผ่าน threat-model checklist, runner ออกเน็ตได้เฉพาะ allowlist |
 
 ไม่อยู่ใน P1: แนบไฟล์ตอน New task, ลบ workspace, แก้ `CLAUDE.md` ใน UI (P1 อ่านได้อย่างเดียว), fork และ handoff ส่วน `holdNewWorkers()` ที่เทียบ limit 5 ชั่วโมงกับเกณฑ์ใน Settings ทำและ test ใน P1 แต่คิวที่เรียกใช้มาใน P3 เพราะ P1 ยังไม่มี worker
 
@@ -706,8 +707,8 @@ Gateway (apps/app, port 3001, /v1/*), per DESIGN.md "Model Gateway":
 
 Runner (apps/runner):
 - SessionService: one query() per session in streaming-input mode (async generator fed by a queue). start(config), send(id, message), interrupt(id), close(id). Close input after the idle timeout; reopen later with resume: sdkSessionId.
-- Build options only from the config app sends: model, effort, tools, allowedTools, disallowedTools (always add the always-denied tools from the DESIGN.md AGENT.md table), permissionMode, maxTurns, cwd, systemPrompt, settingSources: [], includePartialMessages: true, mcpServers, env.
-- env replaces the subprocess environment, so use { ...process.env, ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_AUTO_COMPACT_WINDOW } for gateway sessions. Subscription-mode Claude sessions get { ...process.env, CLAUDE_CODE_AUTO_COMPACT_WINDOW } with no ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY (an API key in the environment wins over the plan login). Remove RUNNER_SECRET, APP_INTERNAL_URL, ANTHROPIC_API_KEY and CLAUDE_CODE_SUBPROCESS_ENV_SCRUB from every session, and CLAUDE_CODE_OAUTH_TOKEN from gateway sessions. For ollama sessions also set ANTHROPIC_DEFAULT_HAIKU_MODEL, ANTHROPIC_DEFAULT_SONNET_MODEL and ANTHROPIC_DEFAULT_OPUS_MODEL to the local model, and do not pass effort. The runner never holds an API key; in subscription mode it holds only CLAUDE_CODE_OAUTH_TOKEN from its environment.
+- Build options only from the config app sends: model, effort, tools, allowedTools, disallowedTools (always add the always-denied tools from the DESIGN.md AGENT.md table), permissionMode, maxTurns, cwd, systemPrompt, settingSources: [], strictMcpConfig: true, includePartialMessages: true, mcpServers, env.
+- env replaces the subprocess environment, so use { ...process.env, ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_AUTO_COMPACT_WINDOW } for gateway sessions. Subscription-mode Claude sessions get { ...process.env, CLAUDE_CODE_AUTO_COMPACT_WINDOW } with no ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY (an API key in the environment wins over the plan login). Remove RUNNER_SECRET, APP_INTERNAL_URL, ANTHROPIC_API_KEY and CLAUDE_CODE_SUBPROCESS_ENV_SCRUB from every session, and CLAUDE_CODE_OAUTH_TOKEN from gateway sessions. For ollama sessions also set ANTHROPIC_DEFAULT_HAIKU_MODEL, ANTHROPIC_DEFAULT_SONNET_MODEL and ANTHROPIC_DEFAULT_OPUS_MODEL to the local model and API_FORCE_IDLE_TIMEOUT to 0, and do not pass effort. The runner never holds an API key; in subscription mode it holds only CLAUDE_CODE_OAUTH_TOKEN from its environment.
 - canUseTool -> permission.request to app; await the answer even if it takes hours. AskUserQuestion arrives the same way; answer with { behavior: "allow", updatedInput: { questions, answers } }. "Always for this agent" applies the rule to the running session without writing any settings file; app stores it in permission_rules. When the SDK sets suppressAlwaysAllowRule, the card has no "always" and app refuses it with 400 without building any rule; when it sets defaultToNo, Deny has the focus and Ctrl+Enter does not approve (DESIGN.md "การ์ด approval").
 - Forward every SDK message to app as session.event, including rate_limit_event; send session.ended with the result subtype.
 - Read the installed SDK's TypeScript types for exact option names and message shapes. Where DESIGN.md disagrees with the SDK, follow the SDK and tell me.
@@ -767,8 +768,11 @@ Implement Phase 4 of docs/DESIGN.md: usage and local jobs.
 
 ```text
 Implement Phase 5 of docs/DESIGN.md: hardening and polish.
+- First: sandbox the agent's Bash. Today it can read CLAUDE_CODE_OAUTH_TOKEN and RUNNER_SECRET from /proc/*/environ, also through pre-allowed rules such as the reviewer's Bash(npm test *) (DESIGN.md "ข้อจำกัดที่รู้แล้ว").
+  1. Add bubblewrap to the runner image and a custom seccomp profile that allows the user namespaces it needs. Keep cap_drop: ALL and no-new-privileges. Checked in Phase 1 with bubblewrap 0.8.0 in the runner image: Docker's default seccomp profile blocks it; with seccomp open and the other restrictions kept, no process in the sandbox shows the secret. The custom profile itself is not written yet.
+  2. Turn CLAUDE_CODE_SUBPROCESS_ENV_SCRUB back on: set it for sessions and stop removing it in the runner. In SDK 0.3.337 it also forces the permission mode to default, so acceptEdits and dontAsk need a replacement first (for example explicit allow rules for edits, and canUseTool denying instead of asking). Show me the choice before building it.
+  3. Run the /proc contract test again (apps/runner/test/contract.test.ts) inside the runner container and turn its measurements into checks: neither secret is visible in any case, including npm test.
 - PreToolUse hook in the runner: deny file paths outside /workspaces and the command patterns from settings; log every tool call to app.
-- Secrets in /proc: whether an agent's shell can read CLAUDE_CODE_OAUTH_TOKEN or RUNNER_SECRET from /proc/*/environ is not measured yet. The Phase 1 contract test records it in DESIGN.md "ข้อจำกัดที่รู้แล้ว" and replaces this line with the result. If either is visible, close it here.
 - Egress proxy container with a domain allowlist from settings, seeded with the hosts Claude Code needs for API calls and plan login (see its network configuration docs). The runner leaves the public network, uses HTTPS_PROXY and HTTP_PROXY, and sets NODE_USE_ENV_PROXY=1 for Node processes.
 - MCP: editor for config/mcp.json and per-agent mcp lists.
 - Notifications (tab badge and Notification API), command palette (Ctrl+K), fork and Markdown export, light/dark polish.
@@ -833,11 +837,18 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
 เรื่องที่ยังต้องเลือกเองเหลือแค่ตอน first-run คือ Ollama model กับ context length ที่เหลือเป็นข้อจำกัดที่ยอมรับไว้แล้ว:
 
 - Worker บน local model เหมาะกับงานสั้น: Claude Code ตั้งเกณฑ์ auto-compact ได้ต่ำสุด 100,000 tokens ซึ่งมากกว่า context ของ local model ส่วนใหญ่ `local-helper` จึงตั้ง `max_turns: 15` และ Ollama ต้องตั้ง context อย่างน้อย 64K
+- Claude Code เลิกรอ local model ที่ไม่ส่งอะไรกลับเลยหลัง 10 นาที (`API_TIMEOUT_MS`) แล้วส่ง request ใหม่ local model ที่อ่าน prompt นานกว่านั้นจึงอาจไม่ได้ตอบ และ Ollama ที่ค้างก็ใช้เวลาเท่านี้กว่าจะรู้
 - Budget เกินได้ไม่เกิน 1 request (โหมด API key) หรือ 1 message (โหมด subscription) เพราะสิ่งที่กำลัง stream อยู่ตัดกลางทางไม่ได้
 - ก่อนเปิด egress proxy (P5) agent ใน runner ยังส่งข้อมูลใน workspace ออกเน็ตได้ จึงไม่ควรเก็บ secret จริงใน workspace
 - ราคาใน `models.yaml` ไม่อัปเดตเอง ต้องแก้เมื่อ Anthropic เปลี่ยนราคา
 - Agent SDK pin version ไว้ที่ 0.3.337 อัปเดตเมื่อพร้อม แล้วตรวจตาราง "ความต่างของ SDK" ใหม่ทุกข้อ และรัน test (รวม contract test) ก่อนใช้งาน
-- **ยังไม่ได้วัด**: Bash ของ agent อ่าน `CLAUDE_CODE_OAUTH_TOKEN` หรือ `RUNNER_SECRET` จาก `/proc/*/environ` ของ process อื่นที่ uid เดียวกันได้หรือไม่ การตัดตัวแปรออกจาก env ไม่ได้ครอบทางนี้ contract test ใน P1 step 3 จะวัดกับ SDK 0.3.337 แล้วเขียนผลจริงแทนข้อนี้
+- **Bash ของ agent อ่าน secret ผ่าน `/proc` ได้** (วัดกับ SDK 0.3.337 เมื่อ 2026-12-07 ด้วยค่าปลอม): process ที่ uid เดียวกันอ่าน `/proc/*/environ` ของกันได้ การตัดตัวแปรออกจาก env ไม่ได้ครอบทางนี้ P5 จะปิด
+  - `RUNNER_SECRET` เห็นใน process ของ runner ส่วน `CLAUDE_CODE_OAUTH_TOKEN` เห็นใน process ของ runner และของ `claude` ใน session แบบ `auth: plan` session ที่ผ่าน Gateway ก็อ่านได้ทั้งสองตัว เพราะ runner ถือไว้
+  - ผลเหมือนกันทั้งบน host (WSL2 kernel 6.18.33.2, uid 1000) และใน image ของ runner (uid 1000, `cap_drop: ALL`, `no-new-privileges`)
+  - **ไม่ได้จำกัดแค่คำสั่งที่กดอนุมัติเอง** rule ที่อนุญาตไว้ล่วงหน้ารันโค้ดจาก repo โดยไม่ถาม และโค้ดนั้นอ่านได้ทั้งสองตัว (วัดแล้วทั้งสองแบบ): `reviewer` ที่มากับระบบมี `Bash(npm test *)` ใน mode `dontAsk` และ rule ของ Bash ทุกข้อที่เกิดจากปุ่ม Always ถ้าคำสั่งนั้นรันโค้ดจาก repo
+  - `cat /proc/<pid>/environ` ตรงๆ ใน mode `acceptEdits` ขึ้น Approval ก่อน ส่วน `Read` และ `Grep` ไม่ยอมอ่านไฟล์นี้
+  - ก่อน P5: อย่าใช้ `reviewer` อย่ากด Always และอย่าอนุมัติคำสั่งที่รันโค้ดจาก repo กับ repo ที่ไม่ไว้ใจ
+  - ทางแก้จริงคือ sandbox ให้ Bash ของ agent ซึ่งเป็นงานแรกของ P5
 - Ledger ในโหมด subscription ขาด call ของ auto-compact และอาจนับ output ต่ำกว่าจริงเมื่อ `stream_event` ถูกทิ้งระหว่างที่ runner ต่อ app ไม่ได้ จนกว่า P4 จะเทียบกับ `result.modelUsage`
 - TypeScript pin ที่ 6.0.3 เพราะ typescript-eslint ยังไม่รองรับ TypeScript 7.0
 - `claude auth status` ไม่ได้ตรวจว่า token ใช้ได้จริง health สีเขียวในโหมด subscription จึงแปลว่า "พบ token" เท่านั้น

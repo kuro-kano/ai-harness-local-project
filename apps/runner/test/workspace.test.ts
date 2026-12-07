@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExecFn } from '../src/claude-cli.ts';
-import { createWorkspace, ensureGitignore, workspacePath } from '../src/workspace.ts';
+import { createWorkspace, ensureGitignore, scanWorkspace, workspacePath } from '../src/workspace.ts';
 
 let root: string;
 beforeEach(() => {
@@ -86,5 +86,29 @@ describe('ensureGitignore', () => {
     symlinkSync(target, path.join(root, '.gitignore'));
     await expect(ensureGitignore(path.join(root, '.gitignore'))).rejects.toThrow('not a regular file');
     expect(readFileSync(target, 'utf8')).toBe('');
+  });
+});
+
+describe('scanWorkspace', () => {
+  it('lists files without following symlinks and returns CLAUDE.md', async () => {
+    const dir = path.join(root, 'demo');
+    for (const sub of ['src/deep', '.git', 'node_modules/x', '.harness']) mkdirSync(path.join(dir, sub), { recursive: true });
+    for (const file of ['src/deep/b.ts', 'src/a.ts', '.git/HEAD', 'node_modules/x/i.js', '.harness/u', 'CLAUDE.md']) {
+      writeFileSync(path.join(dir, file), 'สวัสดี');
+    }
+    symlinkSync('/etc', path.join(dir, 'link'));
+    const scan = await scanWorkspace(root, 'demo');
+    expect(scan).toMatchObject({ name: 'demo', truncated: false, claudeMd: 'สวัสดี', claudeMdTruncated: false });
+    expect(scan.files).toEqual(['CLAUDE.md', 'link', 'src/a.ts', 'src/deep/b.ts']);
+
+    writeFileSync(path.join(dir, 'src/a.ts'), 'changed');
+    expect((await scanWorkspace(root, 'demo')).treeHash).toBe(scan.treeHash);
+  });
+
+  it('ignores a CLAUDE.md that is a symlink, and refuses a missing workspace', async () => {
+    mkdirSync(path.join(root, 'demo'));
+    symlinkSync('/etc/passwd', path.join(root, 'demo', 'CLAUDE.md'));
+    expect(await scanWorkspace(root, 'demo')).toMatchObject({ claudeMd: null, claudeMdTruncated: false });
+    await expect(scanWorkspace(root, 'missing')).rejects.toThrow('not a workspace folder');
   });
 });

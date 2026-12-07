@@ -1,0 +1,155 @@
+import type { Logger } from 'pino';
+import { RPC_ERROR, RpcError } from '@harness/shared';
+import type { PermissionRequestParams, PermissionResult, SessionEndedParams } from '@harness/shared';
+import type { RunnerPeer } from './connection.ts';
+
+type Notification =
+  | { method: 'session.event'; params: { id: string; message: unknown } }
+  | { method: 'session.ended'; params: SessionEndedParams }
+  | { method: 'permission.cancelled'; params: { id: string; toolUseId: string } };
+
+type Buffered = { note: Notification; bytes: number };
+
+const isStreamEvent = ({ note }: Buffered): boolean =>
+  note.method === 'session.event' && (note.params.message as { type?: unknown } | null)?.type === 'stream_event';
+const isEvent = ({ note }: Buffered): boolean => note.method === 'session.event';
+
+/**
+ * What sessions say to app, across reconnects. While app is unreachable, notifications wait
+ * in a bounded buffer and are sent in order after the next runner.hello. When the buffer is
+ * full, stream_events go first, then the oldest other events. session.ended and
+ * permission.cancelled are small and always kept.
+ */
+export class AppChannel {
+  readonly #log: Logger;
+  readonly #maxBytes: number;
+  #peer: RunnerPeer | null = null;
+  #buffer: Buffered[] = [];
+  #bytes = 0;
+  #dropped = { streamEvents: 0, events: 0 };
+  readonly #waiting = new Set<() => void>();
+
+  constructor(options: { log: Logger; maxBufferBytes?: number }) {
+    this.#log = options.log;
+    this.#maxBytes = options.maxBufferBytes ?? 16 * 1024 * 1024;
+  }
+
+  /**
+   * Sessions that ended while app was away. runner.hello still lists them: otherwise app
+   * would mark them interrupted before it reads the result waiting in the buffer.
+   */
+  get unreportedEndedIds(): string[] {
+    return this.#buffer.flatMap(({ note }) => (note.method === 'session.ended' ? [note.params.id] : []));
+  }
+
+  /** The connection is up and runner.hello has been sent. */
+  attach(peer: RunnerPeer): void {
+    this.#peer = peer;
+    const { streamEvents, events } = this.#dropped;
+    if (streamEvents + events > 0) this.#log.warn({ streamEvents, events }, 'events were dropped while app was unreachable');
+    this.#dropped = { streamEvents: 0, events: 0 };
+    const queued = this.#buffer;
+    this.#buffer = [];
+    this.#bytes = 0;
+    for (const { note } of queued) this.notify(note);
+    for (const wake of [...this.#waiting]) wake();
+  }
+
+  detach(): void {
+    this.#peer = null;
+  }
+
+  notify(note: Notification): void {
+    const peer = this.#peer;
+    if (peer && !peer.closed) {
+      try {
+        peer.notify(note.method, note.params);
+        return;
+      } catch (error) {
+        if (error instanceof RpcError && error.code !== RPC_ERROR.NOT_CONNECTED) {
+          this.#log.error({ err: error, method: note.method }, 'notification refused');
+          return;
+        }
+        // The socket is closing. Nothing more goes out before the next hello, so the order holds.
+        this.#peer = null;
+      }
+    }
+    this.#hold(note);
+  }
+
+  /**
+   * Asks app and waits as long as it takes. If the connection drops, the same request is sent
+   * again after the next hello; app matches it to its card by toolUseId. Once `signal` aborts,
+   * the answer no longer matters: app is told to drop the card.
+   */
+  async requestPermission(params: PermissionRequestParams, signal: AbortSignal): Promise<PermissionResult> {
+    const cancelled: PermissionResult = { behavior: 'deny', message: 'The call was cancelled.' };
+    let asked = false;
+    let onAbort = () => {};
+    const aborted = new Promise<'aborted'>((resolve) => {
+      onAbort = () => resolve('aborted');
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      for (;;) {
+        if (!(await this.#connected(aborted))) break;
+        const peer = this.#peer;
+        if (!peer) continue;
+        asked = true;
+        try {
+          const answer = await Promise.race([peer.request('permission.request', params, { timeoutMs: null }), aborted]);
+          if (answer === 'aborted') break;
+          return answer;
+        } catch (error) {
+          if (!(error instanceof RpcError) || error.code !== RPC_ERROR.NOT_CONNECTED) {
+            this.#log.error({ err: error, session: params.id, tool: params.toolName }, 'permission.request failed; denying the call');
+            return { behavior: 'deny', message: 'The harness could not ask the user for approval.' };
+          }
+          if (this.#peer === peer) this.#peer = null;
+        }
+      }
+      if (asked) this.notify({ method: 'permission.cancelled', params: { id: params.id, toolUseId: params.toolUseId } });
+      return cancelled;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /** Waits for a connection; false when the request was aborted first. */
+  async #connected(aborted: Promise<'aborted'>): Promise<boolean> {
+    let wake = () => {};
+    const ready = new Promise<'ready'>((resolve) => (wake = () => resolve('ready')));
+    if (this.#peer && !this.#peer.closed) wake();
+    else this.#waiting.add(wake);
+    try {
+      // `aborted` comes first, so it wins when both are already settled.
+      return (await Promise.race([aborted, ready])) === 'ready';
+    } finally {
+      this.#waiting.delete(wake);
+    }
+  }
+
+  #hold(note: Notification): void {
+    const item = { note, bytes: Buffer.byteLength(JSON.stringify(note.params)) };
+    this.#buffer.push(item);
+    this.#bytes += item.bytes;
+    if (this.#bytes <= this.#maxBytes) return;
+    this.#dropped.streamEvents += this.#drop(isStreamEvent, Infinity);
+    this.#dropped.events += this.#drop(isEvent, this.#bytes - this.#maxBytes);
+  }
+
+  /** Drops matching items, oldest first, until `excess` bytes are gone. Returns how many. */
+  #drop(match: (item: Buffered) => boolean, excess: number): number {
+    if (excess <= 0) return 0;
+    const before = this.#buffer.length;
+    let freed = 0;
+    this.#buffer = this.#buffer.filter((item) => {
+      if (freed >= excess || !match(item)) return true;
+      freed += item.bytes;
+      return false;
+    });
+    this.#bytes -= freed;
+    return before - this.#buffer.length;
+  }
+}

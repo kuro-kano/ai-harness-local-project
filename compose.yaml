@@ -22,7 +22,6 @@ services:
     build: { context: ., dockerfile: apps/runner/Dockerfile }
     environment:   # ไม่มี ANTHROPIC_API_KEY
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN}   # โหมด subscription
-      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
       APP_INTERNAL_URL: ws://app:3001/internal
       RUNNER_SECRET: ${RUNNER_SECRET}
       CLAUDE_CONFIG_DIR: /sessions

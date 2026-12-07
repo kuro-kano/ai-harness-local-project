@@ -1,0 +1,71 @@
+import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { SessionConfig } from '@harness/shared';
+import { AsyncQueue } from '../src/async-queue.ts';
+import type { QueryFn } from '../src/sessions.ts';
+
+export const sessionConfig = (overrides: Partial<SessionConfig> = {}): SessionConfig => ({
+  sessionId: 's1',
+  auth: 'plan',
+  model: 'claude-sonnet-5-5',
+  tools: [],
+  allowedTools: [],
+  disallowedTools: [],
+  permissionMode: 'default',
+  cwd: '/workspaces/demo',
+  systemPrompt: 'You are a test.',
+  mcpServers: {},
+  env: {},
+  idleTimeoutMs: 60_000,
+  ...overrides,
+});
+
+export type FakeQuery = {
+  options: Options;
+  /** Texts the "CLI" read from its input. */
+  received: string[];
+  emit: (message: Record<string, unknown>) => void;
+  /** Ends the process: cleanly, or with an error. */
+  exit: (error?: Error) => void;
+  interrupts: number;
+  closed: boolean;
+  inputEnded: boolean;
+};
+
+/** A query() whose messages the test writes. Like the CLI, it exits when its input ends. */
+export function fakeQuery(behaviour: { ignoreInputEnd?: boolean } = {}) {
+  const queries: FakeQuery[] = [];
+  const query: QueryFn = ({ prompt, options }) => {
+    const out = new AsyncQueue<SDKMessage>();
+    let failure: Error | undefined;
+    const fake: FakeQuery = {
+      options,
+      received: [],
+      emit: (message) => void out.push(message as unknown as SDKMessage),
+      exit: (error) => {
+        failure = error;
+        out.end();
+      },
+      interrupts: 0,
+      closed: false,
+      inputEnded: false,
+    };
+    queries.push(fake);
+    void (async () => {
+      for await (const m of prompt as AsyncIterable<SDKUserMessage>) fake.received.push(m.message.content as string);
+      fake.inputEnded = true;
+      if (!behaviour.ignoreInputEnd) out.end();
+    })();
+    const messages = (async function* () {
+      yield* out;
+      if (failure) throw failure;
+    })();
+    return Object.assign(messages, {
+      interrupt: async () => void fake.interrupts++,
+      close: () => {
+        fake.closed = true;
+        out.end();
+      },
+    }) as unknown as Query;
+  };
+  return { query, queries };
+}

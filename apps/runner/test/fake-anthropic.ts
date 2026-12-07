@@ -1,0 +1,149 @@
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { connect } from 'node:net';
+import type { AddressInfo, Server } from 'node:net';
+import path from 'node:path';
+
+type Block = Record<string, unknown> & { type: string };
+export type ApiMessage = { role: string; content: string | Block[] };
+export type ApiCall = {
+  /** `gateway` = ANTHROPIC_BASE_URL, `anthropic` = https://api.anthropic.com through the proxy. */
+  via: 'gateway' | 'anthropic';
+  method: string;
+  path: string;
+  headers: IncomingHttpHeaders;
+  body: { messages?: ApiMessage[]; tools?: { name: string }[]; stream?: boolean; model?: string } | null;
+};
+
+const ANTHROPIC_HOST = 'api.anthropic.com';
+
+/**
+ * Plays the Anthropic API on loopback, twice: as ANTHROPIC_BASE_URL over HTTP, and as
+ * api.anthropic.com behind an HTTPS proxy that refuses every other host. The proxy ends TLS
+ * with a throwaway certificate, so plan sessions run unchanged without reaching the network.
+ *
+ * A user message `CALL {"name":…,"input":…}` makes the "model" call that tool once; after the
+ * tool's result, and for anything else, it answers with text.
+ */
+export async function fakeAnthropic(dir: string) {
+  const calls: ApiCall[] = [];
+  const refusedHosts: string[] = [];
+  const answer = (via: ApiCall['via']) => (req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8');
+      let body: ApiCall['body'] = null;
+      try {
+        body = JSON.parse(text) as ApiCall['body'];
+      } catch {
+        // Not JSON: recorded without a body.
+      }
+      const path = (req.url ?? '').split('?', 1)[0]!;
+      calls.push({ via, method: req.method ?? '', path, headers: req.headers, body });
+      if (req.method === 'POST' && path === '/v1/messages' && body) return sendMessage(res, body);
+      if (req.method === 'POST' && path === '/v1/messages/count_tokens') return sendJson(res, 200, { input_tokens: 10 });
+      return sendJson(res, 404, { type: 'error', error: { type: 'not_found_error', message: 'Not found' } });
+    });
+  };
+
+  const cert = makeCertificate(dir);
+  const gateway = createHttpServer(answer('gateway'));
+  const tls = createHttpsServer({ key: readFileSync(cert.key), cert: readFileSync(cert.cert) }, answer('anthropic'));
+  const proxy = createHttpServer((req, res) => {
+    refusedHosts.push(req.headers.host ?? '');
+    res.writeHead(403).end();
+  });
+  proxy.on('connect', (req, socket) => {
+    socket.on('error', () => {});
+    if (req.url !== `${ANTHROPIC_HOST}:443`) {
+      refusedHosts.push(req.url ?? '');
+      socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+      return;
+    }
+    const target = connect(portOf(tls), '127.0.0.1', () => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      socket.pipe(target).pipe(socket);
+    });
+    target.on('error', () => socket.destroy());
+    socket.on('close', () => target.destroy());
+  });
+  for (const server of [gateway, tls, proxy]) {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+  }
+  const proxyUrl = `http://127.0.0.1:${portOf(proxy)}`;
+  return {
+    calls,
+    refusedHosts,
+    gatewayUrl: `http://127.0.0.1:${portOf(gateway)}`,
+    /** Environment that sends all other traffic to the proxy. */
+    env: { HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, NO_PROXY: '127.0.0.1', NODE_EXTRA_CA_CERTS: cert.cert },
+    close: () => {
+      for (const server of [gateway, tls, proxy]) {
+        server.closeAllConnections();
+        server.close();
+      }
+    },
+  };
+}
+
+const portOf = (server: Server) => (server.address() as AddressInfo).port;
+
+function makeCertificate(dir: string): { key: string; cert: string } {
+  const key = path.join(dir, 'key.pem');
+  const cert = path.join(dir, 'cert.pem');
+  const args = ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2'];
+  execFileSync(
+    'openssl',
+    [...args, '-subj', `/CN=${ANTHROPIC_HOST}`, '-addext', `subjectAltName=DNS:${ANTHROPIC_HOST}`, '-keyout', key, '-out', cert],
+    { stdio: 'ignore' },
+  );
+  return { key, cert };
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+}
+
+export const blocksOf = (message: ApiMessage | undefined): Block[] =>
+  typeof message?.content === 'string' ? [{ type: 'text', text: message.content }] : (message?.content ?? []);
+
+let nextId = 0;
+
+function sendMessage(res: ServerResponse, body: NonNullable<ApiCall['body']>): void {
+  const id = `msg_${++nextId}`;
+  const block = nextBlock(body);
+  const stopReason = block.type === 'tool_use' ? 'tool_use' : 'end_turn';
+  const message = { id, type: 'message', role: 'assistant', model: body.model, stop_sequence: null };
+  const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  if (!body.stream) return sendJson(res, 200, { ...message, content: [block], stop_reason: stopReason, usage });
+
+  const isTool = block.type === 'tool_use';
+  const events = [
+    { type: 'message_start', message: { ...message, content: [], stop_reason: null, usage: { ...usage, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: isTool ? { ...block, input: {} } : { type: 'text', text: '' } },
+    {
+      type: 'content_block_delta',
+      index: 0,
+      delta: isTool ? { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } : { type: 'text_delta', text: block.text },
+    },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage },
+    { type: 'message_stop' },
+  ];
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  res.end(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''));
+}
+
+function nextBlock(body: NonNullable<ApiCall['body']>): Block {
+  const last = blocksOf(body.messages?.findLast((m) => m.role === 'user'));
+  const command = last.map((b) => (typeof b.text === 'string' ? /^CALL (\{.*\})$/m.exec(b.text)?.[1] : undefined)).find(Boolean);
+  // Only the main conversation has tools; background calls (titles and so on) get text.
+  if (!command || !body.tools?.length) return { type: 'text', text: 'All done.' };
+  return { type: 'tool_use', id: `toolu_${++nextId}`, ...(JSON.parse(command) as { name: string; input: unknown }) };
+}

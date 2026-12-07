@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs';
+import { query } from '@anthropic-ai/claude-agent-sdk';
 import { pino } from 'pino';
+import { AppChannel } from './app-channel.ts';
 import { ConfigError, loadConfig, scrubEnv } from './config.ts';
 import { RunnerConnection } from './connection.ts';
 import { execProcess, resolveClaudeExecutable, sdkVersion } from './claude-cli.ts';
 import { registerHandlers } from './handlers.ts';
+import { SessionService } from './sessions.ts';
 
 const removed = scrubEnv(process.env);
 
@@ -34,19 +37,31 @@ const runnerVersion = (
   JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
 ).version;
 let executable: string | undefined;
+const claudeExecutable = () => (executable ??= resolveClaudeExecutable(config.claudeExecutable));
+
+const channel = new AppChannel({ log });
+const sessions = new SessionService({
+  query,
+  channel,
+  workspacesDir: config.workspacesDir,
+  claudeExecutable,
+  env: process.env,
+  log,
+});
 
 const connection = new RunnerConnection({
   url: config.appUrl,
   secret: config.secret,
   log,
-  hello: () => ({ liveSessionIds: [], runnerVersion, sdkVersion: sdkVersion(), workspacesDir: config.workspacesDir }),
-  register: (peer) =>
-    registerHandlers(peer, {
-      config,
-      exec: execProcess,
-      claudeExecutable: () => (executable ??= resolveClaudeExecutable(config.claudeExecutable)),
-      env: process.env,
-    }),
+  hello: () => ({
+    liveSessionIds: [...new Set([...sessions.liveIds, ...channel.unreportedEndedIds])],
+    runnerVersion,
+    sdkVersion: sdkVersion(),
+    workspacesDir: config.workspacesDir,
+  }),
+  onReady: (peer) => channel.attach(peer),
+  onClosed: () => channel.detach(),
+  register: (peer) => registerHandlers(peer, { config, exec: execProcess, claudeExecutable, env: process.env, sessions }),
 });
 
 connection.start();
@@ -54,7 +69,10 @@ log.info({ app: config.appUrl, workspaces: config.workspacesDir, sdkVersion: sdk
 
 const stop = async (signal: string) => {
   log.info({ signal }, 'runner stopping');
+  // The channel goes first: app then finds these sessions missing from the next hello and
+  // marks them interrupted, instead of hearing that they were closed on purpose.
   await connection.stop();
+  await sessions.closeAll();
   process.exit(0);
 };
 process.on('SIGTERM', () => void stop('SIGTERM'));

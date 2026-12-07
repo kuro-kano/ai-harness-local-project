@@ -1,0 +1,208 @@
+import type { CanUseTool, Options, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { Logger } from 'pino';
+import { RPC_ERROR, RpcError } from '@harness/shared';
+import type { SessionConfig, SessionEndReason } from '@harness/shared';
+import type { AppChannel } from './app-channel.ts';
+import { AsyncQueue } from './async-queue.ts';
+import { buildQueryOptions } from './query-options.ts';
+import { assertWorkspaceDir } from './workspace.ts';
+
+export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => Query;
+
+export type SessionServiceDeps = {
+  query: QueryFn;
+  channel: AppChannel;
+  workspacesDir: string;
+  /** Resolved lazily so a missing binary fails the start, not the runner. */
+  claudeExecutable: () => string;
+  env: NodeJS.ProcessEnv;
+  log: Logger;
+  /** How long Claude Code may take to exit after its input closed. */
+  exitGraceMs?: number;
+};
+
+type LiveSession = {
+  id: string;
+  idleTimeoutMs: number;
+  input: AsyncQueue<SDKUserMessage>;
+  query: Query;
+  /** Aborted when the session ends, so no approval outlives its process. */
+  ended: AbortController;
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
+  killTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Set once the runner closes the session; it takes no more messages. */
+  closing: SessionEndReason | null;
+  resultSubtype: string | null;
+  done: Promise<void>;
+};
+
+/** One query() per session in streaming-input mode (DESIGN.md "runner ↔ app"). */
+export class SessionService {
+  readonly #deps: SessionServiceDeps;
+  readonly #sessions = new Map<string, LiveSession>();
+
+  constructor(deps: SessionServiceDeps) {
+    this.#deps = deps;
+  }
+
+  get liveIds(): string[] {
+    return [...this.#sessions.keys()];
+  }
+
+  /** Opens a session. It waits for its first message, which app sends with session.send. */
+  async start(config: SessionConfig): Promise<void> {
+    const { channel, env, log, workspacesDir } = this.#deps;
+    const id = config.sessionId;
+    await assertWorkspaceDir(workspacesDir, config.cwd);
+    // A process that is still closing would share the transcript with the new one.
+    for (let previous = this.#sessions.get(id); previous; previous = this.#sessions.get(id)) {
+      if (!previous.closing) throw new RpcError(RPC_ERROR.INVALID_PARAMS, `Session ${id} is already open`);
+      await previous.done;
+    }
+
+    const input = new AsyncQueue<SDKUserMessage>();
+    const ended = new AbortController();
+    const canUseTool: CanUseTool = async (toolName, toolInput, o) => {
+      const answer = await channel.requestPermission(
+        {
+          id,
+          toolName,
+          input: toolInput,
+          toolUseId: o.toolUseID,
+          suggestions: o.suggestions,
+          title: o.title,
+          description: o.description,
+          decisionReason: o.decisionReason,
+          blockedPath: o.blockedPath,
+          suppressAlwaysAllowRule: o.suppressAlwaysAllowRule,
+          defaultToNo: o.defaultToNo,
+        },
+        AbortSignal.any([o.signal, ended.signal]),
+      );
+      return toSdkResult(answer, toolInput);
+    };
+    const query = this.#deps.query({
+      prompt: input,
+      options: {
+        ...buildQueryOptions(config, { env, executable: this.#deps.claudeExecutable() }),
+        canUseTool,
+        stderr: (data) => log.debug({ session: id, stderr: data.trimEnd() }, 'claude stderr'),
+      },
+    });
+    const session: LiveSession = {
+      id,
+      idleTimeoutMs: config.idleTimeoutMs,
+      input,
+      query,
+      ended,
+      idleTimer: undefined,
+      killTimer: undefined,
+      closing: null,
+      resultSubtype: null,
+      done: Promise.resolve(),
+    };
+    this.#sessions.set(id, session);
+    this.#armIdleTimer(session);
+    session.done = this.#run(session);
+    log.info({ session: id, auth: config.auth, model: config.model, resumed: config.resume !== undefined }, 'session started');
+  }
+
+  send(id: string, text: string): void {
+    const session = this.#live(id);
+    clearTimeout(session.idleTimer);
+    session.input.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
+  }
+
+  async interrupt(id: string): Promise<void> {
+    await this.#live(id).query.interrupt();
+  }
+
+  /** Stops the session now, whatever it is doing. Its transcript stays for a resume. */
+  async close(id: string): Promise<void> {
+    const session = this.#live(id);
+    this.#kill(session, 'closed');
+    await session.done;
+  }
+
+  /** For shutdown: ends every process. */
+  async closeAll(): Promise<void> {
+    const sessions = [...this.#sessions.values()];
+    for (const session of sessions) this.#kill(session, 'closed');
+    await Promise.all(sessions.map((s) => s.done));
+  }
+
+  #live(id: string): LiveSession {
+    const session = this.#sessions.get(id);
+    if (!session || session.closing) throw new RpcError(RPC_ERROR.SESSION_NOT_LIVE, `Session ${id} is not open`);
+    return session;
+  }
+
+  async #run(session: LiveSession): Promise<void> {
+    const { channel, log } = this.#deps;
+    let failure: string | null = null;
+    try {
+      for await (const message of session.query) {
+        channel.notify({ method: 'session.event', params: { id: session.id, message } });
+        if (message.type === 'result') {
+          session.resultSubtype = message.subtype;
+          if (!session.closing) this.#armIdleTimer(session);
+        } else if (isTurnActivity(message)) {
+          // A queued message started another turn, which ends with its own result.
+          clearTimeout(session.idleTimer);
+        }
+      }
+    } catch (error) {
+      // Killing the process can surface as an error; that is what the runner asked for.
+      if (!session.closing) failure = error instanceof Error ? error.message : String(error);
+    }
+    clearTimeout(session.idleTimer);
+    clearTimeout(session.killTimer);
+    session.input.end();
+    session.ended.abort();
+    // Let cancelled approvals reach app before session.ended.
+    await new Promise((resolve) => setImmediate(resolve));
+    this.#sessions.delete(session.id);
+    const reason = failure === null ? (session.closing ?? 'exited') : 'error';
+    channel.notify({ method: 'session.ended', params: { id: session.id, subtype: session.resultSubtype, reason, error: failure } });
+    log[failure === null ? 'info' : 'warn']({ session: session.id, reason, error: failure }, 'session ended');
+  }
+
+  #armIdleTimer(session: LiveSession): void {
+    clearTimeout(session.idleTimer);
+    session.idleTimer = setTimeout(() => {
+      session.closing = 'idle_timeout';
+      session.input.end();
+      session.killTimer = setTimeout(() => session.query.close(), this.#deps.exitGraceMs ?? 10_000);
+    }, session.idleTimeoutMs);
+  }
+
+  #kill(session: LiveSession, reason: SessionEndReason): void {
+    session.closing ??= reason;
+    clearTimeout(session.idleTimer);
+    session.input.end();
+    session.query.close();
+  }
+}
+
+function isTurnActivity(message: SDKMessage): boolean {
+  return (
+    message.type === 'assistant' ||
+    message.type === 'user' ||
+    message.type === 'stream_event' ||
+    (message.type === 'system' && message.subtype === 'init')
+  );
+}
+
+type AppAnswer = Awaited<ReturnType<AppChannel['requestPermission']>>;
+
+/** Rules apply to the running session only, whatever destination the SDK suggested: no settings file is written. */
+function toSdkResult(answer: AppAnswer, input: Record<string, unknown>): PermissionResult {
+  if (answer.behavior === 'deny') return answer;
+  return {
+    behavior: 'allow',
+    updatedInput: answer.updatedInput ?? input,
+    ...(answer.updatedPermissions && {
+      updatedPermissions: answer.updatedPermissions.map((update) => ({ ...(update as PermissionUpdate), destination: 'session' as const })),
+    }),
+  };
+}

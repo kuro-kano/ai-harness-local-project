@@ -2,7 +2,8 @@ import type { RunnerConfig } from './config.ts';
 import type { RunnerPeer } from './connection.ts';
 import { claudeAuthStatus } from './claude-cli.ts';
 import type { ExecFn } from './claude-cli.ts';
-import { createWorkspace } from './workspace.ts';
+import type { SessionService } from './sessions.ts';
+import { createWorkspace, scanWorkspace } from './workspace.ts';
 
 export type HandlerDeps = {
   config: Pick<RunnerConfig, 'workspacesDir'>;
@@ -10,12 +11,12 @@ export type HandlerDeps = {
   /** Resolved lazily so a missing binary fails the health check, not the runner. */
   claudeExecutable: () => string;
   env: NodeJS.ProcessEnv;
+  sessions: Pick<SessionService, 'start' | 'send' | 'interrupt' | 'close'>;
 };
 
-/**
- * Requests the runner serves in Phase 0. The session.* methods are left unregistered,
- * so app gets "Method not available" until Phase 1.
- */
+const OK = { ok: true } as const;
+
+/** Requests the runner serves (DESIGN.md "runner ↔ app"). */
 export function registerHandlers(peer: RunnerPeer, deps: HandlerDeps): void {
   peer.handle('auth.status', () =>
     claudeAuthStatus({ exec: deps.exec, executable: deps.claudeExecutable(), env: deps.env }),
@@ -23,4 +24,21 @@ export function registerHandlers(peer: RunnerPeer, deps: HandlerDeps): void {
   peer.handle('workspace.create', ({ name }) =>
     createWorkspace(deps.config.workspacesDir, name, { exec: deps.exec, env: deps.env }),
   );
+  peer.handle('workspace.scan', ({ name }) => scanWorkspace(deps.config.workspacesDir, name));
+  peer.handle('session.start', async ({ config }) => {
+    await deps.sessions.start(config);
+    return OK;
+  });
+  peer.handle('session.send', ({ id, message }) => {
+    deps.sessions.send(id, message);
+    return OK;
+  });
+  peer.handle('session.interrupt', async ({ id }) => {
+    await deps.sessions.interrupt(id);
+    return OK;
+  });
+  peer.handle('session.close', async ({ id }) => {
+    await deps.sessions.close(id);
+    return OK;
+  });
 }

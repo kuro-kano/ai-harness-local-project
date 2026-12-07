@@ -8,9 +8,11 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 - [x] Step 0. Design doc and progress file
 - [x] Step 1. Shared contracts (`packages/shared`)
 - [x] Step 2. Model Gateway, usage, approvals and budget services, migration 0001
-- [ ] Step 3. Runner SessionService and the contract test with the real CLI
-  - [ ] Once the contract test has run, update DESIGN.md with the real results: the D3 allowlist, the `/proc` measurement and the contract-test column of the SDK table. Replace every "not measured yet" note (details under "Owed to DESIGN.md after step 3").
+- [x] Step 3. Runner SessionService and the contract test with the real CLI
+  - [x] The gateway waits for a silent Ollama longer than Claude Code does
+  - [x] Once the contract test has run, update DESIGN.md with the real results: the D3 allowlist, the `/proc` measurement and the contract-test column of the SDK table. Replace every "not measured yet" note.
 - [ ] Step 4. AGENT.md loader and option mapping
+  - [ ] Ollama sessions, and only those, get `API_FORCE_IDLE_TIMEOUT=0` in their env. Test it for Ollama and for Claude in both auth modes.
 - [ ] Step 5. Session core
   - [ ] `suppressAlwaysAllowRule`: store the card with `alwaysRules: null`. `POST /api/approvals/:id` with `allow_always` answers 400 `always_not_allowed`, and the fallback rule (exact Bash command or tool name) is never built for it.
   - [ ] Approval test for that case, with and without SDK suggestions, for Bash and another tool: 400, the card still pending, no `permission_rules` row, nothing sent to the runner; `allow_once` and `deny` still work.
@@ -25,18 +27,12 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 ## Now
 
 - In progress: none.
-- Next: step 3 (runner SessionService and the contract test with the real CLI). It has two stop points, see below.
+- Next: step 4 (AGENT.md loader and option mapping).
 
 ## Stop points
 
-- Step 3: if the CLI in gateway mode requests a path outside the D3 allowlist, stop and tell the user before choosing what to do.
-- Step 3: show the DESIGN.md diff with the measured results before committing.
+- Any SDK upgrade: if the CLI in gateway mode requests a path outside the D3 allowlist (the contract test fails), stop and tell the user before choosing what to do. With 0.3.337 it does not.
 - Any step: if a library's real API disagrees with DESIGN.md, stop and tell the user.
-
-## Owed to DESIGN.md after step 3
-
-- The measured `/proc/*/environ` result replaces "not measured yet" in "ข้อจำกัดที่รู้แล้ว", the P5 build prompt and the P5 roadmap row.
-- The "Contract test" column of "ความต่างของ SDK" (rows 2, 6 and 10), and the note in "Model Gateway" item 3 that the allowlist has not been compared with the real CLI.
 
 ## Log
 
@@ -85,5 +81,36 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - On shutdown, open streams are cut and their usage so far is stored.
   - api_key mode without `ANTHROPIC_API_KEY`: the gateway answers 401 `authentication_error`.
 - Known limits:
-  - Node's `fetch` gives up after 5 minutes without response headers. A slow local model with a long prompt could hit that and get a 502, which Claude Code should retry. Not tested.
   - When the client disconnects mid-stream, output tokens are undercounted, because the final count never arrived.
+
+### Step 3
+- Files, runner: `src/async-queue.ts`, `src/query-options.ts`, `src/app-channel.ts`, `src/sessions.ts` (new); `src/connection.ts`, `src/handlers.ts`, `src/index.ts`, `src/workspace.ts`; tests `contract.test.ts`, `sessions.test.ts`, `app-channel.test.ts`, `query-options.test.ts` (new), `workspace.test.ts`, `connection.test.ts`; test helpers `fake-app.ts`, `fake-anthropic.ts`, `fake-query.ts` (new).
+- Files, app: `gateway/forward.ts`, `gateway/routes.ts`, `package.json` (undici 7.30.2); test `gateway-forward.test.ts`.
+- Files, other: `compose.yaml` (the scrub variable removed), `pnpm-lock.yaml`, `docs/DESIGN.md`.
+- Tests: typecheck, lint and build pass; 323 tests pass. The contract test runs the real runner and the bundled CLI against loopback fakes (about 15 s, needs `openssl`). It also passed inside the runner image with the compose.yaml restrictions and no network. Nothing has run against the real Anthropic API or a real Ollama.
+- Contract test results (SDK 0.3.337), all in DESIGN.md too:
+  - Gateway mode calls only `POST /v1/messages`, so the allowlist holds.
+  - `env` in Bash shows no plan token, `RUNNER_SECRET` or `APP_INTERNAL_URL`.
+  - `/proc/*/environ` shows both secrets to Bash, on the host and in the container. `npm test` reads them without an approval under the seeded reviewer's rule and under an "Always" rule. A plain `cat` asks for approval in `acceptEdits`; Read refuses the file (so does Grep, checked by hand). Sandboxing Bash is the first P5 item.
+  - Resume after a kill with a pending approval works, both when only the runner dies and when the CLI dies with it.
+- Decisions made on the way:
+  - `strictMcpConfig: true` in every session: only the MCP servers app sends are used.
+  - `runner.hello` also lists sessions that ended while app was away, until their `session.ended` is delivered. Otherwise app would mark them interrupted before reading the result.
+  - On SIGTERM the runner leaves the channel first and then ends its sessions, so app sees them as interrupted, not closed.
+  - `session.close` ends the process at once. The idle timeout closes the input and kills the process if it has not exited after 10 s. A session that never gets a message also times out.
+  - Starting a session that is still closing waits for the old process, because both use one transcript.
+  - If `permission.request` fails for any reason other than a lost connection, the call is denied. Until step 5 adds the handler in app, that means every call that asks.
+  - The event buffer holds 16 MB.
+  - undici is pinned to the version inside Node 24 (7.30.2), because its Agent is passed to Node's own `fetch`. Check it when Node's major version changes.
+- Left for step 5: after `permission.cancelled`, app should still answer the open `permission.request`; the runner ignores the answer, but the request stays in memory until then or until a reconnect.
+- Known limits:
+  - Events sent into a connection that is already dead but not yet noticed are lost, because the channel has no acknowledgements.
+  - Claude Code gives up on a silent model after 360 s and retries. With `API_FORCE_IDLE_TIMEOUT=0` it waits the 600 s of `API_TIMEOUT_MS` (both measured). The user decided to set it for Ollama sessions; step 4 does it.
+- Checked for the user, nothing implemented: can Claude Code get the plan token other than from `CLAUDE_CODE_OAUTH_TOKEN`? Read in CLI 2.1.337 and run with fake tokens. "Works" means the fake API received the token with the OAuth beta header; whether the real API accepts it was not tested.
+  - `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=<n>`: works. The token was in no `/proc/*/environ` and not on disk. The SDK opens no extra descriptor, so it needs the `spawnClaudeCodeProcess` option.
+  - `CLAUDE_BG_AUTH_SNAPSHOT_PATH=<file>`: works, and the CLI deletes the file after reading it. Readable on disk until then; made for the CLI's own background sessions.
+  - `.credentials.json` in `CLAUDE_CONFIG_DIR`: works, but stays on disk, readable by Bash.
+  - `apiKeyHelper`: sends the token as an API key and without the OAuth beta header, so it is not plan login.
+  - The SDK's `getOAuthToken` callback: never called. It is not in the types, and the CLI accepts it only from Anthropic's own apps.
+  - The runner process has its own copy of both secrets in its environ. An `exec` wrapper that moved a fake secret to a descriptor cleared it in the runner image.
+  - Reading the memory of the `claude` process was refused on this machine (`ptrace_scope` is 1); that is a kernel setting, not something the harness controls.

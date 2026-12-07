@@ -1,7 +1,7 @@
 import WebSocket from 'ws';
 import type { RawData } from 'ws';
 import type { Logger } from 'pino';
-import { JsonRpcPeer, appApi, runnerApi } from '@harness/shared';
+import { JsonRpcPeer, RPC_ERROR, RpcError, appApi, runnerApi } from '@harness/shared';
 import type { AppApi, RunnerApi, RunnerHello } from '@harness/shared';
 import { backoffDelay } from './backoff.ts';
 import type { BackoffOptions } from './backoff.ts';
@@ -15,6 +15,9 @@ export type ConnectionOptions = {
   /** Registers the runner's request handlers on each new peer. */
   register: (peer: RunnerPeer) => void;
   hello: () => RunnerHello;
+  /** After runner.hello went out: whatever waited for app can be sent now. */
+  onReady?: (peer: RunnerPeer) => void;
+  onClosed?: () => void;
   backoff?: BackoffOptions;
   /**
    * app pings every 30 s; with no ping for this long the socket is presumed half-open
@@ -88,7 +91,11 @@ export class RunnerConnection {
       const peer: RunnerPeer = new JsonRpcPeer({
         local: runnerApi,
         remote: appApi,
-        send: (text) => socket.send(text),
+        send: (text) => {
+          // ws drops the text without an error when the socket is closing.
+          if (socket.readyState !== WebSocket.OPEN) throw new RpcError(RPC_ERROR.NOT_CONNECTED, 'The socket is not open');
+          socket.send(text);
+        },
         onError: (error, context) => log.warn({ err: error }, `app channel: ${context}`),
       });
       this.#peer = peer;
@@ -99,7 +106,10 @@ export class RunnerConnection {
         peer.notify('runner.hello', this.#opts.hello());
       } catch (error) {
         log.error({ err: error }, 'could not send runner.hello');
+        socket.terminate();
+        return;
       }
+      this.#opts.onReady?.(peer);
     });
 
     socket.on('message', (data: RawData, isBinary: boolean) => {
@@ -124,6 +134,7 @@ export class RunnerConnection {
       clearTimeout(this.#idleTimer);
       this.#peer?.close(`connection closed (${code})`);
       this.#peer = null;
+      this.#opts.onClosed?.();
       if (this.#socket === socket) this.#socket = null;
       if (this.#stopped) return;
       if (code === CLOSE_REPLACED) {

@@ -1,5 +1,20 @@
 import type { IncomingHttpHeaders } from 'node:http';
 import { OLLAMA_PREFIX, matchGatewayRoute } from '@harness/shared';
+import { Agent } from 'undici';
+import type { Dispatcher } from 'undici';
+
+/**
+ * How long Ollama may stay silent, before its headers or between two chunks. fetch's own
+ * limit is 5 minutes, which a slow local model with a long prompt can pass. This one is above
+ * Claude Code's API_TIMEOUT_MS (600,000 by default) and equals the highest value its stream
+ * idle timer accepts (CLI 2.1.337), so the client gives up first, and its disconnect aborts
+ * the call. Raising API_TIMEOUT_MS in the runner beyond this means raising this too.
+ */
+export const OLLAMA_SILENCE_TIMEOUT_MS = 1_800_000;
+
+export function ollamaDispatcher(): Agent {
+  return new Agent({ headersTimeout: OLLAMA_SILENCE_TIMEOUT_MS, bodyTimeout: OLLAMA_SILENCE_TIMEOUT_MS });
+}
 
 /** Response headers passed back to the client, besides `anthropic-*`. */
 const RESPONSE_HEADERS = new Set(['content-type', 'request-id', 'retry-after', 'x-should-retry']);
@@ -50,6 +65,8 @@ export type UpstreamCall = {
   headers: Headers;
   body: Buffer | undefined;
   signal: AbortSignal;
+  /** Replaces fetch's default connection pool and its timeouts. */
+  dispatcher?: Dispatcher;
 };
 
 /** `redirect: 'manual'`, so the key cannot follow a redirect to another host. */
@@ -60,6 +77,7 @@ export function callUpstream(doFetch: typeof fetch, call: UpstreamCall): Promise
     body: call.body as Uint8Array<ArrayBuffer> | undefined,
     signal: call.signal,
     redirect: 'manual',
+    ...(call.dispatcher && { dispatcher: call.dispatcher }),
   });
 }
 

@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { ALWAYS_DENIED_TOOLS } from '@harness/shared';
+import type { SessionConfig } from '@harness/shared';
+import { buildQueryOptions } from '../src/query-options.ts';
+import { sessionConfig } from './fake-query.ts';
+
+/** Everything a runner could hold, wanted or not. */
+const RUNNER_ENV = {
+  PATH: '/usr/bin',
+  CLAUDE_CONFIG_DIR: '/sessions',
+  CLAUDE_CODE_OAUTH_TOKEN: 'plan-token',
+  RUNNER_SECRET: 'secret',
+  APP_INTERNAL_URL: 'ws://app:3001/internal',
+  ANTHROPIC_API_KEY: 'sk-ant-real',
+  ANTHROPIC_BASE_URL: 'http://stray',
+  ANTHROPIC_AUTH_TOKEN: 'stray',
+  CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1',
+};
+const GATEWAY = { ANTHROPIC_BASE_URL: 'http://app:3001', ANTHROPIC_AUTH_TOKEN: 'hst_1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' };
+const build = (overrides: Partial<SessionConfig>) =>
+  buildQueryOptions(sessionConfig(overrides), { env: RUNNER_ENV, executable: '/bin/claude' });
+
+describe('buildQueryOptions', () => {
+  it('passes the config through and adds the fixed options', () => {
+    const systemPrompt = { type: 'preset', preset: 'claude_code', append: 'x' } as const;
+    const mcpServers = { files: { command: 'mcp-files' } };
+    expect(
+      build({ effort: 'high', tools: ['Read'], allowedTools: ['Read'], permissionMode: 'dontAsk', maxTurns: 7, systemPrompt, mcpServers, resume: 'sdk-1' }),
+    ).toMatchObject({
+      model: 'claude-sonnet-5-5',
+      effort: 'high',
+      tools: ['Read'],
+      allowedTools: ['Read'],
+      permissionMode: 'dontAsk',
+      maxTurns: 7,
+      cwd: '/workspaces/demo',
+      systemPrompt,
+      mcpServers,
+      resume: 'sdk-1',
+      settingSources: [],
+      strictMcpConfig: true,
+      includePartialMessages: true,
+      pathToClaudeCodeExecutable: '/bin/claude',
+    });
+  });
+
+  it('leaves out effort, maxTurns and resume when the config has none', () => {
+    const options = build({});
+    for (const key of ['effort', 'maxTurns', 'resume']) expect(options).not.toHaveProperty(key);
+  });
+
+  it('always denies the tools that leave the harness, once each', () => {
+    const { disallowedTools } = build({ disallowedTools: ['Agent', 'Bash(git push *)'] });
+    expect(disallowedTools).toEqual(['Agent', 'Bash(git push *)', ...ALWAYS_DENIED_TOOLS.filter((t) => t !== 'Agent')]);
+  });
+
+  it('plan: keeps the plan token and drops everything that would replace it', () => {
+    // Even when app sends gateway variables by mistake.
+    expect(build({ auth: 'plan', env: GATEWAY }).env).toEqual({
+      PATH: '/usr/bin',
+      CLAUDE_CONFIG_DIR: '/sessions',
+      CLAUDE_CODE_OAUTH_TOKEN: 'plan-token',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000',
+    });
+  });
+
+  it("gateway: uses app's URL and token, without the plan token", () => {
+    expect(build({ auth: 'gateway', env: GATEWAY }).env).toEqual({ PATH: '/usr/bin', CLAUDE_CONFIG_DIR: '/sessions', ...GATEWAY });
+  });
+
+  it('ollama: also passes the three model variables', () => {
+    const models = { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'm', ANTHROPIC_DEFAULT_SONNET_MODEL: 'm', ANTHROPIC_DEFAULT_OPUS_MODEL: 'm' };
+    expect(build({ auth: 'gateway', model: 'ollama:m', env: { ...GATEWAY, ...models } }).env).toMatchObject({ ...GATEWAY, ...models });
+  });
+
+  it('config.env cannot bring back a variable that is never allowed', () => {
+    const env = build({ env: { ANTHROPIC_API_KEY: 'x', RUNNER_SECRET: 'x', APP_INTERNAL_URL: 'x', CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' } }).env;
+    expect(Object.keys(env!).sort()).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'PATH']);
+  });
+
+  it.each(['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'])("gateway: refuses to start without app's %s", (name) => {
+    expect(() => build({ auth: 'gateway', env: { ...GATEWAY, [name]: '' } })).toThrow(name);
+  });
+});

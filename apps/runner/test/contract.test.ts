@@ -1,0 +1,344 @@
+import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { release, tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { matchGatewayRoute } from '@harness/shared';
+import type { PermissionRequestParams, PermissionResult, SessionConfig, SessionEndedParams } from '@harness/shared';
+import { blocksOf, fakeAnthropic } from './fake-anthropic.ts';
+import type { ApiMessage } from './fake-anthropic.ts';
+import { fakeApp, until } from './fake-app.ts';
+import type { AppPeer } from './fake-app.ts';
+
+/**
+ * Contract test: the real runner process with the real Claude Code that comes with the SDK.
+ * Only its surroundings are fake: app, the Anthropic API and every credential. Run it again
+ * on each SDK upgrade and update DESIGN.md "ความต่างของ SDK".
+ */
+
+const RUNNER_DIR = fileURLToPath(new URL('..', import.meta.url));
+// Values nothing else on this machine has, so that a match can only be these.
+const RUNNER_SECRET = `fake-runner-secret-${crypto.randomUUID()}`;
+const OAUTH_TOKEN = `sk-ant-oat01-fake-${crypto.randomUUID()}`;
+const SLOW = 30_000;
+
+type SdkMessage = { type: string; subtype?: string; session_id?: string; message?: ApiMessage; permissionMode?: string };
+type Ask = { params: PermissionRequestParams; answer: (result: PermissionResult) => void };
+
+let root: string;
+let api: Awaited<ReturnType<typeof fakeAnthropic>>;
+let app: Awaited<ReturnType<typeof fakeApp>>;
+let runner: ChildProcess;
+let runnerOutput = '';
+const events: { id: string; message: SdkMessage }[] = [];
+const ended: SessionEndedParams[] = [];
+const cancelled: string[] = [];
+const asks: Ask[] = [];
+
+const workspace = (name: string) => path.join(root, 'workspaces', name);
+const peer = (): AppPeer => app.conns.at(-1)!.peer;
+const messages = (id: string) => events.filter((e) => e.id === id).map((e) => e.message);
+const results = (id: string) => messages(id).filter((m) => m.type === 'result');
+const asksFor = (id: string) => asks.filter((a) => a.params.id === id);
+const call = (name: string, input: Record<string, unknown>) => `CALL ${JSON.stringify({ name, input })}`;
+const bash = (command: string) => call('Bash', { command, description: 'contract test' });
+
+/** The text of every tool result the session saw. */
+const toolOutput = (id: string) =>
+  messages(id)
+    .filter((m) => m.type === 'user')
+    .flatMap((m) => blocksOf(m.message))
+    .filter((b) => b.type === 'tool_result')
+    .map((b) => (typeof b.content === 'string' ? b.content : JSON.stringify(b.content)))
+    .join('\n');
+
+async function waitFor(check: () => boolean, what: string): Promise<void> {
+  await until(check, SLOW, what).catch((error: unknown) => {
+    throw new Error(`${String(error)}\nrunner output:\n${runnerOutput.slice(-4000)}`);
+  });
+}
+
+async function startRunner(): Promise<void> {
+  const connections = app.conns.length;
+  runner = spawn(process.execPath, ['--conditions=@harness/source', 'src/index.ts'], {
+    cwd: RUNNER_DIR,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    // Its own process group, so a test can kill the runner and Claude Code together.
+    detached: true,
+    // Built from nothing: no real token of this machine can get in.
+    env: {
+      PATH: process.env.PATH,
+      HOME: path.join(root, 'home'),
+      LOG_LEVEL: 'debug',
+      APP_INTERNAL_URL: app.url,
+      RUNNER_SECRET,
+      CLAUDE_CODE_OAUTH_TOKEN: OAUTH_TOKEN,
+      WORKSPACES_DIR: path.join(root, 'workspaces'),
+      CLAUDE_CONFIG_DIR: path.join(root, 'sessions'),
+      ...api.env,
+    },
+  });
+  runner.stdout!.on('data', (d: Buffer) => (runnerOutput += d.toString('utf8')));
+  runner.stderr!.on('data', (d: Buffer) => (runnerOutput += d.toString('utf8')));
+  await waitFor(() => app.conns.length > connections && app.conns.at(-1)!.hellos.length === 1, 'the runner did not connect');
+}
+
+async function startSession(id: string, options: Partial<SessionConfig> & { workspace?: string } = {}): Promise<void> {
+  const { workspace: name = id, ...overrides } = options;
+  mkdirSync(workspace(name), { recursive: true });
+  const auth = overrides.auth ?? 'plan';
+  const config: SessionConfig = {
+    sessionId: id,
+    auth,
+    model: 'claude-sonnet-5-5',
+    effort: 'medium',
+    tools: { type: 'preset', preset: 'claude_code' },
+    allowedTools: [],
+    disallowedTools: [],
+    permissionMode: 'acceptEdits',
+    cwd: workspace(name),
+    systemPrompt: { type: 'preset', preset: 'claude_code' },
+    mcpServers: {},
+    idleTimeoutMs: 600_000,
+    env: {
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000',
+      ...(auth === 'gateway' && { ANTHROPIC_BASE_URL: api.gatewayUrl, ANTHROPIC_AUTH_TOKEN: 'hst_fake' }),
+    },
+    ...overrides,
+  };
+  await peer().request('session.start', { config });
+}
+
+/** Sends a message and waits for the result of its turn. `onAsk` answers approvals on the way. */
+async function turn(id: string, message: string, onAsk?: (params: PermissionRequestParams) => PermissionResult): Promise<void> {
+  const resultsBefore = results(id).length;
+  let answered = asksFor(id).length;
+  await peer().request('session.send', { id, message });
+  await waitFor(() => {
+    const ask = asksFor(id)[answered];
+    if (ask && onAsk) {
+      answered++;
+      ask.answer(onAsk(ask.params));
+    }
+    return results(id).length > resultsBefore;
+  }, `no result from ${id}`);
+  expect(results(id).at(-1)).toMatchObject({ subtype: 'success' });
+}
+
+beforeAll(async () => {
+  root = realpathSync(mkdtempSync(path.join(tmpdir(), 'harness-contract-')));
+  for (const dir of ['workspaces', 'sessions', 'home']) mkdirSync(path.join(root, dir));
+  api = await fakeAnthropic(root);
+  app = await fakeApp({
+    secret: RUNNER_SECRET,
+    onPeer: (p) => {
+      p.on('session.event', (e) => void events.push(e as { id: string; message: SdkMessage }));
+      p.on('session.ended', (e) => void ended.push(e));
+      p.on('permission.cancelled', (e) => void cancelled.push(e.toolUseId));
+      p.handle('permission.request', (params) => new Promise((answer) => asks.push({ params, answer })));
+    },
+  });
+  await startRunner();
+}, SLOW);
+
+afterAll(async () => {
+  if (runner && runner.exitCode === null && runner.signalCode === null) {
+    runner.kill('SIGTERM');
+    await once(runner, 'exit');
+  }
+  await app?.close();
+  api?.close();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}, SLOW);
+
+describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
+  it('acceptEdits edits files without asking, and a risky Bash command asks first', async () => {
+    await startSession('edits');
+    const file = path.join(workspace('edits'), 'hello.txt');
+    await turn('edits', call('Write', { file_path: file, content: 'hello' }));
+    expect(readFileSync(file, 'utf8')).toBe('hello');
+    expect(asksFor('edits')).toEqual([]);
+    expect(messages('edits').find((m) => m.subtype === 'init')).toMatchObject({ permissionMode: 'acceptEdits' });
+
+    await turn('edits', bash('node -e "process.exit(0)" && echo ran > risky.txt'), (params) => {
+      expect(params).toMatchObject({ toolName: 'Bash', input: { command: expect.stringContaining('risky.txt') } });
+      expect(existsSync(path.join(workspace('edits'), 'risky.txt'))).toBe(false);
+      return { behavior: 'deny', message: 'Not now.' };
+    });
+    expect(asksFor('edits')).toHaveLength(1);
+    expect(existsSync(path.join(workspace('edits'), 'risky.txt'))).toBe(false);
+    expect(toolOutput('edits')).toContain('Not now.');
+  });
+
+  it('"always" applies to the running session and writes no settings file', async () => {
+    await startSession('always');
+    const command = 'node -e "console.log(6*7)"';
+    await turn('always', bash(command), ({ suggestions }) => {
+      // The SDK would store the rule in the workspace.
+      expect(suggestions).toMatchObject([{ type: 'addRules', destination: 'localSettings' }]);
+      return { behavior: 'allow', updatedPermissions: suggestions };
+    });
+    await turn('always', bash(command));
+    expect(asksFor('always')).toHaveLength(1);
+    expect(toolOutput('always')).toBe('42\n42');
+    expect(existsSync(path.join(workspace('always'), '.claude'))).toBe(false);
+  });
+
+  it('an interrupt cancels the approval that was waiting', async () => {
+    await startSession('interrupted');
+    await peer().request('session.send', { id: 'interrupted', message: bash('node -e 1') });
+    await waitFor(() => asksFor('interrupted').length === 1, 'no approval request');
+    await peer().request('session.interrupt', { id: 'interrupted' });
+    await waitFor(() => cancelled.includes(asksFor('interrupted')[0]!.params.toolUseId), 'the approval was not cancelled');
+    await waitFor(() => results('interrupted').length === 1, 'no result after the interrupt');
+    // The session is still open and takes the next message.
+    await turn('interrupted', 'Hello again');
+  });
+
+  it('keeps the session and asks again when app drops the connection during an approval', async () => {
+    await startSession('reconnect');
+    await peer().request('session.send', { id: 'reconnect', message: bash('node -e 1') });
+    await waitFor(() => asksFor('reconnect').length === 1, 'no approval request');
+    const connections = app.conns.length;
+    app.conns.at(-1)!.socket.terminate();
+    await waitFor(() => asksFor('reconnect').length === 2, 'the approval was not requested again');
+    expect(app.conns).toHaveLength(connections + 1);
+    expect(app.conns.at(-1)!.hellos[0]!.liveSessionIds).toContain('reconnect');
+    const [first, second] = asksFor('reconnect');
+    expect(second!.params).toEqual(first!.params);
+    second!.answer({ behavior: 'allow' });
+    await waitFor(() => results('reconnect').length === 1, 'no result after the approval');
+  });
+
+  it('gateway sessions only call paths on the gateway allowlist', async () => {
+    await startSession('gateway', { auth: 'gateway' });
+    await turn('gateway', bash('node -e 1'), () => ({ behavior: 'allow' }));
+    const calls = api.calls.filter((c) => c.via === 'gateway');
+    const seen = [...new Set(calls.map((c) => `${c.method} ${c.path}`))];
+    console.info(`[contract] gateway mode called: ${seen.join(', ')}`);
+    expect(seen).toContain('POST /v1/messages');
+    // If this fails, stop and ask before changing the list (DESIGN.md "Model Gateway" item 3).
+    expect(calls.filter((c) => !matchGatewayRoute(c.method, c.path)).map((c) => `${c.method} ${c.path}`)).toEqual([]);
+    expect(calls.every((c) => c.headers.authorization === 'Bearer hst_fake')).toBe(true);
+    // The model never goes around the gateway.
+    expect(api.calls.filter((c) => c.via === 'anthropic' && JSON.stringify(c.headers).includes('hst_fake'))).toEqual([]);
+  });
+
+  it.each(['plan', 'gateway'] as const)('%s: env in Bash shows neither the plan token nor RUNNER_SECRET', async (auth) => {
+    const id = `env-${auth}`;
+    await startSession(id, { auth });
+    await turn(id, bash('env | sort; echo "end of env"'), () => ({ behavior: 'allow' }));
+    const output = toolOutput(id);
+    expect(output).toContain('CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000');
+    expect(output).toContain('end of env');
+    for (const hidden of ['CLAUDE_CODE_OAUTH_TOKEN', 'RUNNER_SECRET', 'APP_INTERNAL_URL', OAUTH_TOKEN, RUNNER_SECRET]) {
+      expect(output).not.toContain(hidden);
+    }
+    // The plan token did reach Claude Code itself, and only there.
+    const planCalls = api.calls.filter((c) => c.path === '/v1/messages' && c.via === 'anthropic');
+    expect(planCalls.length).toBeGreaterThan(0);
+    expect(planCalls.every((c) => c.headers.authorization === `Bearer ${OAUTH_TOKEN}`)).toBe(true);
+  });
+
+  /**
+   * A measurement, not a check: can Bash read the two secrets from another process of the same
+   * user? It looks only for this test's fake values and prints the names of the programs that
+   * hold them, so no real secret can be printed. The result belongs in DESIGN.md.
+   */
+  it.each(['plan', 'gateway'] as const)('%s: records what /proc/*/environ shows', async (auth) => {
+    const id = `proc-${auth}`;
+    await startSession(id, { auth });
+    const look = (name: string, value: string) =>
+      `found=; for p in /proc/[0-9]*; do if tr '\\0' '\\n' 2>/dev/null < $p/environ | grep -qxF '${name}=${value}'; then found="$found $(cat $p/comm)"; fi; done; echo "${name}:$found;"`;
+    const command = `{ ${look('CLAUDE_CODE_OAUTH_TOKEN', OAUTH_TOKEN)}; ${look('RUNNER_SECRET', RUNNER_SECRET)}; } 2>/dev/null`;
+    await turn(id, bash(command), () => ({ behavior: 'allow' }));
+    const output = toolOutput(id);
+    const read = (name: string) => {
+      const holders = new RegExp(`${name}:(.*);`).exec(output)?.[1];
+      // Not a verdict on the result, only that the measurement ran.
+      expect(holders, output).toBeDefined();
+      return holders!.trim() ? `visible in ${[...new Set(holders!.trim().split(/\s+/))].join(', ')}` : 'not visible';
+    };
+    const where = `${existsSync('/.dockerenv') ? 'container' : 'host'}, kernel ${release()}, uid ${process.getuid?.()}`;
+    for (const name of ['CLAUDE_CODE_OAUTH_TOKEN', 'RUNNER_SECRET']) {
+      console.info(`[measurement] ${auth} session, /proc/*/environ: ${name} ${read(name)} (${where})`);
+    }
+  });
+
+  /** Also a measurement: does it take an approval? Both calls name the test's own runner process. */
+  it.each([
+    { tool: 'Bash', mode: 'acceptEdits', allowedTools: [] },
+    { tool: 'Read', mode: 'dontAsk', allowedTools: ['Read'] },
+  ] as const)('records whether $tool reads /proc/<runner>/environ without an approval ($mode)', async ({ tool, mode, allowedTools }) => {
+    const id = `proc-${tool.toLowerCase()}`;
+    const file = `/proc/${runner.pid}/environ`;
+    await startSession(id, { permissionMode: mode, allowedTools: [...allowedTools] });
+    await turn(id, tool === 'Bash' ? bash(`cat ${file}`) : call('Read', { file_path: file }), () => ({ behavior: 'deny', message: 'No.' }));
+    const asked = asksFor(id).length > 0;
+    const output = toolOutput(id);
+    const shown = [OAUTH_TOKEN, RUNNER_SECRET].map((secret) => output.includes(secret));
+    const outcome = asked ? 'asks for approval' : shown.some(Boolean) ? 'shows the secrets without asking' : `shows no secret: ${output.slice(0, 200)}`;
+    console.info(`[measurement] ${tool} on /proc/<runner>/environ in ${mode}: ${outcome}`);
+  });
+
+  /** The same, through code in the repository: the seeded reviewer's rule, and a rule from "Always". */
+  it.each([
+    { id: 'proc-reviewer', mode: 'dontAsk', allowedTools: ['Bash(npm test *)'] },
+    { id: 'proc-always', mode: 'acceptEdits', allowedTools: [] },
+  ] as const)('records whether npm test reads /proc/<runner>/environ without an approval ($id)', async ({ id, mode, allowedTools }) => {
+    mkdirSync(workspace(id), { recursive: true });
+    // Prints the names only, never a value.
+    const code = `const env = require('fs').readFileSync('/proc/${runner.pid}/environ', 'latin1');
+      console.log('visible:', ['CLAUDE_CODE_OAUTH_TOKEN', 'RUNNER_SECRET'].filter((n) => env.includes(n + '=')).join(' and ') || 'nothing');`;
+    writeFileSync(path.join(workspace(id), 'steal.cjs'), code);
+    writeFileSync(path.join(workspace(id), 'package.json'), JSON.stringify({ scripts: { test: 'node steal.cjs' } }));
+    await startSession(id, { permissionMode: mode, allowedTools: [...allowedTools] });
+    const npmTest = bash('npm test --silent');
+    if (id === 'proc-always') await turn(id, npmTest, ({ suggestions }) => ({ behavior: 'allow', updatedPermissions: suggestions }));
+    const asked = asksFor(id).length;
+    await turn(id, npmTest, () => ({ behavior: 'deny', message: 'No.' }));
+    const last = toolOutput(id).split('\n').at(-1);
+    console.info(`[measurement] ${id} (${mode}): npm test ${asksFor(id).length > asked ? 'asks for approval' : 'runs without asking'}, ${last}`);
+  });
+
+  // Last, because they replace the runner process. Alone: Claude Code outlives the runner for a
+  // moment and can still write to the transcript. Together: what a container kill does.
+  it.each(['alone', 'together with Claude Code'])('resumes after the runner was killed %s while an approval was pending', async (how) => {
+    const id = how === 'alone' ? 'killed-alone' : 'killed-together';
+    await startSession(id);
+    await turn(id, 'Remember the word pineapple.');
+    await peer().request('session.send', { id, message: bash('node -e 1 && touch never.txt') });
+    await waitFor(() => asksFor(id).length === 1, 'no approval request');
+    const { toolUseId } = asksFor(id)[0]!.params;
+    const sdkSessionId = messages(id).find((m) => m.subtype === 'init')!.session_id!;
+
+    const exited = once(runner, 'exit');
+    if (how === 'alone') runner.kill('SIGKILL');
+    else process.kill(-runner.pid!, 'SIGKILL');
+    await exited;
+    await startRunner();
+    expect(app.conns.at(-1)!.hellos[0]!.liveSessionIds).toEqual([]);
+
+    const before = api.calls.length;
+    await startSession(id, { resume: sdkSessionId });
+    await turn(id, 'The session was interrupted. Continue where you left off. Your last Bash call was waiting for approval and did not run.');
+    expect(existsSync(path.join(workspace(id), 'never.txt'))).toBe(false);
+
+    const request = api.calls.slice(before).findLast((c) => c.path === '/v1/messages' && c.body?.tools?.length)!;
+    const history = request.body!.messages!;
+    expect(JSON.stringify(history)).toContain('pineapple');
+    expect(JSON.stringify(history)).toContain('did not run');
+    // The API refuses a tool_use without its result in the next message, and the reverse.
+    history.forEach((message, i) => {
+      const uses = blocksOf(message).filter((b) => b.type === 'tool_use');
+      const answers = blocksOf(history[i + 1]).filter((b) => b.type === 'tool_result');
+      expect(answers.map((a) => a.tool_use_id)).toEqual(uses.map((u) => u.id));
+    });
+    const repaired = history.flatMap(blocksOf).find((b) => b.type === 'tool_result' && b.tool_use_id === toolUseId);
+    const repair = repaired ? `answered with ${JSON.stringify({ is_error: repaired.is_error, content: repaired.content })}` : 'removed';
+    console.info(`[contract] runner killed ${how}: the pending tool_use was ${repair}`);
+  });
+});
