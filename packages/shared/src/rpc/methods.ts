@@ -74,6 +74,8 @@ export const RunnerHello = z.strictObject({
   sdkVersion: z.string(),
   /** Absolute path of the workspaces root as the runner sees it; app builds `cwd` from it. */
   workspacesDir: z.string().min(1),
+  /** Absolute path that holds one folder per session (`<sessionsDir>/<session id>`); app refuses calls that reach another one. */
+  sessionsDir: z.string().min(1),
 });
 export type RunnerHello = z.infer<typeof RunnerHello>;
 

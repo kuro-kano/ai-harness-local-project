@@ -64,7 +64,7 @@ describe('JsonRpcPeer', () => {
     const { app, runner } = pair();
     const hello = vi.fn();
     app.on('runner.hello', hello);
-    const params = { liveSessionIds: ['a'], runnerVersion: '0.0.0', sdkVersion: '0.3.337', workspacesDir: '/workspaces' };
+    const params = { liveSessionIds: ['a'], runnerVersion: '0.0.0', sdkVersion: '0.3.337', workspacesDir: '/workspaces', sessionsDir: '/sessions' };
     runner.notify('runner.hello', params);
     await vi.waitFor(() => expect(hello).toHaveBeenCalledWith(params));
   });

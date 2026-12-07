@@ -27,11 +27,10 @@ export const ALWAYS_DENIED_TOOLS = [
 ] as const;
 
 /**
- * Other processes' environments, and the transcripts of every session. Denied like the tools
- * above. A Read rule also covers Glob, Grep, Write and Edit, but not what a program run by Bash
- * opens (DESIGN.md "ข้อจำกัดที่รู้แล้ว").
+ * Other processes' environments. Denied like the tools above. A Read rule also covers Glob, Grep,
+ * Write and Edit, but not what a program run by Bash opens (DESIGN.md "ข้อจำกัดที่รู้แล้ว").
  */
-export const ALWAYS_DENIED_PATHS = ['Read(//proc/**)', 'Read(//sessions/**)'] as const;
+export const ALWAYS_DENIED_PATHS = ['Read(//proc/**)'] as const;
 
 export const ALWAYS_DENIED = [...ALWAYS_DENIED_TOOLS, ...ALWAYS_DENIED_PATHS] as const;
 
@@ -88,8 +87,8 @@ export const McpServerConfig = z.union([StdioServer, RemoteServer]);
 export type McpServerConfig = z.infer<typeof McpServerConfig>;
 
 export const SessionConfig = z.strictObject({
-  /** Harness session id (sessions.id). */
-  sessionId: z.string().min(1),
+  /** Harness session id (sessions.id). Also the name of the session's folder, so it must stay one path segment. */
+  sessionId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/, 'letters, digits, "-" and "_"'),
   /** sdk_session_id to resume, when reopening a session. */
   resume: z.string().min(1).optional(),
   auth: SessionAuth,

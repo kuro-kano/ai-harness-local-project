@@ -51,7 +51,12 @@ describe('parseAgent', () => {
       [10, expect.stringMatching(/^budget_usd: /)],
       [11, 'colour: unknown field.'],
     ]);
-    expect(errorsOf(agentMd({ allow: '\n  - Read\n  - 7' }))).toEqual([[13, expect.stringMatching(/^allow\.1: /)]]);
+    expect(errorsOf(agentMd({ allow: '\n  - WebFetch\n  - 7' }))).toEqual([[13, expect.stringMatching(/^allow\.1: /)]]);
+  });
+
+  it('refuses a file tool without a path in allow, and not in deny', () => {
+    expect(errorsOf(agentMd({ allow: '\n  - Edit(./**)\n  - Read' }))).toEqual([[13, expect.stringMatching(/^allow\.1: a file tool needs a path/)]]);
+    expect(errorsOf(agentMd({ deny: '[Read, Write]' }))).toEqual([]);
   });
 
   it('names missing fields', () => {

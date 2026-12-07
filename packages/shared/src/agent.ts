@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AgentRole, Effort, PermissionMode, SystemPromptKind } from './enums.ts';
 import { OLLAMA_PREFIX } from './models.ts';
-import { PermissionRule, ToolName } from './permission-rule.ts';
+import { AllowRule, PermissionRule, ToolName } from './permission-rule.ts';
 
 export const AGENT_NAME_RE = /^[a-z][a-z0-9-]{0,39}$/;
 
@@ -22,7 +22,7 @@ export const AgentFrontmatter = z
     effort: Effort.optional(),
     system_prompt: SystemPromptKind,
     tools: z.union([z.literal('claude_code'), z.array(ToolName)], 'must be claude_code or a list of tool names without "default"'),
-    allow: z.array(PermissionRule).default([]),
+    allow: z.array(AllowRule).default([]),
     deny: z.array(PermissionRule).default([]),
     permission_mode: PermissionMode,
     mcp: z.array(z.string().min(1)).default([]),

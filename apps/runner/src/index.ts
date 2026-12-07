@@ -21,7 +21,7 @@ try {
   throw error;
 }
 
-// The Claude Code binary reads CLAUDE_CONFIG_DIR from the environment it inherits.
+// For `claude auth status`, which inherits this. Each session gets a folder of its own below it.
 process.env.CLAUDE_CONFIG_DIR = config.claudeConfigDir;
 
 const log = pino({
@@ -44,6 +44,7 @@ const sessions = new SessionService({
   query,
   channel,
   workspacesDir: config.workspacesDir,
+  sessionsDir: config.claudeConfigDir,
   claudeExecutable,
   env: process.env,
   log,
@@ -58,6 +59,7 @@ const connection = new RunnerConnection({
     runnerVersion,
     sdkVersion: sdkVersion(),
     workspacesDir: config.workspacesDir,
+    sessionsDir: config.claudeConfigDir,
   }),
   onReady: (peer) => channel.attach(peer),
   onClosed: () => channel.detach(),

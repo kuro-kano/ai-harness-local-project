@@ -13,6 +13,8 @@ export type SessionServiceDeps = {
   query: QueryFn;
   channel: AppChannel;
   workspacesDir: string;
+  /** Holds one folder per session. */
+  sessionsDir: string;
   /** Resolved lazily so a missing binary fails the start, not the runner. */
   claudeExecutable: () => string;
   env: NodeJS.ProcessEnv;
@@ -51,7 +53,7 @@ export class SessionService {
 
   /** Opens a session. It waits for its first message, which app sends with session.send. */
   async start(config: SessionConfig): Promise<void> {
-    const { channel, env, log, workspacesDir } = this.#deps;
+    const { channel, env, log, sessionsDir, workspacesDir } = this.#deps;
     const id = config.sessionId;
     await assertWorkspaceDir(workspacesDir, config.cwd);
     // A process that is still closing would share the transcript with the new one.
@@ -84,7 +86,7 @@ export class SessionService {
     const query = this.#deps.query({
       prompt: input,
       options: {
-        ...buildQueryOptions(config, { env, executable: this.#deps.claudeExecutable() }),
+        ...buildQueryOptions(config, { env, sessionsDir, executable: this.#deps.claudeExecutable() }),
         canUseTool,
         stderr: (data) => log.debug({ session: id, stderr: data.trimEnd() }, 'claude stderr'),
       },

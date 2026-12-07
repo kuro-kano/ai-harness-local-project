@@ -355,7 +355,7 @@ export class SessionManager implements SessionTraffic {
     if (!row?.configJson || !WORKING.includes(row.status)) {
       return Promise.resolve({ behavior: 'deny', message: 'The session was stopped.', interrupt: true });
     }
-    const answer = this.#deps.calls.request(params, row.configJson.cwd);
+    const answer = this.#deps.calls.request(params, row.configJson.cwd, this.#requireRunner().sessionsDir);
     if (this.#deps.calls.hasPending(params.id)) this.#deps.status.set(params.id, 'waiting');
     return answer;
   }

@@ -26,6 +26,23 @@ export const PermissionRule = z
   .refine((rule) => !splitsApart(rule), 'a comma or space after a ")" would turn this into several rules');
 export type PermissionRule = z.infer<typeof PermissionRule>;
 
+const FILE_TOOLS = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'NotebookEdit'];
+
+/**
+ * Whether an allow rule opens the files of every session: a file tool without a path, or with an
+ * absolute path (`//…`) that starts at the root of the disk or in /sessions.
+ */
+function opensEverySession(rule: string): boolean {
+  const { toolName, ruleContent } = parseRule(rule);
+  return FILE_TOOLS.includes(toolName) && (!ruleContent?.trim() || /^\/{2,}($|sessions(\/|$)|[^/]*[*?[{])/.test(ruleContent));
+}
+
+/** An entry of `allow` in an AGENT.md. Claude Code lets these calls through without asking app. */
+export const AllowRule = PermissionRule.refine(
+  (rule) => !opensEverySession(rule),
+  'a file tool needs a path, such as "Edit(./**)": this rule would open the files of every workspace and session',
+);
+
 /** An entry of `tools`. To Claude Code `default`, in any case, means every built-in tool it has. */
 export const ToolName = PermissionRule.refine((name) => name.toLowerCase() !== 'default', '"default" would turn on every built-in tool');
 

@@ -23,7 +23,7 @@ describe('AgentFrontmatter', () => {
     effort: 'medium',
     system_prompt: 'custom',
     tools: ['WebSearch', 'WebFetch', 'Read', 'Write', 'Glob', 'Grep'],
-    allow: ['WebSearch', 'WebFetch', 'Read', 'Write', 'Glob', 'Grep'],
+    allow: ['WebSearch', 'WebFetch', 'Edit(./**)'],
     deny: [],
     permission_mode: 'dontAsk',
     mcp: [],
@@ -129,6 +129,11 @@ describe('SessionConfig', () => {
     for (const tools of [{ type: 'preset', preset: 'claude_code' }, ['default'], ['Read', 'Default']]) {
       expect(SessionConfig.safeParse({ ...config, tools }).success).toBe(false);
     }
+  });
+
+  it('takes only a session id that stays one folder name', () => {
+    expect(SessionConfig.safeParse({ ...config, sessionId: '019b0000-0000-7000-8000-000000000001' }).success).toBe(true);
+    for (const sessionId of ['', '.', '..', '../x', 'a/b', '/etc', 'a b']) expect(SessionConfig.safeParse({ ...config, sessionId }).success, sessionId).toBe(false);
   });
 
   it('requires how the session authenticates', () => {

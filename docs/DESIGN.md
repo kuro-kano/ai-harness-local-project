@@ -72,7 +72,7 @@ Claude มี 2 โหมด auth เลือกได้ใน Settings: **sub
 | Workspace | โฟลเดอร์งานที่ agent แก้ได้ มี `CLAUDE.md` ของโปรเจกต์ได้ | `workspaces/<name>/` |
 | Planner conversation | chat ที่คุยแค่เรื่องแผน เป็น query() ของ Agent SDK ใน runner ที่ไม่มี tool revise ด้วย resume | `planner_turns` |
 | Plan | JSON ที่ Planner ส่งกลับ มี version | `plans` |
-| Session | Agent SDK session หนึ่งตัว บทบาท `main` หรือ `worker` | `sessions` + transcript ใน `sessions/` |
+| Session | Agent SDK session หนึ่งตัว บทบาท `main` หรือ `worker` | `sessions` + transcript ใน `sessions/<session id>/` |
 | Mailbox | ข้อความระหว่าง session: brief, instruction, report, question, answer | `mailbox` |
 
 ### AGENT.md
@@ -108,12 +108,12 @@ Harness แปลง AGENT.md เป็น option ของ SDK ตามตา�
 | AGENT.md | SDK / harness |
 | --- | --- |
 | `tools` | `tools` (กำหนดว่ามี tool อะไร) + harness tools ตาม role + `AskUserQuestion` เฉพาะ main ส่งเป็นรายชื่อเสมอ: `claude_code` แปลงเป็น `CLAUDE_CODE_TOOLS` (preset ของ SDK ที่ pin ไว้ ลบ tool ที่ห้ามเสมอ) ไม่ส่ง preset ให้ SDK เพื่อไม่ให้ tool ที่ Anthropic เปิดจาก server โผล่มาเอง และไม่รับชื่อ `default` เพราะ CLI ถือว่าเป็นทั้ง preset tool ที่ agent ห้ามถูกตัดออกจากรายชื่อด้วย |
-| `allow` | `allowedTools` (อนุมัติอัตโนมัติ ไม่ได้จำกัด tool) + `mcp__harness__*` + rule แบบ allow จาก `permission_rules` ไม่ใส่ `AskUserQuestion` เพื่อให้คำถามขึ้นการ์ดเสมอ |
-| `deny` | `disallowedTools` + rule แบบ deny จาก `permission_rules` + tool ที่ห้ามเสมอ: `Agent`, `Workflow`, `RemoteTrigger`, `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, `SendMessage`, `ListAgents`, `DesignSync` (ห้ามเปิด agent ตั้งเวลา คุยกับ session อื่น หรือเขียนลงบัญชี claude.ai นอก harness) และ path ที่ห้ามเสมอ: `Read(//proc/**)` (env ของ process อื่น) กับ `Read(//sessions/**)` (transcript ของทุก session) ซึ่งครอบ `Glob`, `Grep`, `Write` และ `Edit` ด้วย call ที่นั่นถูกปฏิเสธทันทีโดยไม่มีการ์ด app ใส่ให้ทั้งหมด และ runner ใส่ซ้ำอีกชั้น contract test ไม่ผ่านเมื่อ preset `claude_code` มี tool ที่ไม่อยู่ทั้งในรายการนี้และใน `CLAUDE_CODE_TOOLS` |
+| `allow` | `allowedTools` (อนุมัติอัตโนมัติ ไม่ได้จำกัด tool) + `mcp__harness__*` + rule แบบ allow จาก `permission_rules` ไม่ใส่ `AskUserQuestion` เพื่อให้คำถามขึ้นการ์ดเสมอ rule ของ tool ที่ใช้ไฟล์ต้องมี path ไม่อย่างนั้น AGENT.md ไม่ผ่าน validate (ดู "ขอบเขตไฟล์") |
+| `deny` | `disallowedTools` + rule แบบ deny จาก `permission_rules` + tool ที่ห้ามเสมอ: `Agent`, `Workflow`, `RemoteTrigger`, `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, `SendMessage`, `ListAgents`, `DesignSync` (ห้ามเปิด agent ตั้งเวลา คุยกับ session อื่น หรือเขียนลงบัญชี claude.ai นอก harness) และ path ที่ห้ามเสมอ: `Read(//proc/**)` (env ของ process อื่น) ซึ่งครอบ `Glob`, `Grep`, `Write` และ `Edit` ด้วย call ที่นั่นถูกปฏิเสธทันทีโดยไม่มีการ์ด app ใส่ให้ทั้งหมด และ runner ใส่ซ้ำอีกชั้น contract test ไม่ผ่านเมื่อ preset `claude_code` มี tool ที่ไม่อยู่ทั้งในรายการนี้และใน `CLAUDE_CODE_TOOLS` |
 | `permission_mode` | `default`: tool นอก allow ขึ้น Approval card · `acceptEdits`: แก้ไฟล์ใน workspace ได้เลย · `dontAsk`: tool นอก allow ถูกปฏิเสธ ไม่รอ user · ส่งค่านี้ให้ SDK ทุกครั้ง |
 | `system_prompt` | `claude_code` = preset `claude_code` + `append` · `custom` = เนื้อหา AGENT.md ล้วน · ทั้งคู่ต่อท้ายด้วย `CLAUDE.md` ของ workspace (ไม่เกิน 8,000 ตัวอักษร) และ Harness protocol |
 | `model: ollama:*` | provider `ollama` ใน Gateway, ไม่ส่ง `effort`, ไม่มี `WebSearch` |
-| ทุก agent | `settingSources: []` (ไม่โหลด settings/hooks ที่มากับ repo), `strictMcpConfig: true` (ใช้เฉพาะ MCP server ที่ app ส่ง ไม่โหลด `.mcp.json` ของ repo หรือของบัญชี), `maxTurns`, budget ที่ Gateway |
+| ทุก agent | `settingSources: []` (ไม่โหลด settings/hooks ที่มากับ repo), `strictMcpConfig: true` (ใช้เฉพาะ MCP server ที่ app ส่ง ไม่โหลด `.mcp.json` ของ repo หรือของบัญชี), โฟลเดอร์ของตัวเองใน `sessions/` และไม่มี memory ข้าม session (ดู "โฟลเดอร์ของ session"), `maxTurns`, budget ที่ Gateway |
 
 ตอนเริ่ม session app เก็บ config ที่ประกอบแล้วไว้ใน `sessions.config_json` (ไม่เก็บ env และ token ส่วน MCP server เก็บแค่ชื่อ แล้วอ่านรายละเอียดจาก `config/mcp.json` ใหม่ทุกครั้งที่เริ่ม เพราะในนั้นมี token ได้) การแก้ AGENT.md จึงมีผลกับ session ใหม่เท่านั้น ส่วน session ที่ resume ใช้ prompt, tools, model และ effort จาก snapshot เดิม rule จาก `permission_rules` ไม่อยู่ใน snapshot แต่รวมเข้าไปใหม่ทุกครั้งที่เริ่มหรือ resume
 
@@ -129,7 +129,16 @@ Agent เริ่มต้น:
 | `writer` | both | Sonnet 5.5 | medium | Read, Write, Edit, Glob, Grep | acceptEdits | $0.50 | 40 |
 | `local-helper` | worker | `ollama:<model>` | – | Read, Write, Glob, Grep | dontAsk + allow `Edit(./**)` | $0.10 | 15 |
 
-**ขอบเขตไฟล์ของ agent ที่มากับระบบ**: ห้ามใส่ `Read`, `Write`, `Edit`, `Glob` หรือ `Grep` เปล่าๆ ใน `allow` เพราะ rule ที่ไม่มี path อนุญาตทุกไฟล์ในเครื่องที่ runner อ่านหรือเขียนได้ รวม workspace อื่นและ transcript ใน `/sessions` (ตรวจกับ SDK 0.3.337) ใช้ `Edit(./**)` ซึ่งครอบ `Write` ด้วย ส่วน `Write(./**)` ไม่มีผล และการอ่านใน workspace ไม่ต้องมี rule เรื่องนี้สำคัญที่สุดกับ `researcher` เพราะอ่านหน้าเว็บที่ไว้ใจไม่ได้และส่งข้อมูลออกผ่าน `WebFetch` ได้ ไฟล์ที่เข้าถึงได้จึงต้องอยู่ใน workspace เท่านั้น contract test ยืนยันกับ CLI จริงด้วย option ของ `researcher`: อ่านและเขียนใน workspace ได้โดยไม่ถาม ส่วน transcript, workspace อื่น, symlink ที่ชี้ออกนอก และ `/proc` ถูกปฏิเสธ
+**ขอบเขตไฟล์**: AGENT.md ที่มี `Read`, `Write`, `Edit`, `NotebookEdit`, `Glob` หรือ `Grep` เปล่าๆ ใน `allow` ไม่ผ่าน validate เพราะ rule ที่ไม่มี path อนุญาตทุกไฟล์ที่ runner เข้าถึงได้ รวม workspace อื่นและ transcript ของ session อื่น โดยที่ app ไม่ถูกถามเลย path ที่เริ่มจาก root (`//**`, `//*`) หรืออยู่ใน `//sessions` ก็ไม่ผ่าน เพราะให้ผลเหมือนกัน contract test วัดกับ CLI จริงใน `dontAsk` แล้วว่า rule เหล่านี้เปิดไฟล์ของ session อื่นได้จริง ใช้ `Edit(./**)` ซึ่งครอบ `Write` ด้วย ส่วน `Write(./**)` ไม่มีผล และการอ่านใน workspace ไม่ต้องมี rule กฎนี้ใช้กับ `allow` เท่านั้น `deny` ใส่ชื่อเปล่าได้
+
+เรื่องนี้สำคัญที่สุดกับ `researcher` เพราะอ่านหน้าเว็บที่ไว้ใจไม่ได้และส่งข้อมูลออกผ่าน `WebFetch` ได้ ไฟล์ที่เข้าถึงได้จึงต้องอยู่ใน workspace เท่านั้น contract test ยืนยันกับ CLI จริงด้วย option ของ `researcher`: อ่านและเขียนใน workspace ได้โดยไม่ถาม ส่วน transcript, workspace อื่น, symlink ที่ชี้ออกนอก และ `/proc` ถูกปฏิเสธ
+
+**โฟลเดอร์ของ session**: runner ตั้ง `CLAUDE_CONFIG_DIR` เป็น `/sessions/<session id>` และ `CLAUDE_CODE_TMPDIR` เป็น `/sessions/<session id>/tmp` ให้แต่ละ session เพราะ CLI ให้ agent อ่านทุกอย่างที่มันเก็บไว้ของ workspace นั้นโดยไม่ถาม แม้ใน `dontAsk` (วัดกับ SDK 0.3.337) ถ้าทุก session ใช้โฟลเดอร์เดียวกัน session ใน workspace เดียวกันจะอ่าน transcript และ output ของคำสั่งพื้นหลังของกันได้ และ app ไม่มีโอกาสปฏิเสธ
+
+- **โฟลเดอร์ของตัวเอง**: agent เปิดผลลัพธ์ของ tool ที่ยาวเกินและเขียนไฟล์แผนของ plan mode ได้โดยไม่ถาม
+- **โฟลเดอร์ของ session อื่น**: `dontAsk` ปฏิเสธเอง ใน mode อื่น app ปฏิเสธ `permission.request` ทันทีโดยไม่มีการ์ด ทั้ง path ตรง, `..`, symlink และ `Glob` หรือ `Grep` ที่เริ่มจากโฟลเดอร์ที่อยู่เหนือขึ้นไป ส่วน Bash ปฏิเสธเมื่อ CLI บอก path (`blockedPath`) หรือคำสั่งมีโฟลเดอร์ของ session อื่นอยู่ตรงๆ
+- **memory ปิดทุก session** (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`): ไม่มีอะไรข้าม session ตามหลัก session isolation
+- app รู้ที่อยู่ของโฟลเดอร์จาก `sessionsDir` ใน `runner.hello` จึงใช้ได้ทั้งใน Docker และตอน dev
 
 ### Plan
 
@@ -403,7 +412,7 @@ Task view:
 
 ## Data model & interfaces
 
-`app` เป็น source of truth ของ state ทั้งหมด ส่วน `runner` เก็บแค่ transcript ของ SDK (ใน `sessions/` ตั้งด้วย `CLAUDE_CONFIG_DIR`) ไว้ resume ([sessions](https://code.claude.com/docs/en/agent-sdk/sessions))
+`app` เป็น source of truth ของ state ทั้งหมด ส่วน `runner` เก็บแค่ transcript ของ SDK (ใน `sessions/<session id>/` ตั้งด้วย `CLAUDE_CONFIG_DIR`) ไว้ resume ([sessions](https://code.claude.com/docs/en/agent-sdk/sessions))
 
 | ตาราง | field หลัก |
 | --- | --- |
@@ -452,7 +461,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 | ทิศทาง | Method |
 | --- | --- |
 | app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.close(id)`, `workspace.create(name)`, `workspace.scan(name)`, `auth.status()` (รัน `claude auth status` ให้ `/api/health`) |
-| runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ |
+| runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir, sessionsDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ |
 | runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath, suppressAlwaysAllowRule, defaultToNo ให้การ์ด), `harness.call(id, tool, args)` จาก harness tools |
 
 `config` ที่ app ส่งมีครบทุกอย่างที่ `query()` ต้องใช้: model, effort, tools, allowedTools, disallowedTools, permissionMode, maxTurns, cwd, systemPrompt ที่ประกอบแล้ว, mcpServers, env, `auth` (`plan` หรือ `gateway`) และ `idleTimeoutMs` runner ไม่ตัดสินใจเอง แต่ตรวจซ้ำในเรื่องความปลอดภัย
@@ -466,7 +475,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 
 | Session | runner ตัดออก | ต้องมี |
 | --- | --- | --- |
-| ทุก session | `ANTHROPIC_API_KEY` (Claude Code จะใช้ key แทน plan), `RUNNER_SECRET` และ `APP_INTERNAL_URL` (shell ของ agent จะต่อ `/internal` แทน runner ได้), `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (ดู "ความต่างของ SDK") | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` |
+| ทุก session | `ANTHROPIC_API_KEY` (Claude Code จะใช้ key แทน plan), `RUNNER_SECRET` และ `APP_INTERNAL_URL` (shell ของ agent จะต่อ `/internal` แทน runner ได้), `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (ดู "ความต่างของ SDK") | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` และที่ runner ตั้งเองเสมอ: `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR` และ `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (ดู "โฟลเดอร์ของ session") |
 | `auth: plan` (Claude โหมด subscription) | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` | `CLAUDE_CODE_OAUTH_TOKEN` จาก env ของ runner |
 | `auth: gateway` (Ollama และ Claude โหมด API key) | `CLAUDE_CODE_OAUTH_TOKEN` | `ANTHROPIC_BASE_URL` = `GATEWAY_URL` และ `ANTHROPIC_AUTH_TOKEN` = session token ถ้าขาดตัวใดตัวหนึ่งจะไม่เริ่ม ส่วน Ollama เพิ่ม `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL` กับ `API_FORCE_IDLE_TIMEOUT=0` (เฉพาะ Ollama ดู "Model Gateway" ข้อ 6) และไม่ส่ง effort |
 
@@ -518,7 +527,9 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | 11 | `allowedTools` | รายการถูกต่อเป็น string เดียวแล้วแยกใหม่ rule ที่มี `)` ตามด้วย comma หรือช่องว่างกลายเป็นหลาย rule | ปฏิเสธ rule แบบนั้น (ดู "การ์ด approval") | ผ่าน: runner ไม่เปิด session ที่มี rule แบบนี้ |
 | 12 | Turn และ `interrupt()` | ทุก turn เริ่มด้วย `system/init` ข้อความที่ค้างในคิวได้ turn ของมันหลัง interrupt แม้ `queued_turn_count` เป็น 0 ส่วน `maxTurns` นับใหม่ทุกข้อความ | ใช้ `init` เป็นสัญญาณเริ่ม turn และปิด session ที่หยุดแล้วถ้ามี `init` ใหม่ | ผ่าน ยกเว้น `maxTurns` ที่ตรวจด้วยมือ |
 | 13 | tool ใน preset `claude_code` | ต่างกันตามโหมด auth, policy ขององค์กร (`/api/claude_code/policy_limits`), feature flag จาก server และการมี `canUseTool` ใน `init` ชื่อ `Agent` ยังเป็น `Task` ส่วน `tools: ['default']` (ตัวพิมพ์ใดก็ได้) เท่ากับ preset | ส่งรายชื่อ `CLAUDE_CODE_TOOLS` แทน preset ไม่รับชื่อ `default` และเทียบ `init` ทุก turn (ดู "Tool นอกรายการ") | ผ่านทั้งสองโหมด: preset ลบ tool ที่ห้ามเสมอเท่ากับ `CLAUDE_CODE_TOOLS` พอดี และเมื่อส่งรายชื่อโดยไม่มี `disallowedTools` tool อื่นใน preset ไม่โผล่มา ไม่ได้ทดสอบกับ feature flag จริงจาก server |
-| 14 | rule แบบ deny ของ path | `Read(//path/**)` ครอบ `Read`, `Glob`, `Grep`, `Write`, `Edit` รวมตัวโฟลเดอร์เองและ symlink ที่ชี้เข้าไป การค้นจากโฟลเดอร์ที่อยู่เหนือขึ้นไปข้ามไฟล์เหล่านั้น ใน Bash ครอบเฉพาะคำสั่งที่ CLI อ่าน path ออก | ห้าม `/proc` และ `/sessions` ในทุก session | ผ่าน: ทุกแบบถูกปฏิเสธโดยไม่ถึง `canUseTool` และเมื่อไม่มี rule call เดียวกันขึ้นการ์ด `/proc` ทดสอบกับของจริง ส่วน `/sessions` ไม่มีบนเครื่องที่รัน test จึงใช้ rule แบบเดียวกันกับโฟลเดอร์ที่มีไฟล์จริงด้วย |
+| 14 | rule แบบ deny ของ path | `Read(//path/**)` ครอบ `Read`, `Glob`, `Grep`, `Write`, `Edit` รวมตัวโฟลเดอร์เองและ symlink ที่ชี้เข้าไป ใน Bash ครอบเฉพาะคำสั่งที่ CLI อ่าน path ออก | ห้าม `/proc` ในทุก session | ผ่าน: ทุกแบบถูกปฏิเสธโดยไม่ถึง `canUseTool` |
+| 15 | ไฟล์ที่ CLI เก็บไว้เอง | อ่านได้โดยไม่ถามทุกไฟล์ใน `CLAUDE_CONFIG_DIR/projects/<workspace>` (transcript ของทุก session ใน workspace นั้น) และในโฟลเดอร์ชั่วคราวของ workspace เขียนใน `memory/` ได้โดยไม่ถามแม้ปิด memory แล้ว | แยกโฟลเดอร์ต่อ session (ดู "โฟลเดอร์ของ session") | ผ่าน: โฟลเดอร์ร่วมทำให้อ่าน transcript ของ session อื่นได้ใน `dontAsk` โฟลเดอร์แยกทำให้ทุก call ไปหา session อื่นถูกถามหรือถูกปฏิเสธ เมื่อปิด memory prompt ไม่มีโฟลเดอร์ memory และไม่โหลด `MEMORY.md` ส่วนการเขียนใน `memory/` ตรวจด้วยมือ |
+| 16 | Resume ที่มีคำสั่งพื้นหลังค้าง | ส่ง turn เปล่า (`init` แล้ว `result` ที่ `num_turns` เป็น 0) ก่อน turn ของข้อความ | status เป็น `idle` แวบเดียวแล้วกลับเป็น `running` | เห็นใน test ไม่มี test แยก |
 
 ## Security & Docker บน Windows
 
@@ -533,7 +544,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | script แปลกปลอมในหน้าเว็บ | CSP: `script-src 'self'` ไม่มี `unsafe-inline` และ `wasm-unsafe-eval` ส่วน `style-src 'self' 'unsafe-inline'` จำเป็นสำหรับ Monaco |
 | ใช้ plan ผิดเงื่อนไข | ใช้คนเดียวบนเครื่องตัวเอง ไม่เปิดให้คนอื่น login หรือใช้งานผ่าน harness และให้ request ของ Claude ทุกตัวผ่าน Claude Code (Agent SDK) ไม่เรียก API ตรงด้วย OAuth token |
 | agent แก้ไฟล์นอกงาน | runner mount แค่ `workspaces/` และ `sessions/` |
-| คำสั่งอันตราย | allow/deny ต่อ agent และ Approval card ส่วน P5 เพิ่ม `PreToolUse` hook ที่ปฏิเสธ path นอก `/workspaces` และ log ทุก tool call |
+| คำสั่งอันตราย | allow/deny ต่อ agent และ Approval card ส่วน P5 เพิ่ม `PreToolUse` hook ที่อนุญาตเฉพาะ path ใน `/workspaces` และ `/sessions/<session id>` ของ session นั้นเอง และ log ทุก tool call |
 | prompt injection จากเว็บ, repo, report | `settingSources: []` (ไม่รัน hooks/settings ที่มากับ repo), agent ที่อ่านเว็บไม่มี Bash เป็นค่าเริ่มต้น, report ห่อด้วย tag และ main ถูกบอกให้ถือเป็นข้อมูล |
 | ข้อมูลรั่วออกเน็ต | P5: egress proxy allowlist ให้ runner (ตัดได้) |
 | container หลุด / กินทรัพยากร | non-root (uid 1000), `cap_drop: ALL`, `no-new-privileges`, `mem_limit`, `pids_limit`, ไม่ mount `docker.sock` |
@@ -544,7 +555,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | `config/` (`models.yaml`, `mcp.json`) | rw | – |
 | `agents/` | rw | – |
 | `workspaces/` | – | rw |
-| `sessions/` (transcript ของ SDK) | – | rw |
+| `sessions/` (transcript ของ SDK โฟลเดอร์ละ session) | – | rw |
 
 **Image**: ทั้งสองใช้ `node:24-bookworm-slim` (Debian ไม่ใช่ Alpine เพื่อเลี่ยงปัญหา binary ของ Claude Code บน musl) runner เพิ่ม git, python3, pip, venv, build-essential, ripgrep, jq, curl, unzip, ca-certificates (curl และ git ผ่าน HTTPS ใช้ไม่ได้ถ้าไม่มี เพราะติดตั้งแบบ `--no-install-recommends`), tzdata และ git identity ของ agent ส่วน agent ติดตั้ง package ได้เฉพาะใน workspace (ไม่มีสิทธิ์ root)
 
@@ -735,7 +746,7 @@ Gateway (apps/app, port 3001, /v1/*), per DESIGN.md "Model Gateway":
 Runner (apps/runner):
 - SessionService: one query() per session in streaming-input mode (async generator fed by a queue). start(config), send(id, message), interrupt(id), close(id). Close input after the idle timeout; reopen later with resume: sdkSessionId.
 - Build options only from the config app sends: model, effort, tools, allowedTools, disallowedTools (always add the always-denied tools from the DESIGN.md AGENT.md table), permissionMode, maxTurns, cwd, systemPrompt, settingSources: [], strictMcpConfig: true, includePartialMessages: true, mcpServers, env.
-- env replaces the subprocess environment, so use { ...process.env, ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_AUTO_COMPACT_WINDOW } for gateway sessions. Subscription-mode Claude sessions get { ...process.env, CLAUDE_CODE_AUTO_COMPACT_WINDOW } with no ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY (an API key in the environment wins over the plan login). Remove RUNNER_SECRET, APP_INTERNAL_URL, ANTHROPIC_API_KEY and CLAUDE_CODE_SUBPROCESS_ENV_SCRUB from every session, and CLAUDE_CODE_OAUTH_TOKEN from gateway sessions. For ollama sessions also set ANTHROPIC_DEFAULT_HAIKU_MODEL, ANTHROPIC_DEFAULT_SONNET_MODEL and ANTHROPIC_DEFAULT_OPUS_MODEL to the local model and API_FORCE_IDLE_TIMEOUT to 0, and do not pass effort. The runner never holds an API key; in subscription mode it holds only CLAUDE_CODE_OAUTH_TOKEN from its environment.
+- env replaces the subprocess environment, so use { ...process.env, ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_AUTO_COMPACT_WINDOW } for gateway sessions. Subscription-mode Claude sessions get { ...process.env, CLAUDE_CODE_AUTO_COMPACT_WINDOW } with no ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY (an API key in the environment wins over the plan login). Remove RUNNER_SECRET, APP_INTERNAL_URL, ANTHROPIC_API_KEY and CLAUDE_CODE_SUBPROCESS_ENV_SCRUB from every session, and CLAUDE_CODE_OAUTH_TOKEN from gateway sessions. Give every session its own CLAUDE_CONFIG_DIR (/sessions/<session id>) and CLAUDE_CODE_TMPDIR (tmp inside it), and CLAUDE_CODE_DISABLE_AUTO_MEMORY=1. For ollama sessions also set ANTHROPIC_DEFAULT_HAIKU_MODEL, ANTHROPIC_DEFAULT_SONNET_MODEL and ANTHROPIC_DEFAULT_OPUS_MODEL to the local model and API_FORCE_IDLE_TIMEOUT to 0, and do not pass effort. The runner never holds an API key; in subscription mode it holds only CLAUDE_CODE_OAUTH_TOKEN from its environment.
 - canUseTool -> permission.request to app; await the answer even if it takes hours. AskUserQuestion arrives the same way; answer with { behavior: "allow", updatedInput: { questions, answers } }. "Always for this agent" applies the rule to the running session without writing any settings file; app stores it in permission_rules. When the SDK sets suppressAlwaysAllowRule, the card has no "always" and app refuses it with 400 without building any rule; when it sets defaultToNo, Deny has the focus and Ctrl+Enter does not approve (DESIGN.md "การ์ด approval").
 - Forward every SDK message to app as session.event, including rate_limit_event; send session.ended with the result subtype.
 - Read the installed SDK's TypeScript types for exact option names and message shapes. Where DESIGN.md disagrees with the SDK, follow the SDK and tell me.
@@ -799,10 +810,10 @@ Implement Phase 5 of docs/DESIGN.md: hardening and polish.
   1. Add bubblewrap to the runner image and a custom seccomp profile that allows the user namespaces it needs. Keep cap_drop: ALL and no-new-privileges. Checked in Phase 1 with bubblewrap 0.8.0 in the runner image: Docker's default seccomp profile blocks it; with seccomp open and the other restrictions kept, no process in the sandbox shows the secret. The custom profile itself is not written yet.
   2. Turn CLAUDE_CODE_SUBPROCESS_ENV_SCRUB back on: set it for sessions and stop removing it in the runner. In SDK 0.3.337 it also forces the permission mode to default, so acceptEdits and dontAsk need a replacement first (for example explicit allow rules for edits, and canUseTool denying instead of asking). Show me the choice before building it.
   3. Run the /proc contract test again (apps/runner/test/contract.test.ts) inside the runner container and turn its measurements into checks: neither secret is visible in any case, including npm test.
-- PreToolUse hook in the runner: deny file paths outside /workspaces and the command patterns from settings; log every tool call to app.
+- PreToolUse hook in the runner: allow file paths only in /workspaces and in the session's own /sessions/<session id> (its long tool results, plan files and background output are there); deny every other path, including other sessions' folders, and the command patterns from settings; log every tool call to app.
 - Egress proxy container with a domain allowlist from settings, seeded with the hosts Claude Code needs for API calls and plan login (see its network configuration docs). The runner leaves the public network, uses HTTPS_PROXY and HTTP_PROXY, and sets NODE_USE_ENV_PROXY=1 for Node processes.
 - MCP: editor for config/mcp.json and per-agent mcp lists.
-- Notifications (tab badge and Notification API), command palette (Ctrl+K), fork and Markdown export, light/dark polish.
+- Notifications (tab badge and Notification API), command palette (Ctrl+K), fork (each session has its own /sessions/<session id>, so copy the transcript into the new session's folder first) and Markdown export, light/dark polish.
 - Threat-model pass: prompt injection through web pages, repos and worker reports; session-token misuse; path traversal; CSRF and DNS rebinding. Write findings and fixes to docs/SECURITY.md.
 ```
 
@@ -877,12 +888,7 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
   - `Read`, `Glob` และ `Grep` ถูกปฏิเสธใน `/proc` เสมอ (ดูตาราง AGENT.md)
   - ก่อน P5: อย่าใช้ `reviewer` อย่ากด Always และอย่าอนุมัติคำสั่งที่รันโค้ดจาก repo กับ repo ที่ไม่ไว้ใจ
   - ทางแก้จริงคือ sandbox ให้ Bash ของ agent ซึ่งเป็นงานแรกของ P5
-- **deny rule ของ `/proc` และ `/sessions` ไม่ครอบ Bash**: CLI ปฏิเสธคำสั่งที่มันอ่าน path ออก เช่น `cat /proc/version` แต่อย่าถือว่าเป็นการป้องกัน เพราะโปรแกรมที่ Bash รัน (`node`, `python3`, `npm test`) และคำสั่งที่ path อยู่ในตัวแปรของ loop ยังอ่านได้ (วัดแล้ว) Step 10 ของ P1 เอา token ออกจาก env ที่อ่านผ่าน `/proc` ได้ ส่วน transcript ใน `/sessions` ต้องรอ `PreToolUse` hook และ sandbox ของ P5
-- **deny rule ของ `/sessions` กันไฟล์ของ Claude Code เองด้วย** (วัดกับ SDK 0.3.337) เพราะ `CLAUDE_CONFIG_DIR` อยู่ที่นั่น:
-  - ผลลัพธ์ของ tool ที่ยาวเกินถูกเก็บเป็นไฟล์ใน `/sessions` agent เห็นแค่ 2 KB แรกและเปิดส่วนที่เหลือไม่ได้ ต้องรันคำสั่งใหม่ให้ output สั้นลง
-  - plan mode เขียนไฟล์แผนไม่ได้ `ExitPlanMode` จึงไม่มีเนื้อหาแผน
-  - prompt ของ preset `claude_code` บอก agent ให้จำเรื่องต่างๆ ไว้ใน `/sessions/projects/<workspace>/memory` ซึ่งอ่านและเขียนไม่ได้
-- ตอน dev นอก Docker transcript อยู่ใน `sessions/` ของ repo ไม่ใช่ `/sessions` deny rule จึงไม่ครอบ การอ่านที่นั่นขึ้นการ์ดหรือถูกปฏิเสธตาม mode เหมือน path อื่นนอก workspace
+- **การกัน `/proc` และโฟลเดอร์ของ session อื่นไม่ครอบโปรแกรมที่ Bash รัน**: CLI และ app เห็นแค่ path ที่อยู่ในคำสั่ง โปรแกรม (`node`, `python3`, `npm test`) และคำสั่งที่ path อยู่ในตัวแปรยังอ่านได้เมื่อคำสั่งนั้นได้รับอนุญาต (วัดแล้ว) และ `grep -r` จาก `/` ขึ้นการ์ดตามปกติ ไม่ถูกปฏิเสธเอง Step 10 ของ P1 เอา token ออกจาก env ที่อ่านผ่าน `/proc` ได้ ส่วน transcript ใน `/sessions` ต้องรอ `PreToolUse` hook และ sandbox ของ P5
 - โหมด subscription เช็ค cap หลังแต่ละ message เท่านั้น ข้อความที่ส่งโดยไม่เพิ่ม budget จึงใช้ได้อีก 1 message ก่อนการ์ดใบใหม่
 - ถ้า app restart กลาง API message ในโหมด subscription message นั้นอาจได้ 2 แถวใน ledger และนับ input ซ้ำ
 - Ledger ในโหมด subscription ขาด call ของ auto-compact กับ call พื้นหลังบน Haiku และอาจนับ output ต่ำกว่าจริงเมื่อ `stream_event` ถูกทิ้งระหว่างที่ runner ต่อ app ไม่ได้ จนกว่า P4 จะเทียบกับ `result.modelUsage`

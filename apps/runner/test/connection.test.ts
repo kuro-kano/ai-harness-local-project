@@ -8,7 +8,7 @@ import { SECRET, fakeApp, until } from './fake-app.ts';
 
 const log = pino({ level: 'silent' });
 
-const hello = (): RunnerHello => ({ liveSessionIds: [], runnerVersion: '0.0.0', sdkVersion: '0.3.337', workspacesDir: '/workspaces' });
+const hello = (): RunnerHello => ({ liveSessionIds: [], runnerVersion: '0.0.0', sdkVersion: '0.3.337', workspacesDir: '/workspaces', sessionsDir: '/sessions' });
 const fastBackoff = { baseMs: 10, maxMs: 200, jitter: 0 };
 
 let cleanup: (() => Promise<void>)[] = [];

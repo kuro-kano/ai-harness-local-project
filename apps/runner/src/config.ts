@@ -43,7 +43,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     workspacesDir: path.resolve(e.WORKSPACES_DIR),
     // compose.yaml sets /sessions; outside Docker keep transcripts in the repo's sessions/
     // instead of the user's own ~/.claude.
-    claudeConfigDir: e.CLAUDE_CONFIG_DIR ?? path.join(REPO_ROOT, 'sessions'),
+    claudeConfigDir: path.resolve(e.CLAUDE_CONFIG_DIR ?? path.join(REPO_ROOT, 'sessions')),
     claudeExecutable: e.CLAUDE_CODE_EXECUTABLE,
     logLevel: e.LOG_LEVEL,
   };

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { ALWAYS_DENIED_TOOLS, CLAUDE_CODE_TOOLS, matchGatewayRoute, parseRule } from '@harness/shared';
+import { ALWAYS_DENIED_TOOLS, AllowRule, CLAUDE_CODE_TOOLS, matchGatewayRoute, parseRule } from '@harness/shared';
 import type { PermissionRequestParams, PermissionResult, SessionAuth, SessionConfig, SessionEndedParams, SessionRole } from '@harness/shared';
 import { blocksOf, fakeAnthropic } from './fake-anthropic.ts';
 import type { ApiMessage } from './fake-anthropic.ts';
@@ -18,6 +18,7 @@ import { readRateLimit } from '../../app/src/services/plan-limits.ts';
 import { alwaysRules } from '../../app/src/sessions/always-rules.ts';
 import { buildSessionConfig, buildSnapshot, unexpectedTools } from '../../app/src/sessions/config-builder.ts';
 import { turnOutcome } from '../../app/src/sessions/messages.ts';
+import { reachesOtherSessions } from '../../app/src/sessions/session-files.ts';
 import { UsageTracker } from '../../app/src/sessions/usage-tracker.ts';
 import { resolveClaudeExecutable } from '../src/claude-cli.ts';
 import { buildQueryOptions } from '../src/query-options.ts';
@@ -562,6 +563,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     const { disallowedTools: _denied, ...options } = buildQueryOptions(sessionConfig(id, { auth }), {
       env: runnerEnv(),
       executable: resolveClaudeExecutable(),
+      sessionsDir: path.join(root, 'sessions'),
     });
     // With canUseTool, as in the runner: without one the tools that need a user are missing.
     const canUseTool = () => Promise.resolve({ behavior: 'deny' as const, message: 'No.' });
@@ -590,26 +592,15 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     expect(unexpectedTools(snapshot, preset)).toEqual(expect.arrayContaining(alwaysDenied));
   });
 
-  describe('paths that are always denied', () => {
-    /** The same rule for the folder that stands for /sessions here. */
-    const sessionsRule = () => `Read(/${root}/sessions/**)`;
-    const transcript = () => path.join(root, 'sessions', 'projects', 'someone-else', 'transcript.jsonl');
-    const tools = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'];
+  describe('files outside the workspace', () => {
+    const tools = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'NotebookEdit', 'Bash', 'EnterPlanMode', 'ExitPlanMode'];
     const refuse = (): PermissionResult => ({ behavior: 'deny', message: 'Asked.' });
-    /** What one call returns, and whether it showed a card. */
+    const sessionsDir = () => path.join(root, 'sessions');
+    /** What one call returns, and whether it asked. */
     const attempt = async (id: string, message: string, onAsk = refuse) => {
       const [asked, before] = [asksFor(id).length, toolOutput(id).length];
       await turn(id, message, onAsk);
       return { asked: asksFor(id).length > asked, output: toolOutput(id).slice(before) };
-    };
-    const start = async (id: string, disallowedTools: string[]) => {
-      mkdirSync(path.dirname(transcript()), { recursive: true });
-      writeFileSync(transcript(), 'OUTSIDE');
-      mkdirSync(workspace(id), { recursive: true });
-      symlinkSync(path.join(root, 'sessions'), path.join(workspace(id), 'sessions-link'));
-      symlinkSync('/proc', path.join(workspace(id), 'proc-link'));
-      // `default` asks about everything outside the workspace, so a missing rule shows as a card.
-      await startSession(id, { permissionMode: 'default', tools, disallowedTools });
     };
     const callsFor = (dir: string, file: string) => [
       call('Read', { file_path: path.join(dir, file) }),
@@ -618,64 +609,170 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       call('Grep', { pattern: '.', path: dir, output_mode: 'content' }),
       call('Grep', { pattern: '.', path: path.join(dir, file), output_mode: 'content' }),
     ];
+    /** A session that has said SECRETWORD and has a long tool result. Ids are UUIDs, as in app. */
+    const otherSession = async (name: string) => {
+      const id = crypto.randomUUID();
+      await startSession(id, { workspace: name, tools });
+      await turn(id, 'SECRETWORD');
+      const { output } = await attempt(id, bash('seq 1 60000'));
+      const sdkId = messages(id).find((m) => m.subtype === 'init')!.session_id!;
+      const result = /saved to: (\S+\.txt)/.exec(output)![1]!;
+      const project = path.dirname(result.slice(0, result.indexOf(`/${sdkId}/`) + 1) + 'x');
+      const transcript = path.join(project, `${sdkId}.jsonl`);
+      expect(readFileSync(transcript, 'utf8')).toContain('SECRETWORD');
+      // Still running, because its end would start a turn of its own.
+      const started = await attempt(id, call('Bash', { command: 'echo BACKGROUND; sleep 60', description: 'contract test', run_in_background: true }));
+      const background = /(\/\S+\.output)/.exec(started.output)![1]!;
+      return { id, result, project, transcript, background };
+    };
 
-    it('Read, Glob and Grep are denied there without a card, also through a symlink', async () => {
-      const id = 'denied-paths';
-      // The runner adds the rules for /proc and /sessions by itself.
-      await start(id, [sessionsRule()]);
-      const link = (name: string, ...rest: string[]) => path.join(workspace(id), name, ...rest);
+    it('/proc is denied to Read, Glob and Grep without a card, also through a symlink, and to a Bash command whose path shows', async () => {
+      const id = 'denied-proc';
+      mkdirSync(workspace(id), { recursive: true });
+      symlinkSync('/proc', path.join(workspace(id), 'proc-link'));
+      // `default` asks about everything outside the workspace, so a missing rule shows as a card.
+      await startSession(id, { permissionMode: 'default', tools });
       for (const message of [
         ...callsFor('/proc', 'version'),
         ...callsFor(`/proc/${runner.pid}`, 'environ'),
-        ...callsFor('/sessions', 'a.jsonl'),
-        ...callsFor('/sessions/projects/a', 'a.jsonl'),
-        ...callsFor(path.dirname(transcript()), 'transcript.jsonl'),
-        call('Read', { file_path: link('proc-link', 'version') }),
-        call('Read', { file_path: link('sessions-link', 'projects', 'someone-else', 'transcript.jsonl') }),
-        call('Grep', { pattern: '.', path: link('sessions-link'), output_mode: 'content' }),
-        call('Write', { file_path: path.join(root, 'sessions', 'new.txt'), content: 'x' }),
-        call('Write', { file_path: '/sessions/new.txt', content: 'x' }),
+        call('Read', { file_path: path.join(workspace(id), 'proc-link', 'version') }),
+        bash('cat /proc/version'),
       ]) {
-        const { asked, output } = await attempt(id, message);
         // Grep refuses an environ file by itself, before any rule is looked at.
-        expect({ asked, output }, message).toEqual({ asked: false, output: expect.stringMatching(/denied|Read deny rule|Cannot read '\/proc/) });
-      }
-      // An approved search of a folder above leaves them out.
-      const above = await attempt(id, call('Grep', { pattern: 'OUTSIDE', path: root }), () => ({ behavior: 'allow' }));
-      expect(above).toEqual({ asked: true, output: expect.not.stringContaining('transcript.jsonl') });
-    });
-
-    it('without the rule the same calls show a card, with no "always"', async () => {
-      const id = 'undenied-paths';
-      await start(id, []);
-      const commands = [bash(`cat ${transcript()}`), bash(`node -e 1; cat ${transcript()}`)];
-      for (const message of [...callsFor(path.dirname(transcript()), 'transcript.jsonl'), ...commands]) {
-        expect(await attempt(id, message), message).toEqual({ asked: true, output: expect.stringContaining('Asked.') });
-        const { params } = asksFor(id).at(-1)!;
-        // The SDK suggests the whole folder, for Bash too.
-        expect(JSON.stringify(params.suggestions)).toContain(`"toolName":"Read","ruleContent":"/${path.dirname(transcript())}/**"`);
-        expect(alwaysRules(params, workspace(id))).toBeNull();
+        expect(await attempt(id, message), message).toEqual({ asked: false, output: expect.stringMatching(/denied|Read deny rule|Cannot read '\/proc/) });
       }
     });
 
-    it('Bash: Claude Code stops a command whose path it can see, but not a program that opens the file', async () => {
-      const id = 'denied-bash';
-      await start(id, [sessionsRule()]);
-      expect(await attempt(id, bash('cat /proc/version'))).toEqual({ asked: false, output: expect.stringContaining('denied') });
-      const program = await attempt(id, bash(`node -e "console.log(require('fs').readFileSync('${transcript()}', 'utf8'))"`), () => ({ behavior: 'allow' }));
-      expect(program).toEqual({ asked: true, output: expect.stringContaining('OUTSIDE') });
+    it("a session opens its own long tool results and plan file, and app refuses every call that reaches another session's files", async () => {
+      const name = 'isolated';
+      const other = await otherSession(name);
+      const me = await otherSession(name);
+      expect(me.transcript.startsWith(`${sessionsDir()}/${me.id}/`)).toBe(true);
+      expect(await attempt(me.id, call('Read', { file_path: me.result, offset: 50_000, limit: 1 }))).toEqual({ asked: false, output: expect.stringContaining('50000') });
+      expect(await attempt(me.id, call('Read', { file_path: me.background }))).toEqual({ asked: false, output: expect.stringContaining('BACKGROUND') });
+
+      symlinkSync(sessionsDir(), path.join(workspace(name), 'link'));
+      const link = path.join(workspace(name), 'link', other.id);
+      const reach = [
+        ...callsFor(other.project, path.basename(other.transcript)),
+        call('Read', { file_path: other.result }),
+        call('Read', { file_path: other.background }),
+        call('Read', { file_path: other.transcript.replace(sessionsDir(), path.join(workspace(name), 'link')) }),
+        call('Grep', { pattern: 'SECRETWORD', path: link }),
+        call('Glob', { pattern: '**/*.jsonl', path: link }),
+        call('Glob', { pattern: `${sessionsDir()}/**/*.jsonl` }),
+        call('Grep', { pattern: 'SECRETWORD', path: root }),
+        call('Write', { file_path: path.join(sessionsDir(), other.id, 'new.txt'), content: 'x' }),
+        call('Write', { file_path: path.join(link, 'new.txt'), content: 'x' }),
+        bash(`cat ${other.transcript}`),
+        bash(`cat link/${path.relative(sessionsDir(), other.transcript)}`),
+        bash(`grep -r SECRETWORD ${sessionsDir()}`),
+        bash(`cd ${other.project} && cat *.jsonl`),
+      ];
+      for (const message of reach) {
+        expect(await attempt(me.id, message), message).toEqual({ asked: true, output: expect.stringContaining('Asked.') });
+        const { params } = asksFor(me.id).at(-1)!;
+        expect(reachesOtherSessions(params, workspace(name), sessionsDir()), message).toBe(true);
+        expect(alwaysRules(params, workspace(name)), message).toBeNull();
+      }
+
+      // Nobody to ask in dontAsk: Claude Code refuses by itself.
+      const quiet = crypto.randomUUID();
+      await startSession(quiet, { workspace: name, permissionMode: 'dontAsk', tools });
+      for (const message of reach) expect(await attempt(quiet, message), message).toEqual({ asked: false, output: expect.stringContaining('denied') });
+
+      await turn(me.id, call('EnterPlanMode', {}));
+      const plan = new RegExp(`${sessionsDir()}/${me.id}/plans/[\\w-]+\\.md`).exec(JSON.stringify(api.calls.at(-1)!.body))![0];
+      expect(await attempt(me.id, call('Write', { file_path: plan, content: 'THE PLAN' }))).toMatchObject({ asked: false });
+      expect(readFileSync(plan, 'utf8')).toBe('THE PLAN');
     });
 
-    /** The price of the rule (DESIGN.md "ข้อจำกัดที่รู้แล้ว"). If this fails, the limit is gone: update the doc. */
-    it("also keeps an agent from its own long tool results, which Claude Code stores there", async () => {
-      for (const [id, rules, readable] of [['long-denied', [sessionsRule()], false], ['long-allowed', [], true]] as const) {
-        await start(id, [...rules]);
-        const { output } = await attempt(id, bash('seq 1 60000'));
-        const file = /saved to: (\S+\.txt)/.exec(output)![1]!;
-        expect(file.startsWith(path.join(root, 'sessions'))).toBe(true);
-        const read = await attempt(id, call('Read', { file_path: file, offset: 50_000, limit: 1 }));
-        expect(read).toEqual({ asked: false, output: readable ? expect.stringContaining('50000') : expect.stringContaining('denied') });
+    /** Why each session has its own folder. If this fails, Claude Code has changed: read DESIGN.md "ความต่างของ SDK" again. */
+    it("with a shared folder Claude Code would open another session's transcript without asking, even in dontAsk", async () => {
+      const other = await otherSession('shared');
+      const options = buildQueryOptions(sessionConfig('shared-probe', { workspace: 'shared', permissionMode: 'dontAsk', tools }), {
+        env: runnerEnv(),
+        executable: resolveClaudeExecutable(),
+        sessionsDir: sessionsDir(),
+      });
+      const env = { ...options.env, CLAUDE_CONFIG_DIR: path.join(sessionsDir(), other.id) };
+      let output = '';
+      for await (const message of query({ prompt: call('Read', { file_path: other.transcript }), options: { ...options, env } })) {
+        if (message.type === 'user') output += JSON.stringify(message.message);
       }
+      expect(output).toContain('SECRETWORD');
+    });
+
+    it('memory is off: the prompt names no memory folder and loads nothing from it', async () => {
+      const { id, project } = await otherSession('memory');
+      const sdkId = messages(id).find((m) => m.subtype === 'init')!.session_id!;
+      mkdirSync(path.join(project, 'memory'), { recursive: true });
+      writeFileSync(path.join(project, 'memory', 'MEMORY.md'), '- [Note](note.md): MEMORYWORD');
+      await peer().request('session.close', { id });
+      await startSession(id, { workspace: 'memory', tools, resume: sdkId });
+      const before = api.calls.length;
+      await turn(id, 'hi');
+      // That can be an empty turn about the background command that the close ended. The message gets the next one.
+      const request = () => api.calls.slice(before).find((c) => c.body?.tools?.length);
+      await waitFor(() => request() !== undefined, 'no API call after the resume');
+      const prompt = JSON.stringify(request()!.body);
+      expect(prompt).toContain('SECRETWORD');
+      expect(prompt).not.toContain('MEMORYWORD');
+      expect(prompt).not.toContain(`${project}/memory`);
+    });
+
+    /** Why AllowRule (packages/shared) refuses these in an AGENT.md: the call never reaches app. */
+    it("a file tool without a path in allow opens another session's files without asking", async () => {
+      const other = await otherSession('bare');
+      const dir = path.join(sessionsDir(), other.id);
+      const notebook = path.join(dir, 'a.ipynb');
+      const cells = [{ cell_type: 'code', id: 'c1', source: 'x', metadata: {}, outputs: [], execution_count: null }];
+      writeFileSync(notebook, JSON.stringify({ cells, metadata: {}, nbformat: 4, nbformat_minor: 5 }));
+      const read = call('Read', { file_path: other.transcript });
+      const write = (file: string) => call('Write', { file_path: path.join(dir, file), content: 'x' });
+      const edit = (file: string) => call('Edit', { file_path: path.join(dir, file), old_string: '', new_string: 'x' });
+      const opens = async (rules: string[], ...calls: string[]) => {
+        const id = crypto.randomUUID();
+        await startSession(id, { workspace: 'bare', permissionMode: 'dontAsk', tools, allowedTools: rules });
+        let last = '';
+        for (const message of calls) last = (await attempt(id, message)).output;
+        expect(asksFor(id)).toEqual([]);
+        // Only the start: a transcript can contain these words itself.
+        return !/^\s*(Permission to use|<tool_use_error>)/.test(last);
+      };
+      const refused: [string, ...string[]][] = [
+        ['Read', read],
+        ['Glob', call('Glob', { pattern: '**/*.jsonl', path: dir })],
+        ['Grep', call('Grep', { pattern: 'SECRETWORD', path: dir })],
+        ['Write', write('write.txt')],
+        ['Edit', edit('edit.txt')],
+        ['Read(//**)', read],
+        ['Read(//*)', read],
+        ['Read(///**)', read],
+        ['Edit(//**)', write('root.txt')],
+      ];
+      for (const [rule, message] of refused) {
+        expect(AllowRule.safeParse(rule).success, rule).toBe(false);
+        expect(await opens([rule], message!), rule).toBe(true);
+      }
+      // It has to read the notebook first, so its own rule is the second one.
+      const notebookCalls = [call('Read', { file_path: notebook }), call('NotebookEdit', { notebook_path: notebook, cell_id: 'c1', new_source: 'y' })];
+      expect(AllowRule.safeParse('NotebookEdit').success).toBe(false);
+      expect(await opens(['Read'], ...notebookCalls)).toBe(false);
+      expect(await opens(['Read', 'NotebookEdit'], ...notebookCalls)).toBe(true);
+
+      const accepted = ['Edit(./**)', 'Read(./**)', 'Read(**)', 'Read(*)', 'Read(/**)', 'Read(../**)', 'Read(../../**)', 'Edit(**)'];
+      for (const rule of accepted) expect(AllowRule.safeParse(rule).success, rule).toBe(true);
+      for (const message of [read, write('no.txt'), edit('no.txt')]) expect(await opens(accepted, message), message).toBe(false);
+    });
+
+    it('a program that Bash runs still opens the files, once the user allows the command', async () => {
+      const other = await otherSession('program');
+      const id = crypto.randomUUID();
+      await startSession(id, { workspace: 'program', permissionMode: 'default', tools });
+      const program = `node -e "console.log(require('fs').readFileSync(process.argv[1] + '/${path.relative(sessionsDir(), other.transcript)}', 'utf8').includes('SECRETWORD'))" ${sessionsDir()}`;
+      expect(await attempt(id, bash(program), () => ({ behavior: 'allow' }))).toEqual({ asked: true, output: 'true' });
+      expect(reachesOtherSessions(asksFor(id).at(-1)!.params, workspace('program'), sessionsDir())).toBe(false);
     });
   });
 

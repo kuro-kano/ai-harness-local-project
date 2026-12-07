@@ -440,6 +440,15 @@ describe('approval cards', () => {
     expect(rules()).toEqual([]);
   });
 
+  it("refuses another session's files without a card, and the session goes on", async () => {
+    const call = await ask(ids.sessionId, { toolName: 'Read', input: { file_path: '/sessions/other/projects/x/a.jsonl' } });
+    expect(call.result).toEqual({ behavior: 'deny', message: expect.stringContaining('other sessions') });
+    expect(cards(ids.sessionId)).toEqual([]);
+    expect(row(ids.sessionId).status).toBe('running');
+    await ask(ids.sessionId, { toolName: 'Read', input: { file_path: `/sessions/${ids.sessionId}/.claude.json` } });
+    expect(cards(ids.sessionId)).toHaveLength(1);
+  });
+
   it('answers questions in the form the SDK reads', async () => {
     const questions = [
       { question: 'Which?', header: 'W', multiSelect: true, options: [{ label: 'A', description: 'a' }, { label: 'B', description: 'b' }] },

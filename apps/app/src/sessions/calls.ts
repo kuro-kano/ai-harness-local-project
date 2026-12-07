@@ -7,6 +7,7 @@ import type { ApprovalsService } from '../services/approvals.ts';
 import type { PermissionRulesService } from '../services/permission-rules.ts';
 import type { SessionEventsService } from '../services/session-events.ts';
 import { alwaysRules } from './always-rules.ts';
+import { reachesOtherSessions } from './session-files.ts';
 
 export const ASK_USER_QUESTION = 'AskUserQuestion';
 
@@ -35,8 +36,14 @@ export class Calls {
     this.#deps = deps;
   }
 
-  /** Shows the card, or finds the one this call already has, and waits for its answer. `cwd` is the session's workspace. */
-  request(params: PermissionRequestParams, cwd: string): Promise<PermissionResult> {
+  /**
+   * Shows the card, or finds the one this call already has, and waits for its answer. A call that
+   * reaches another session's files is refused without a card. `cwd` is the session's workspace.
+   */
+  request(params: PermissionRequestParams, cwd: string, sessionsDir: string): Promise<PermissionResult> {
+    if (reachesOtherSessions(params, cwd, sessionsDir)) {
+      return Promise.resolve({ behavior: 'deny', message: 'The files of other sessions are off limits. Use a path that does not include them.' });
+    }
     const key = keyOf(params.id, params.toolUseId);
     const earlier = this.#answered.get(key);
     if (earlier && earlier.input === JSON.stringify(params.input)) return Promise.resolve(earlier.result);

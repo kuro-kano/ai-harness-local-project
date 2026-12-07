@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { ALWAYS_DENIED, RPC_ERROR, RpcError } from '@harness/shared';
 import type { SessionConfig } from '@harness/shared';
@@ -11,9 +12,27 @@ const NEVER = ['ANTHROPIC_API_KEY', 'RUNNER_SECRET', 'APP_INTERNAL_URL', 'CLAUDE
 const GATEWAY_VARS = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'];
 const PLAN_VARS = ['CLAUDE_CODE_OAUTH_TOKEN'];
 
+export type RunnerOptions = {
+  env: NodeJS.ProcessEnv;
+  executable: string;
+  /** Holds one folder per session. */
+  sessionsDir: string;
+};
+
 /** The SDK's `env` replaces the subprocess environment, so this is all a session gets. */
-export function sessionEnv(config: Pick<SessionConfig, 'auth' | 'env'>, processEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env = { ...processEnv, ...config.env };
+export function sessionEnv(config: Pick<SessionConfig, 'sessionId' | 'auth' | 'env'>, runner: Omit<RunnerOptions, 'executable'>): NodeJS.ProcessEnv {
+  const folder = path.join(runner.sessionsDir, config.sessionId);
+  const env: NodeJS.ProcessEnv = {
+    ...runner.env,
+    ...config.env,
+    // Claude Code lets an agent read everything it keeps for the workspace, without asking. In
+    // folders shared by all sessions that would include the transcripts of the others and, in the
+    // temporary one, the output of their background commands.
+    CLAUDE_CONFIG_DIR: folder,
+    CLAUDE_CODE_TMPDIR: path.join(folder, 'tmp'),
+    // Nothing carries over between sessions.
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  };
   if (config.auth === 'gateway') {
     // From app's config only: a value of the runner's own must not stand in for a missing one.
     const missing = GATEWAY_VARS.filter((name) => !config.env[name]);
@@ -28,7 +47,7 @@ export function sessionEnv(config: Pick<SessionConfig, 'auth' | 'env'>, processE
 /** query() options from the config app sent. app decides them; the runner only adds safety rules. */
 export function buildQueryOptions(
   config: SessionConfig,
-  runner: { env: NodeJS.ProcessEnv; executable: string },
+  runner: RunnerOptions,
 ): Options {
   return {
     model: config.model,
@@ -43,7 +62,7 @@ export function buildQueryOptions(
     systemPrompt: config.systemPrompt,
     mcpServers: config.mcpServers,
     ...(config.resume && { resume: config.resume }),
-    env: sessionEnv(config, runner.env),
+    env: sessionEnv(config, runner),
     // Nothing that comes with a repository or an account is loaded: no settings, hooks or MCP servers.
     settingSources: [],
     strictMcpConfig: true,

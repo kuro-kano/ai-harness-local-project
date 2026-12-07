@@ -49,6 +49,7 @@ function setup(options: Parameters<typeof fakeQuery>[0] = {}) {
     query,
     channel,
     workspacesDir: root,
+    sessionsDir: '/sessions',
     claudeExecutable: () => '/fake/claude',
     env: { PATH: '/usr/bin' },
     log,

@@ -19,6 +19,7 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 - [x] Step 5 follow-up, decided by the user before step 6: "always" on file cards, and `DesignSync`
 - [x] Step 6. Subscription ledger, caps and plan limits
 - [x] Step 6 follow-up, decided by the user: no "always" for reads, `/proc` and `/sessions` denied, tools by name
+- [x] Second step 6 follow-up, decided by the user before step 7: one folder per session instead of the `/sessions` rule
 - [ ] Step 7. Workspace scan
 - [ ] Step 8. UI
   - [ ] Plan limit card: `SessionDto.limit` has the window, the reset time and `extraUsage`.
@@ -36,7 +37,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 - In progress: none.
 - Next: step 7 (workspace scan).
-- Waiting for the user: `Read(//sessions/**)` also blocks files Claude Code itself keeps there (long tool results, plan files, memory). See the step 6 follow-up log.
+- Waiting for the user: nothing.
 
 ## Stop points
 
@@ -45,6 +46,8 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Notes for later phases
 
+- P5, `PreToolUse` hook: it allows only `/workspaces` and the session's own `/sessions/<session id>` (DESIGN.md, P5 prompt).
+- P5, fork: the transcript has to be copied into the new session's folder first.
 - P5, before re-enabling `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`: check whether the SDK's own `sandbox` option gives bubblewrap isolation without forcing permission mode `default`, and show the user both choices.
 
 ## Log
@@ -226,3 +229,23 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - `tools: ['default']`, in any case, is the whole preset, so the schema refuses that name.
 - Side effect of `Read(//sessions/**)`, because `CLAUDE_CONFIG_DIR` is `/sessions`: an agent cannot open its own long tool results (it sees the first 2 KB), plan mode cannot write its plan file, and the memory folder named in the `claude_code` prompt is refused. Built as decided; what to do about it is for the user.
 - A session stored with the SDK's preset (before this change) is refused on resume. There was no UI yet to create one.
+
+### Step 6, second follow-up
+- Decided by the user: `Read(//sessions/**)` is dropped, each session gets its own `/sessions/<session id>`, app refuses calls that reach another session's files without a card, and Claude Code's memory is off. Also: AGENT.md refuses a bare Read, Edit or Write in `allow`, and the P5 hook allows only `/workspaces` and the session's own folder (noted in DESIGN.md).
+- Files, shared: `src/permission-rule.ts` (`AllowRule`), `src/agent.ts`, `src/session-config.ts` (the rule dropped; the session id must be one folder name), `src/rpc/methods.ts` (`sessionsDir` in `runner.hello`); tests `permission-rule`, `schemas`, `peer`.
+- Files, app: `src/sessions/session-files.ts` (new), `src/sessions/calls.ts`, `src/sessions/manager.ts`; tests `session-files.test.ts` (new), `sessions`, `agents`, `helpers.ts`.
+- Files, runner: `src/query-options.ts`, `src/sessions.ts`, `src/index.ts`, `src/config.ts`; tests `contract`, `query-options`, `sessions`, `connection`.
+- Files, docs: `docs/DESIGN.md` ("ขอบเขตไฟล์", "โฟลเดอร์ของ session", the env table, rows 14 to 16 of the SDK table, P5, known limits).
+- Tests: typecheck, lint and build pass; 606 tests pass, 33 of them contract tests. Nothing has run against the real Anthropic API.
+- Measured with the real CLI:
+  - In a folder shared by all sessions, dropping the rule alone would let an agent read every transcript of its workspace without `canUseTool`, even in `dontAsk`. That is why each session has its own folder.
+  - The same is true of the output of background commands, in `/tmp`.
+  - In `dontAsk`, a bare Read, Write, Edit, NotebookEdit, Glob or Grep in `allow` opens another session's files. So do `Read(//**)`, `Read(//*)`, `Read(///**)` and `Edit(//**)`.
+  - With memory off, the prompt names no memory folder and `MEMORY.md` is not loaded. An agent can still write files there, in its own folder only.
+  - A resume with an unfinished background command starts with an empty turn, so the session shows `idle` for a moment. Such a turn also counts as a successful session for Claude health.
+- Decisions made on the way:
+  - `CLAUDE_CODE_TMPDIR` is `tmp` in the session's folder, because of the background output.
+  - AGENT.md also refuses bare NotebookEdit, Glob and Grep, paths that start at the root of the disk, and paths in `//sessions`, because they open the same files. `deny` still takes bare names.
+  - A Bash command is refused when Claude Code reports such a path or the command contains another session's folder. The text `/sessions` alone is not enough, because it is also a common URL path.
+- Known limits: a program run by Bash can still open the files once the command is allowed, and `grep -r` from `/` shows a card instead of being refused.
+- A transcript stored directly in `sessions/` (before this change) cannot be resumed. There were none on this machine.

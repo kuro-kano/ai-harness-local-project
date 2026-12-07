@@ -17,8 +17,10 @@ const RUNNER_ENV = {
   CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1',
 };
 const GATEWAY = { ANTHROPIC_BASE_URL: 'http://app:3001', ANTHROPIC_AUTH_TOKEN: 'hst_1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' };
+/** In every session: a folder of its own (the test config is for session s1), and no memory. */
+const ALWAYS = { CLAUDE_CONFIG_DIR: '/sessions/s1', CLAUDE_CODE_TMPDIR: '/sessions/s1/tmp', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
 const build = (overrides: Partial<SessionConfig>) =>
-  buildQueryOptions(sessionConfig(overrides), { env: RUNNER_ENV, executable: '/bin/claude' });
+  buildQueryOptions(sessionConfig(overrides), { env: RUNNER_ENV, executable: '/bin/claude', sessionsDir: '/sessions' });
 
 describe('buildQueryOptions', () => {
   it('passes the config through and adds the fixed options', () => {
@@ -49,24 +51,24 @@ describe('buildQueryOptions', () => {
     for (const key of ['effort', 'maxTurns', 'resume']) expect(options).not.toHaveProperty(key);
   });
 
-  it('always denies the tools that leave the harness, /proc and /sessions, once each', () => {
+  it('always denies the tools that leave the harness and /proc, once each', () => {
     const { disallowedTools } = build({ disallowedTools: ['Agent', 'Bash(git push *)'] });
     expect(disallowedTools).toEqual(['Agent', 'Bash(git push *)', ...ALWAYS_DENIED.filter((t) => t !== 'Agent')]);
-    expect(disallowedTools).toEqual(expect.arrayContaining(['Read(//proc/**)', 'Read(//sessions/**)']));
+    expect(disallowedTools).toContain('Read(//proc/**)');
   });
 
   it('plan: keeps the plan token and drops everything that would replace it', () => {
     // Even when app sends gateway variables by mistake.
     expect(build({ auth: 'plan', env: GATEWAY }).env).toEqual({
+      ...ALWAYS,
       PATH: '/usr/bin',
-      CLAUDE_CONFIG_DIR: '/sessions',
       CLAUDE_CODE_OAUTH_TOKEN: 'plan-token',
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000',
     });
   });
 
   it("gateway: uses app's URL and token, without the plan token", () => {
-    expect(build({ auth: 'gateway', env: GATEWAY }).env).toEqual({ PATH: '/usr/bin', CLAUDE_CONFIG_DIR: '/sessions', ...GATEWAY });
+    expect(build({ auth: 'gateway', env: GATEWAY }).env).toEqual({ ...ALWAYS, PATH: '/usr/bin', ...GATEWAY });
   });
 
   it('ollama: also passes the three model variables and the idle timeout', () => {
@@ -81,7 +83,11 @@ describe('buildQueryOptions', () => {
 
   it('config.env cannot bring back a variable that is never allowed', () => {
     const env = build({ env: { ANTHROPIC_API_KEY: 'x', RUNNER_SECRET: 'x', APP_INTERNAL_URL: 'x', CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' } }).env;
-    expect(Object.keys(env!).sort()).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'PATH']);
+    expect(Object.keys(env!).sort()).toEqual(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_TMPDIR', 'CLAUDE_CONFIG_DIR', 'PATH']);
+  });
+
+  it('config.env cannot move a session to another folder or turn memory on', () => {
+    expect(build({ env: { CLAUDE_CONFIG_DIR: '/sessions/other', CLAUDE_CODE_TMPDIR: '/tmp', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0' } }).env).toMatchObject(ALWAYS);
   });
 
   it.each(['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'])("gateway: refuses to start without app's %s", (name) => {

@@ -238,6 +238,7 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
       runnerVersion: options.runnerVersion ?? '0.0.0-test',
       sdkVersion: '0.0.0-sdk',
       workspacesDir: '/workspaces',
+      sessionsDir: '/sessions',
     });
     await waitUntil(() => h.ctx.runner.hello !== null);
   }
