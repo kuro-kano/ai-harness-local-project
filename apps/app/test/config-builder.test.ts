@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ALWAYS_DENIED_TOOLS, SessionConfig, SessionConfigSnapshot } from '@harness/shared';
@@ -36,7 +36,7 @@ describe('the seeded agents as SDK options', () => {
     ['assistant', 'main', ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', ASK], ['WebSearch'], []],
     ['coder', 'main', preset, [], ['WebSearch', 'WebFetch']],
     ['coder', 'worker', preset, [], ['WebSearch', 'WebFetch', ASK]],
-    ['researcher', 'worker', ['WebSearch', 'WebFetch', 'Read', 'Write', 'Glob', 'Grep'], ['WebSearch', 'WebFetch', 'Read', 'Write', 'Glob', 'Grep'], [ASK]],
+    ['researcher', 'worker', ['WebSearch', 'WebFetch', 'Read', 'Write', 'Glob', 'Grep'], ['WebSearch', 'WebFetch', 'Edit(./**)'], [ASK]],
     ['reviewer', 'worker', ['Read', 'Glob', 'Grep', 'Bash'], ['Bash(git diff *)', 'Bash(npm test *)'], [ASK]],
     ['writer', 'main', ['Read', 'Write', 'Edit', 'Glob', 'Grep', ASK], [], []],
     ['writer', 'worker', ['Read', 'Write', 'Edit', 'Glob', 'Grep'], [], [ASK]],
@@ -69,6 +69,23 @@ describe('the seeded agents as SDK options', () => {
       expect('API_FORCE_IDLE_TIMEOUT' in env).toBe(local);
     },
   );
+});
+
+describe('file access of the seeded agents', () => {
+  /** A file tool without a path inside the workspace: such a rule covers every file the runner can reach. */
+  const unscoped = (rules: string[]) =>
+    rules.filter((rule) => /^(Read|Write|Edit|NotebookEdit|Glob|Grep)\b/.test(rule) && (!/^\w+\(\.\/.+\)$/.test(rule) || rule.includes('..')));
+
+  it('knows an unscoped rule', () => {
+    const bad = ['Read', 'Write', 'Edit(**)', 'Read(//sessions/**)', 'Read(~/x)', 'Edit(./../**)', 'Glob', 'Grep'];
+    expect(unscoped([...bad, 'Edit(./**)', 'Read(./docs/**)', 'WebFetch', 'Bash(git diff *)'])).toEqual(bad);
+  });
+
+  // Every mode, not only dontAsk: the rule is as wide in the others.
+  it.each(readdirSync(DEFAULT_AGENTS_DIR))('%s has no unscoped file tool in allow', (name) => {
+    const agent = seeded(name);
+    expect(unscoped(start(snapshotOf(agent, agent.role === 'worker' ? 'worker' : 'main')).allowedTools)).toEqual([]);
+  });
 });
 
 describe('env', () => {

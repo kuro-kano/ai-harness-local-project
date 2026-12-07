@@ -86,7 +86,7 @@ model: claude-sonnet-5-5     # หรือ ollama:<model>
 effort: medium               # low | medium | high | xhigh | max (ไม่ใช้กับ Ollama)
 system_prompt: custom        # custom | claude_code
 tools: [WebSearch, WebFetch, Read, Write, Glob, Grep]   # หรือ claude_code = built-in ทั้งชุด
-allow: [WebSearch, WebFetch, Read, Write, Glob, Grep]   # อนุมัติอัตโนมัติ
+allow: [WebSearch, WebFetch, "Edit(./**)"]   # อนุมัติอัตโนมัติ Edit(./**) = เขียนได้เฉพาะใน workspace
 deny: []                     # ห้ามเสมอ เช่น "Bash(git push *)"
 permission_mode: dontAsk     # default | acceptEdits | dontAsk
 mcp: []                      # ชื่อ server จาก config/mcp.json
@@ -124,10 +124,12 @@ Agent เริ่มต้น:
 | `orchestrator` | main | Opus 5.5 | high | Read, Glob, Grep, AskUserQuestion | default | $1.00 | 40 |
 | `assistant` | main | Sonnet 5.5 | medium | Read, Glob, Grep, WebSearch, WebFetch, AskUserQuestion | default | $0.50 | 30 |
 | `coder` | both | Sonnet 5.5 | high | `claude_code` ยกเว้น WebSearch, WebFetch | acceptEdits (Bash ที่ไม่ใช่ read-only ขึ้น Approval) | $1.00 | 80 |
-| `researcher` | worker | Sonnet 5.5 | medium | WebSearch, WebFetch, Read, Write, Glob, Grep | dontAsk | $0.50 | 40 |
+| `researcher` | worker | Sonnet 5.5 | medium | WebSearch, WebFetch, Read, Write, Glob, Grep | dontAsk + allow `WebSearch`, `WebFetch`, `Edit(./**)` | $0.50 | 40 |
 | `reviewer` | worker | Sonnet 5.5 | high | Read, Glob, Grep, Bash | dontAsk + allow `Bash(git diff *)`, `Bash(npm test *)` | $0.50 | 40 |
 | `writer` | both | Sonnet 5.5 | medium | Read, Write, Edit, Glob, Grep | acceptEdits | $0.50 | 40 |
-| `local-helper` | worker | `ollama:<model>` | – | Read, Write, Glob, Grep | dontAsk | $0.10 | 15 |
+| `local-helper` | worker | `ollama:<model>` | – | Read, Write, Glob, Grep | dontAsk + allow `Edit(./**)` | $0.10 | 15 |
+
+**ขอบเขตไฟล์ของ agent ที่มากับระบบ**: ห้ามใส่ `Read`, `Write`, `Edit`, `Glob` หรือ `Grep` เปล่าๆ ใน `allow` เพราะ rule ที่ไม่มี path อนุญาตทุกไฟล์ในเครื่องที่ runner อ่านหรือเขียนได้ รวม workspace อื่นและ transcript ใน `/sessions` (ตรวจกับ SDK 0.3.337) ใช้ `Edit(./**)` ซึ่งครอบ `Write` ด้วย ส่วน `Write(./**)` ไม่มีผล และการอ่านใน workspace ไม่ต้องมี rule เรื่องนี้สำคัญที่สุดกับ `researcher` เพราะอ่านหน้าเว็บที่ไว้ใจไม่ได้และส่งข้อมูลออกผ่าน `WebFetch` ได้ ไฟล์ที่เข้าถึงได้จึงต้องอยู่ใน workspace เท่านั้น contract test ยืนยันกับ CLI จริงด้วย option ของ `researcher`: อ่านและเขียนใน workspace ได้โดยไม่ถาม ส่วน transcript, workspace อื่น, symlink ที่ชี้ออกนอก และ `/proc` ถูกปฏิเสธ
 
 ### Plan
 

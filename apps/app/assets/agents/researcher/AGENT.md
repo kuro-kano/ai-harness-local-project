@@ -6,7 +6,9 @@ model: claude-sonnet-5-5
 effort: medium
 system_prompt: custom
 tools: [WebSearch, WebFetch, Read, Write, Glob, Grep]
-allow: [WebSearch, WebFetch, Read, Write, Glob, Grep]
+# It reads untrusted pages and can send data out through WebFetch, so its file access stays inside
+# the workspace: Edit(./**) covers Write, and reading there needs no rule. Plain Read or Write would reach every file.
+allow: [WebSearch, WebFetch, "Edit(./**)"]
 deny: []
 permission_mode: dontAsk
 mcp: []

@@ -23,7 +23,7 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 - [ ] Step 9. CSP, Docker and final check
 - [ ] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
   - [ ] Pass `CLAUDE_CODE_OAUTH_TOKEN` and `RUNNER_SECRET` by file descriptor: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` through the SDK's `spawnClaudeCodeProcess`, plus a start wrapper for the runner. Never through `CLAUDE_BG_AUTH_SNAPSHOT_PATH`.
-  - [ ] Run the `/proc` contract tests again.
+  - [ ] Run the `/proc` contract tests a second time, to show that the change worked. The first run was in step 3; its results are in that step's log and show both secrets.
 
 After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file is updated, and the step is committed on `phase-1` (only its files, never `.env`, nothing pushed).
 
@@ -125,10 +125,10 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 ### Step 4
 - Files, app: `src/agents/parse.ts`, `src/agents/service.ts`, `src/agents/seed.ts`, `src/agents/watcher.ts`, `src/sessions/config-builder.ts`, `src/services/mcp.ts`, `src/routes/agents.ts` (new); `assets/agents/<name>/AGENT.md` for the seven agents (new); `src/context.ts`, `src/harness.ts`, `src/routes/api.ts`, `package.json` (gray-matter); tests `agents.test.ts`, `config-builder.test.ts` (new).
 - Files, other: shared `src/agent.ts` (a clearer message for `tools`); runner `test/query-options.test.ts` (the idle timeout reaches the CLI); `pnpm-lock.yaml`; `docs/DESIGN.md` (the format of `mcp.json`, and rules are merged on every start).
-- Tests: typecheck, lint and build pass; 396 tests pass. The app image was built and run with temporary folders: it seeds the agents, and edits on the host reach the watcher through the bind mount. Nothing has run against the real Anthropic API or a real Ollama.
+- Tests: typecheck, lint and build pass; 405 tests pass after the follow-up below. The app image was built and run with temporary folders: it seeds the agents, and edits on the host reach the watcher through the bind mount. Nothing has run against the real Anthropic API or a real Ollama.
 - `API_FORCE_IDLE_TIMEOUT=0` is set for Ollama sessions in both auth modes, and for Claude in neither.
 - Checked by hand with the real CLI and the fake API (SDK 0.3.337), no test kept:
-  - In `dontAsk`, Read, Glob and Grep work inside the workspace without a rule. So only `researcher`, whose list is in DESIGN.md, has them in `allow`.
+  - In `dontAsk`, Read, Glob and Grep work inside the workspace without a rule, so no seeded agent has them in `allow`.
   - `Read` or `Write` in `allow` also covers paths outside the workspace. `Edit(./**)` lets Write work inside the workspace only; `Write(./**)` does nothing.
   - `Bash(git diff *)` and `Bash(npm test *)` also match the bare commands.
   - AskUserQuestion always reaches `canUseTool` in `default`, even when a rule allows it, and is always refused in `dontAsk`.
@@ -144,6 +144,10 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - `GATEWAY_URL` in `config.ts`.
   - A new session: `agents.forSession()`, then `buildSnapshot()`. Every start: `mcp.pick(snapshot.mcp)`, then `buildSessionConfig()`. Store the `auth` it returns in `config_json`.
 - Known limits:
-  - `researcher` can read and write outside its workspace without asking, because its `allow` list in DESIGN.md has plain `Read` and `Write`. The P5 `PreToolUse` hook closes this. Open question to the user: narrow the list now?
   - On a new install the agents are seeded before the wizard runs, so `local-helper` keeps a placeholder model and a warning until its AGENT.md is edited.
   - A main agent in `dontAsk` cannot ask the user questions. None of the seeded ones is.
+- Follow-up, decided by the user: `researcher` has `allow: [WebSearch, WebFetch, "Edit(./**)"]`, because it reads untrusted pages and can send data out through WebFetch.
+  - Files: `assets/agents/researcher/AGENT.md`, `docs/DESIGN.md` (the example, the agent table and the reason), app `test/config-builder.test.ts`, runner `test/contract.test.ts`.
+  - The other six were checked: none had an unscoped file tool in `allow`, so none changed. A test now fails if a seeded agent gets one, in any mode.
+  - Contract test with the researcher's real options: Read, Grep and Write work inside the workspace without `canUseTool`. A transcript, another workspace, `..`, a symlink that leads out, Glob, Grep and Write outside are denied; Read refuses `/proc` files by itself.
+  - Checked by hand: the reviewer's `Bash(git diff *)` does not reach outside files either (`--no-index`, `--output`). Its `Bash(npm test *)` still runs code from the repository, as step 3 measured.

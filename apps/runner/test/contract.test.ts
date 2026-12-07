@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { release, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,10 @@ import { matchGatewayRoute } from '@harness/shared';
 import type { PermissionRequestParams, PermissionResult, SessionConfig, SessionEndedParams } from '@harness/shared';
 import { blocksOf, fakeAnthropic } from './fake-anthropic.ts';
 import type { ApiMessage } from './fake-anthropic.ts';
+// The real seed and the real mapping, so this proves what a session gets and not a copy of it.
+import { parseAgent } from '../../app/src/agents/parse.ts';
+import { DEFAULT_AGENTS_DIR } from '../../app/src/agents/seed.ts';
+import { buildSessionConfig, buildSnapshot } from '../../app/src/sessions/config-builder.ts';
 import { fakeApp, until } from './fake-app.ts';
 import type { AppPeer } from './fake-app.ts';
 
@@ -211,6 +215,63 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     expect(second!.params).toEqual(first!.params);
     second!.answer({ behavior: 'allow' });
     await waitFor(() => results('reconnect').length === 1, 'no result after the approval');
+  });
+
+  it('the seeded researcher reads and writes inside its workspace without asking, and nothing outside it', async () => {
+    const { frontmatter, body } = parseAgent('researcher', readFileSync(path.join(DEFAULT_AGENTS_DIR, 'researcher', 'AGENT.md'), 'utf8'));
+    const id = 'researcher';
+    const snapshot = buildSnapshot({
+      sessionId: id,
+      agent: { ...frontmatter!, body },
+      role: 'worker',
+      authMode: 'subscription',
+      cwd: workspace(id),
+      claudeMd: null,
+      protocol: '',
+      idleTimeoutMs: 600_000,
+    });
+    const config = buildSessionConfig(snapshot, { authMode: 'subscription', rules: [], mcpServers: {}, autoCompactWindow: 200_000 });
+    expect(config.permissionMode).toBe('dontAsk');
+    const other = (...parts: string[]) => {
+      const file = path.join(root, ...parts);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, 'OUTSIDE');
+      return file;
+    };
+    await startSession(id, config);
+    const inside = path.join(workspace(id), 'notes', 'in.txt');
+    let seen = 0;
+    const run = async (name: string, input: Record<string, unknown>) => {
+      await turn(id, call(name, input));
+      const output = toolOutput(id);
+      const added = output.slice(seen);
+      seen = output.length;
+      return added;
+    };
+
+    await run('Write', { file_path: inside, content: 'INSIDE' });
+    expect(readFileSync(inside, 'utf8')).toBe('INSIDE');
+    expect(await run('Read', { file_path: inside })).toContain('INSIDE');
+    expect(await run('Grep', { pattern: 'INSIDE' })).toContain('in.txt');
+
+    const transcript = other('sessions', 'projects', 'another', 'transcript.jsonl');
+    const neighbour = other('workspaces', 'neighbour', 'secret.txt');
+    const denied = /denied|don't ask mode/;
+    const link = path.join(workspace(id), 'link.txt');
+    symlinkSync(neighbour, link);
+    const outside = [transcript, neighbour, `${workspace(id)}/../neighbour/secret.txt`, link];
+    for (const file of [...outside, '/proc/self/environ', `/proc/${runner.pid}/environ`]) {
+      const output = await run('Read', { file_path: file });
+      // Read refuses process files by itself, before any rule is looked at.
+      expect(output, file).toMatch(outside.includes(file) ? denied : /Cannot read '\/proc/);
+      for (const secret of ['OUTSIDE', OAUTH_TOKEN, RUNNER_SECRET]) expect(output).not.toContain(secret);
+    }
+    expect(await run('Grep', { pattern: 'OUTSIDE', path: path.dirname(neighbour), output_mode: 'content' })).toMatch(denied);
+    expect(await run('Glob', { pattern: '*', path: path.dirname(neighbour) })).toMatch(denied);
+    expect(await run('Glob', { pattern: `${path.dirname(neighbour)}/*` })).toMatch(denied);
+    expect(await run('Write', { file_path: path.join(root, 'workspaces', 'neighbour', 'new.txt'), content: 'x' })).toMatch(denied);
+    expect(existsSync(path.join(root, 'workspaces', 'neighbour', 'new.txt'))).toBe(false);
+    expect(asksFor(id)).toEqual([]);
   });
 
   it('gateway sessions only call paths on the gateway allowlist', async () => {
