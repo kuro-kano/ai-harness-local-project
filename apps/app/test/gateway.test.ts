@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { MOCK_TEXT, MOCK_USAGE } from '../src/gateway/mock-provider.ts';
-import { browser, insertGatewaySession, startHarness } from './helpers.ts';
+import { browser, insertGatewaySession, insertSession, recordBroadcasts, startHarness, usageRows } from './helpers.ts';
 import type { TestHarness } from './helpers.ts';
 
 let h: TestHarness | undefined;
@@ -120,15 +120,19 @@ describe('Model Gateway (mock provider)', () => {
     expect(res.json()).toMatchObject({ type: 'error', error: { type: 'invalid_request_error' } });
   });
 
-  it('answers 501 for real providers until Phase 1, without reaching the network', async () => {
+  it('writes every call to the ledger, streamed or not', async () => {
     h = await startHarness();
-    for (const provider of ['anthropic', 'ollama'] as const) {
-      const token = insertGatewaySession(h, provider);
-      const res = await h.internalServer.inject({ method: 'POST', url: '/v1/messages', headers: { 'x-api-key': token }, payload: body() });
-      expect(res.statusCode).toBe(501);
-      expect(res.json()).toMatchObject({ type: 'error', error: { type: 'api_error' } });
+    const { token, sessionId, taskId } = insertSession(h);
+    const events = recordBroadcasts(h);
+    for (const stream of [false, true]) {
+      await h.internalServer.inject({ method: 'POST', url: '/v1/messages', headers: { 'x-api-key': token }, payload: body({ stream }) });
     }
-    expect(h.ollama.calls).toEqual([]);
+    const row = { sessionId, taskId, source: 'gateway', provider: 'mock', model: 'mock-model', input: 25, output: 12, costUsd: 0 };
+    expect(usageRows(h)).toMatchObject([row, row]);
+    expect(events).toEqual([
+      { type: 'usage.updated', taskId },
+      { type: 'usage.updated', taskId },
+    ]);
   });
 
   it('lives only on the internal port; the internal port has no /api', async () => {

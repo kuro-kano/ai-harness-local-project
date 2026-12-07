@@ -3,6 +3,7 @@ export * from './plan.ts';
 export * from './agent.ts';
 export * from './models.ts';
 export * from './usage.ts';
+export * from './gateway.ts';
 export * from './session-config.ts';
 export * from './settings.ts';
 export * from './workspace.ts';

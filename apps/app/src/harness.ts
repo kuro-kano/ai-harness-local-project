@@ -7,6 +7,8 @@ import { openDatabase } from './db/client.ts';
 import { seedSettings } from './db/seed.ts';
 import { buildInternalServer } from './servers/internal.ts';
 import { buildPublicServer } from './servers/public.ts';
+import { ApprovalsService } from './services/approvals.ts';
+import { BudgetService } from './services/budget.ts';
 import { EventsHub } from './services/events-hub.ts';
 import { HealthService } from './services/health.ts';
 import { ModelsService } from './services/models.ts';
@@ -27,8 +29,9 @@ export type Harness = {
 
 export type HarnessOptions = {
   log: Logger;
-  /** Overrides for tests (fake fetch, fast heartbeats). */
+  /** Overrides for tests (fake fetch, fast heartbeats, a fixed clock for the daily cap). */
   fetch?: typeof fetch;
+  now?: () => Date;
   runnerHeartbeatMs?: number;
 };
 
@@ -46,6 +49,9 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
   const ollama = new OllamaClient(config.ollamaUrl, { fetch: options.fetch });
   const settings = new SettingsService(db, models, ollama, log.child({ service: 'settings' }));
   const runner = new RunnerHub(log.child({ service: 'runner-hub' }), { heartbeatMs: options.runnerHeartbeatMs });
+  const events = new EventsHub();
+  const usage = new UsageService({ db, settings, models, events, log: log.child({ service: 'usage' }), now: options.now });
+  const approvals = new ApprovalsService({ db, events, log: log.child({ service: 'approvals' }), now: options.now });
   const ctx: AppContext = {
     config,
     log,
@@ -53,12 +59,15 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     models,
     settings,
     runner,
-    events: new EventsHub(),
+    events,
     ollama,
     health: new HealthService({ config, settings, runner, ollama, fetch: options.fetch }),
     workspaces: new WorkspacesService(db, runner),
-    tasks: new TasksService(db),
-    usage: new UsageService(db, settings),
+    tasks: new TasksService(db, approvals),
+    usage,
+    approvals,
+    budget: new BudgetService({ db, settings, usage, approvals, events }),
+    fetch: options.fetch ?? globalThis.fetch,
   };
 
   const publicServer = await buildPublicServer(ctx);

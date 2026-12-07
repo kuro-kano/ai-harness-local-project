@@ -1,15 +1,20 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SETTINGS_DEFAULTS, SETTING_KEYS } from '@harness/shared';
-import { openDatabase } from '../src/db/client.ts';
+import { MIGRATIONS_DIR, openDatabase } from '../src/db/client.ts';
+import { sessions, usage } from '../src/db/schema.ts';
 import { seedSettings } from '../src/db/seed.ts';
 import { DEFAULT_MODELS_FILE, ModelsService } from '../src/services/models.ts';
 import { SettingsService } from '../src/services/settings.ts';
 import { silentLogger, tempDir } from './helpers.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+
+/** Entries in drizzle/meta/_journal.json. */
+const MIGRATIONS = 2;
 
 const TABLES = [
   'approvals',
@@ -61,8 +66,27 @@ describe('database', () => {
     sqlite.close();
     const again = openDatabase(path.join(dir, 'data', 'harness.db'));
     const count = again.sqlite.prepare('select count(*) as n from __drizzle_migrations').get() as { n: number };
-    expect(count.n).toBe(1);
+    expect(count.n).toBe(MIGRATIONS);
     again.sqlite.close();
+  });
+
+  it('migrates a Phase 0 database: old usage rows count as gateway, sessions have no config yet', () => {
+    const { dir, cleanup } = tempDir();
+    cleanups.push(cleanup);
+    const file = path.join(dir, 'harness.db');
+    const old = new Database(file);
+    const init = readFileSync(path.join(MIGRATIONS_DIR, '0000_init.sql'), 'utf8');
+    old.exec(init);
+    const journal = JSON.parse(readFileSync(path.join(MIGRATIONS_DIR, 'meta', '_journal.json'), 'utf8')) as { entries: { when: number }[] };
+    old.exec('create table __drizzle_migrations (id integer primary key, hash text not null, created_at numeric)');
+    old.prepare('insert into __drizzle_migrations (hash, created_at) values (?, ?)').run('p0', journal.entries[0]!.when);
+    old.prepare("insert into usage (provider, model, cost_usd) values ('mock', 'mock-model', 1)").run();
+    old.close();
+
+    const { db, sqlite } = openDatabase(file);
+    cleanups.push(() => sqlite.close());
+    expect(db.select().from(usage).all()).toMatchObject([{ source: 'gateway', costUsd: 1 }]);
+    expect(db.select({ config: sessions.configJson }).from(sessions).all()).toEqual([]);
   });
 
   it('seeds every default setting once and never overwrites', () => {

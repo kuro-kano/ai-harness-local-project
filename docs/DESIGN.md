@@ -454,7 +454,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 
 1. รับ session token จาก `Authorization: Bearer` หรือ `x-api-key` แล้วหา session และ task
 2. ในโหมด subscription ตอบ 403 `permission_error` ให้ session ของ Claude
-3. session ของ Claude เรียกได้เฉพาะ `POST /v1/messages`, `POST /v1/messages/count_tokens` และ `GET /v1/models[/<id>]` path อื่นตอบ 404 เพราะบาง path เสียเงินแต่ไม่คืน usage เช่น `POST /v1/messages/batches` ซึ่งจะหลุดจาก ledger รายการนี้ยังไม่ได้เทียบกับ CLI จริง contract test ใน P1 step 3 จะบันทึกทุก method และ path ที่ CLI เรียก ถ้ามี path นอกรายการ ให้หยุดและถามก่อนแก้
+3. session ของ Claude เรียกได้เฉพาะ `POST /v1/messages`, `POST /v1/messages/count_tokens` และ `GET /v1/models[/<id>]` path อื่นตอบ 404 เพราะบาง path เสียเงินแต่ไม่คืน usage เช่น `POST /v1/messages/batches` ซึ่งจะหลุดจาก ledger session บน Ollama ใช้รายการเดียวกัน รายการนี้ยังไม่ได้เทียบกับ CLI จริง contract test ใน P1 step 3 จะบันทึกทุก method และ path ที่ CLI เรียก ถ้ามี path นอกรายการ ให้หยุดและถามก่อนแก้
 4. ก่อนส่งต่อ `POST /v1/messages` เช็ค budget ของ session, task และวัน (วันนับเฉพาะ `usage.source` = `gateway`) ถ้าเกินตอบ HTTP 400 แบบ Anthropic error ที่ข้อความขึ้นต้นด้วย `HARNESS_BUDGET_EXCEEDED` และสร้างการ์ด budget ส่วน `count_tokens` ไม่เช็ค
 5. Anthropic: ส่งต่อไป `https://api.anthropic.com` ด้วย method, path, query และ body เดิมทุก byte ใส่ `x-api-key` จริง และส่ง header `anthropic-*` ต่อ ไม่ส่ง `Authorization`, `x-api-key` และ cookie ของ client และไม่ตาม redirect เพื่อไม่ให้ key ไปถึง host อื่น
 6. Ollama: ส่งต่อไป `OLLAMA_URL` path เดิม และเขียน `model` ใน body ใหม่เป็น model ของ session (ครอบ call พื้นหลังของ Claude Code ด้วย)

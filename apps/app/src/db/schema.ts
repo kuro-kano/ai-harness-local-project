@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
-import type { Plan } from '@harness/shared';
+import type { Plan, SessionConfigSnapshot } from '@harness/shared';
 
 /**
  * Every table in DESIGN.md "Data model & interfaces". Times are epoch milliseconds.
@@ -90,6 +90,8 @@ export const sessions = sqliteTable(
     budgetUsd: real('budget_usd').notNull(),
     /** SHA-256 (hex) of the gateway session token; the token itself is never stored. */
     tokenHash: text('token_hash').unique(),
+    /** The config of the last start, without env, tokens or MCP definitions. Null before the first start. */
+    configJson: text('config_json', { mode: 'json' }).$type<SessionConfigSnapshot>(),
     createdAt: integer('created_at').notNull().default(now),
   },
   (t) => [
@@ -166,6 +168,12 @@ export const usage = sqliteTable(
     taskId: text('task_id').references(() => tasks.id, { onDelete: 'set null' }),
     /** Null = the Planner or a local job. */
     sessionId: text('session_id').references(() => sessions.id, { onDelete: 'set null' }),
+    /**
+     * Who metered the call: the gateway, or SDK messages (subscription mode). The daily cap
+     * sums only `gateway`. The default exists because SQLite needs one to add the column;
+     * UsageService always sets it.
+     */
+    source: text('source', { enum: ['gateway', 'sdk'] }).notNull().default('gateway'),
     provider: text('provider', { enum: ['anthropic', 'ollama', 'mock'] }).notNull(),
     model: text('model').notNull(),
     input: integer('input').notNull().default(0),

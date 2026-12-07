@@ -5,11 +5,11 @@ import path from 'node:path';
 import { pino } from 'pino';
 import type { WebSocket } from 'ws';
 import { JsonRpcPeer, RUNNER_CHANNEL_PATH, appApi, runnerApi } from '@harness/shared';
-import type { AppApi, AuthStatusResult, RunnerApi, WorkspaceCreateResult } from '@harness/shared';
+import type { AppApi, AuthStatusResult, RunnerApi, WorkspaceCreateResult, WsEvent } from '@harness/shared';
 import type { AppConfig } from '../src/config.ts';
 import { createHarness } from '../src/harness.ts';
 import type { Harness } from '../src/harness.ts';
-import { sessions as sessionsTable, tasks as tasksTable, workspaces as workspacesTable } from '../src/db/schema.ts';
+import { sessions as sessionsTable, tasks as tasksTable, usage as usageTable, workspaces as workspacesTable } from '../src/db/schema.ts';
 import { newId, sha256Hex } from '../src/ids.ts';
 
 export const TEST_PASSWORD = 'correct horse battery staple';
@@ -84,7 +84,7 @@ export type TestHarness = Harness & {
 };
 
 export async function startHarness(
-  options: { config?: Partial<AppConfig>; ollama?: Partial<FakeOllama>; fetch?: typeof fetch; heartbeatMs?: number } = {},
+  options: { config?: Partial<AppConfig>; ollama?: Partial<FakeOllama>; fetch?: typeof fetch; heartbeatMs?: number; now?: () => Date } = {},
 ): Promise<TestHarness> {
   const { dir, cleanup } = tempDir();
   const ollama: FakeOllama = { version: '0.14.2', models: [], calls: [], ...options.ollama };
@@ -92,6 +92,7 @@ export async function startHarness(
     log: silentLogger(),
     fetch: options.fetch ?? fakeFetch(ollama),
     runnerHeartbeatMs: options.heartbeatMs,
+    now: options.now,
   });
   return {
     ...harness,
@@ -200,38 +201,91 @@ export async function waitUntil(check: () => boolean, timeoutMs = 2000): Promise
   }
 }
 
-/** Inserts a workspace, a task and a session on `provider`; returns the session's gateway token. */
-export function insertGatewaySession(h: Harness, provider: 'mock' | 'anthropic' | 'ollama' = 'mock'): string {
+export type SessionSeed = {
+  provider?: 'mock' | 'anthropic' | 'ollama';
+  model?: string;
+  budgetUsd?: number;
+  taskBudgetUsd?: number;
+  /** Adds the session to this task instead of a new one. */
+  taskId?: string;
+  key?: string;
+};
+
+const DEFAULT_MODEL = { mock: 'mock-model', anthropic: 'claude-sonnet-5-5', ollama: 'ollama:qwen3:8b' } as const;
+
+/** Inserts a running session (with a workspace and a task unless `taskId` is given) and its gateway token. */
+export function insertSession(h: Harness, seed: SessionSeed = {}): { token: string; sessionId: string; taskId: string } {
+  const provider = seed.provider ?? 'mock';
   const token = `hst_${randomBytes(24).toString('base64url')}`;
-  const workspaceId = newId();
-  const taskId = newId();
-  h.ctx.db.insert(workspacesTable).values({ id: workspaceId, name: `ws-${workspaceId.slice(-8)}`, updatedAt: Date.now() }).run();
-  h.ctx.db
-    .insert(tasksTable)
-    .values({
-      id: taskId,
-      title: 'gateway test',
-      request: 'test',
-      workspaceId,
-      status: 'running',
-      budgetCapUsd: 2,
-      plannerEffort: 'xhigh',
-    })
-    .run();
+  const taskId = seed.taskId ?? newId();
+  if (!seed.taskId) {
+    const workspaceId = newId();
+    h.ctx.db.insert(workspacesTable).values({ id: workspaceId, name: `ws-${workspaceId.slice(-8)}`, updatedAt: Date.now() }).run();
+    h.ctx.db
+      .insert(tasksTable)
+      .values({
+        id: taskId,
+        title: 'gateway test',
+        request: 'test',
+        workspaceId,
+        status: 'running',
+        budgetCapUsd: seed.taskBudgetUsd ?? 2,
+        plannerEffort: 'xhigh',
+      })
+      .run();
+  }
+  const sessionId = newId();
   h.ctx.db
     .insert(sessionsTable)
     .values({
-      id: newId(),
+      id: sessionId,
       taskId,
       role: 'main',
-      key: 'main',
+      key: seed.key ?? 'main',
       agent: 'general',
       provider,
-      model: provider === 'mock' ? 'mock-model' : 'claude-sonnet-5-5',
+      model: seed.model ?? DEFAULT_MODEL[provider],
       status: 'running',
-      budgetUsd: 2,
+      budgetUsd: seed.budgetUsd ?? 2,
       tokenHash: sha256Hex(token),
     })
     .run();
-  return token;
+  return { token, sessionId, taskId };
+}
+
+/** Like insertSession, when only the token matters. */
+export function insertGatewaySession(h: Harness, provider: 'mock' | 'anthropic' | 'ollama' = 'mock'): string {
+  return insertSession(h, { provider }).token;
+}
+
+/** Adds a ledger row that costs exactly `costUsd`. */
+export function insertUsage(
+  h: Harness,
+  row: { taskId: string; sessionId: string; costUsd: number; source?: 'gateway' | 'sdk'; at?: Date },
+): void {
+  h.ctx.db
+    .insert(usageTable)
+    .values({
+      taskId: row.taskId,
+      sessionId: row.sessionId,
+      source: row.source ?? 'gateway',
+      provider: 'anthropic',
+      model: 'claude-sonnet-5-5',
+      costUsd: row.costUsd,
+      createdAt: (row.at ?? new Date()).getTime(),
+    })
+    .run();
+}
+
+export const usageRows = (h: Harness) => h.ctx.db.select().from(usageTable).all();
+
+/** Collects what app broadcasts to the browser. */
+export function recordBroadcasts(h: Harness): WsEvent[] {
+  const seen: WsEvent[] = [];
+  const broadcast = h.ctx.events.broadcast.bind(h.ctx.events);
+  h.ctx.events.broadcast = (event) => {
+    seen.push(event);
+    broadcast(event);
+  };
+  return seen;
 }

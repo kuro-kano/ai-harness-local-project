@@ -1,6 +1,8 @@
 import type { Logger } from 'pino';
 import type { AppConfig } from './config.ts';
 import type { Db } from './db/client.ts';
+import type { ApprovalsService } from './services/approvals.ts';
+import type { BudgetService } from './services/budget.ts';
 import type { EventsHub } from './services/events-hub.ts';
 import type { HealthService } from './services/health.ts';
 import type { ModelsService } from './services/models.ts';
@@ -25,6 +27,10 @@ export type AppContext = {
   workspaces: WorkspacesService;
   tasks: TasksService;
   usage: UsageService;
+  approvals: ApprovalsService;
+  budget: BudgetService;
+  /** For calls to model providers; tests pass a fake. */
+  fetch: typeof fetch;
 };
 
 declare module 'fastify' {

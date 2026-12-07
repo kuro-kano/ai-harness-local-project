@@ -7,7 +7,7 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 
 - [x] Step 0. Design doc and progress file
 - [x] Step 1. Shared contracts (`packages/shared`)
-- [ ] Step 2. Model Gateway, usage, approvals and budget services, migration 0001
+- [x] Step 2. Model Gateway, usage, approvals and budget services, migration 0001
 - [ ] Step 3. Runner SessionService and the contract test with the real CLI
   - [ ] Once the contract test has run, update DESIGN.md with the real results: the D3 allowlist, the `/proc` measurement and the contract-test column of the SDK table. Replace every "not measured yet" note (details under "Owed to DESIGN.md after step 3").
 - [ ] Step 4. AGENT.md loader and option mapping
@@ -25,7 +25,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 ## Now
 
 - In progress: none.
-- Next: step 2 (Model Gateway, usage, approvals and budget services, migration 0001).
+- Next: step 3 (runner SessionService and the contract test with the real CLI). It has two stop points, see below.
 
 ## Stop points
 
@@ -66,3 +66,24 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - A `message_delta` gives cache writes as one total: the 1h part known from `message_start` is kept and the rest counts as 5m.
   - Question answers travel as lists (`{ question: [labels] }`); app joins them into the SDK's comma-separated string in step 5.
 - Decided by the user after step 1: follow the SDK's `suppressAlwaysAllowRule` and `defaultToNo` (DESIGN.md "การ์ด approval"). The first is enforced on the server too. See the sub-items of steps 5 and 8.
+
+### Step 2
+- Files, shared: `src/gateway.ts` (new: the D3 allowlist, `matchGatewayRoute`), `src/index.ts`; test `gateway.test.ts` (new).
+- Files, app: migration `0001_usage_source_config_json`; `gateway/sse.ts`, `gateway/usage.ts`, `gateway/forward.ts`, `gateway/count-tokens.ts`, `services/approvals.ts`, `services/budget.ts` (new); `gateway/routes.ts`, `services/usage.ts`, `services/tasks.ts`, `servers/internal.ts`, `db/schema.ts`, `context.ts`, `harness.ts`; tests `gateway-usage.test.ts`, `gateway-forward.test.ts`, `budget.test.ts` (new), `gateway.test.ts`, `db.test.ts`, `helpers.ts`.
+- Files, docs: `docs/DESIGN.md` ("Model Gateway" item 3: Ollama sessions use the same allowlist).
+- Tests: typecheck, lint and build pass; 275 tests pass. The app tests also pass with TZ set to UTC, America/New_York and Asia/Bangkok. Nothing has run against the real Anthropic API or a real Ollama.
+- `TaskDetail.pendingApprovals` is now real. `SessionDto.lastError` is still always `null` until step 5.
+- Left for step 5: `POST /api/approvals/:id` calls `BudgetService.decide()`, and after "add" sends `BUDGET_RAISED_MESSAGE` to the session; a message or Resume closes an old budget card with `ApprovalsService.expirePending()`.
+- Decisions made on the way:
+  - The allowlist applies to every provider, not only Claude. Ollama's other `/v1` paths would not be metered, and `..` could reach its native API (`/api/delete`).
+  - A cap counts as exceeded when the amount used is equal to it or above.
+  - Usage is stored before the client can read `message_stop`, so the next request already meets the new totals.
+  - A second breach updates the pending budget card instead of adding one. A session that is no longer `running`, `idle` or `waiting` is refused without a card.
+  - The budget card also sets the task to `waiting`. Stop sets it to `idle` only when no other session of the task is active.
+  - A ledger row stores the models.yaml id that priced the call, so dated ids group with their model. A Claude model with no price at all is stored at $0 with a warning in the log.
+  - If models.yaml cannot be read, `POST /v1/messages` fails before the call, because it could not be priced.
+  - On shutdown, open streams are cut and their usage so far is stored.
+  - api_key mode without `ANTHROPIC_API_KEY`: the gateway answers 401 `authentication_error`.
+- Known limits:
+  - Node's `fetch` gives up after 5 minutes without response headers. A slow local model with a long prompt could hit that and get a 502, which Claude Code should retry. Not tested.
+  - When the client disconnects mid-stream, output tokens are undercounted, because the final count never arrived.

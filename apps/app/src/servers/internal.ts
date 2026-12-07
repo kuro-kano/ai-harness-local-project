@@ -38,7 +38,7 @@ export async function buildInternalServer(ctx: AppContext): Promise<FastifyInsta
     },
   );
 
-  await app.register(gatewayRoutes, { prefix: '/v1', db: ctx.db });
+  await app.register(gatewayRoutes, { prefix: '/v1', ctx });
 
   app.setNotFoundHandler(async (_request, reply) => sendAnthropicError(reply, 404, 'not_found_error', 'Not found.'));
   app.setErrorHandler(async (error: { statusCode?: number; message: string }, request, reply) => {
