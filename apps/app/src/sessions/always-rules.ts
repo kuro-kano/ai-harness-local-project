@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { z } from 'zod';
-import { PermissionRule, formatRule } from '@harness/shared';
+import { PermissionRule, formatRule, parseRule } from '@harness/shared';
 import type { PermissionRequestParams } from '@harness/shared';
 
 const AddAllowRules = z.object({
@@ -12,8 +12,8 @@ const AddAllowRules = z.object({
 /** Covers Write and NotebookEdit too; `Write(./**)` does nothing (SDK 0.3.337). */
 const EDIT_WORKSPACE = 'Edit(./**)';
 const WRITES_FILES = ['Write', 'Edit', 'NotebookEdit'];
-/** Without a path, a rule for one of these covers every file the runner can reach. */
-const NEEDS_PATH = [...WRITES_FILES, 'Read', 'Glob', 'Grep'];
+/** They ask only outside the workspace, and the SDK then suggests the whole folder, for a Bash command that reads there too. */
+const READS_FILES = ['Read', 'Glob', 'Grep'];
 
 type Call = Pick<PermissionRequestParams, 'toolName' | 'input' | 'suggestions' | 'suppressAlwaysAllowRule' | 'blockedPath'>;
 
@@ -25,6 +25,7 @@ type Call = Pick<PermissionRequestParams, 'toolName' | 'input' | 'suggestions' |
  */
 export function alwaysRules(params: Call, cwd: string): string[] | null {
   if (params.suppressAlwaysAllowRule) return null;
+  if (READS_FILES.includes(params.toolName)) return null;
   if (WRITES_FILES.includes(params.toolName) && !writesInside(params, cwd)) return null;
   const suggested = (params.suggestions ?? []).flatMap((s) => {
     const parsed = AddAllowRules.safeParse(s);
@@ -32,8 +33,11 @@ export function alwaysRules(params: Call, cwd: string): string[] | null {
   });
   const rules = suggested.length > 0 ? [...new Set(suggested)] : fallback(params.toolName, params.input);
   // A rule Claude Code would split apart could allow something else entirely.
-  return rules?.every((rule) => PermissionRule.safeParse(rule).success && !NEEDS_PATH.includes(rule)) ? rules : null;
+  return rules?.every((rule) => PermissionRule.safeParse(rule).success && !opensFiles(rule)) ? rules : null;
 }
+
+/** Any read rule, and a write rule without a path: that one covers every file the runner can reach. */
+const opensFiles = (rule: string) => READS_FILES.includes(parseRule(rule).toolName) || WRITES_FILES.includes(rule);
 
 function fallback(toolName: string, input: Record<string, unknown>): string[] | null {
   if (WRITES_FILES.includes(toolName)) return [EDIT_WORKSPACE];

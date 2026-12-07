@@ -34,6 +34,8 @@ export class HealthService {
   #inflight: Promise<HealthResponse> | null = null;
   /** Modes whose last real session was refused, with the reason. */
   readonly #refused = new Map<AuthMode, string>();
+  /** By agent: tools its last turn had although they are not on its list. */
+  readonly #unexpectedTools = new Map<string, readonly string[]>();
 
   constructor(deps: Deps) {
     this.#deps = deps;
@@ -50,12 +52,21 @@ export class HealthService {
     else this.#refused.set(mode, refusal);
   }
 
+  /** The tools a turn of this agent started with that it should not have; usually none. */
+  reportTools(agent: string, unexpected: readonly string[]): void {
+    if (unexpected.length === 0) this.#unexpectedTools.delete(agent);
+    else this.#unexpectedTools.set(agent, unexpected);
+  }
+
   async check(options: { force?: boolean } = {}): Promise<HealthResponse> {
     const value = await this.#probe(options);
-    const refusal = this.#refused.get(value.claude.mode);
     // A problem the checks can see themselves is the more useful one to show.
-    if (refusal === undefined || value.claude.state === 'error') return value;
-    return { ...value, claude: { ...value.claude, state: 'error', code: 'session_auth_failed', detail: refusal } };
+    if (value.claude.state === 'error') return value;
+    const refusal = this.#refused.get(value.claude.mode);
+    if (refusal !== undefined) return { ...value, claude: { ...value.claude, state: 'error', code: 'session_auth_failed', detail: refusal } };
+    if (this.#unexpectedTools.size === 0) return value;
+    const detail = [...this.#unexpectedTools].map(([agent, tools]) => `${agent}: ${tools.join(', ')}`).join('; ');
+    return { ...value, claude: { ...value.claude, state: 'warn', code: 'unexpected_tools', detail } };
   }
 
   async #probe(options: { force?: boolean }): Promise<HealthResponse> {

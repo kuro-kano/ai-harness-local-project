@@ -38,6 +38,8 @@ export function claudeHealthText(claude: HealthResponse['claude']): { short: str
             ? 'session ล่าสุด login ไม่ผ่าน token อาจหมดอายุ รัน claude setup-token แล้วใส่ค่าใหม่ใน .env จากนั้น restart'
             : 'session ล่าสุดถูก Anthropic ปฏิเสธ ตรวจ ANTHROPIC_API_KEY ใน .env จากนั้น restart',
       };
+    case 'unexpected_tools':
+      return { short: 'Claude Code มี tool นอกรายการ', long: `Claude Code ให้ tool ที่ไม่อยู่ในรายการของ agent (${claude.detail})` };
   }
 }
 

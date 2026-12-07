@@ -72,6 +72,13 @@ describe('alwaysRules', () => {
     expect(alwaysRules({ toolName: 'Bash', input: {} }, '/workspaces/demo')).toBeNull();
   });
 
+  it('offers nothing when the command reads outside the workspace', () => {
+    // As SDK 0.3.337 suggests them for `cat /workspaces/other/a.txt`.
+    const suggest = (toolName: string, ruleContent: string) => ({ type: 'addRules', behavior: 'allow', rules: [{ toolName, ruleContent }] });
+    const command = 'cat /workspaces/other/a.txt';
+    expect(bash(command, [suggest('Bash', command), suggest('Read', '//workspaces/other/**')])).toBeNull();
+  });
+
   describe('file tools', () => {
     const MODE = { type: 'setMode', mode: 'acceptEdits', destination: 'session' };
     const suggest = (toolName: string, ruleContent?: string) => [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName, ruleContent }] }];
@@ -88,6 +95,13 @@ describe('alwaysRules', () => {
       }
     });
 
+    it.each(['Read', 'Glob', 'Grep'])('%s: never, also not the folder the SDK suggests', (toolName) => {
+      const input = toolName === 'Read' ? { file_path: '/workspaces/other/a.txt' } : { pattern: '*', path: '/workspaces/other' };
+      for (const suggestions of [suggest('Read', '//workspaces/other/**'), suggest(toolName), []]) {
+        expect(alwaysRules({ toolName, input, suggestions }, '/workspaces/demo')).toBeNull();
+      }
+    });
+
     it('a path inside that leads outside through a symlink gets nothing', () => {
       expect(rulesFor('Write', '/workspaces/demo/link/a.txt', { blockedPath: '/workspaces/other/a.txt' })).toBeNull();
     });
@@ -96,7 +110,7 @@ describe('alwaysRules', () => {
       expect(rulesFor('Write', '/workspaces/demo/.claude/skills/x/SKILL.md', { suggestions: suggest('Edit', '/.claude/skills/x/**') })).toEqual(['Edit(/.claude/skills/x/**)']);
     });
 
-    it.each(['Write', 'Edit', 'NotebookEdit', 'Read', 'Glob', 'Grep'])('never the bare name %s, not even when the SDK suggests it', (toolName) => {
+    it.each(['Write', 'Edit', 'NotebookEdit'])('never the bare name %s, not even when the SDK suggests it', (toolName) => {
       expect(rulesFor(toolName, '/workspaces/demo/a.txt', { suggestions: suggest(toolName) })).toBeNull();
       expect(rulesFor(toolName, '/workspaces/demo/a.txt', { suggestions: [] }) ?? []).not.toContain(toolName);
     });

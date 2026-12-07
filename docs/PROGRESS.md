@@ -18,6 +18,7 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
   - [x] Approval test for that case, with and without SDK suggestions, for Bash and another tool: 400, the card still pending, no `permission_rules` row, nothing sent to the runner; `allow_once` and `deny` still work.
 - [x] Step 5 follow-up, decided by the user before step 6: "always" on file cards, and `DesignSync`
 - [x] Step 6. Subscription ledger, caps and plan limits
+- [x] Step 6 follow-up, decided by the user: no "always" for reads, `/proc` and `/sessions` denied, tools by name
 - [ ] Step 7. Workspace scan
 - [ ] Step 8. UI
   - [ ] Plan limit card: `SessionDto.limit` has the window, the reset time and `extraUsage`.
@@ -35,6 +36,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 - In progress: none.
 - Next: step 7 (workspace scan).
+- Waiting for the user: `Read(//sessions/**)` also blocks files Claude Code itself keeps there (long tool results, plan files, memory). See the step 6 follow-up log.
 
 ## Stop points
 
@@ -210,3 +212,17 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - If app restarts in the middle of an API message, its input can be counted twice.
   - Turning auto-resume on after a limit has reset has no effect until the runner reconnects; Resume works.
 - Left for P3: the worker queue calls `planLimits.holdNewWorkers()`.
+
+### Step 6 follow-up
+- Decided by the user: a session that reaches extra usage stops, as built in step 6; no "always" for reads outside the workspace; `Read(//proc/**)` and `Read(//sessions/**)` denied for every agent; `tools: claude_code` sent as a list of names; unknown tools in `system/init` shown in the log and in health.
+- Files, shared: `src/session-config.ts` (`ALWAYS_DENIED_PATHS`, `ALWAYS_DENIED`, `CLAUDE_CODE_TOOLS`; `tools` is a list only), `src/permission-rule.ts` (`ToolName`), `src/agent.ts`, `src/api.ts` (health code `unexpected_tools`); `test/schemas.test.ts`.
+- Files, app: `src/sessions/config-builder.ts` (`unexpectedTools()`), `src/sessions/always-rules.ts`, `src/sessions/manager.ts`, `src/sessions/messages.ts`, `src/services/health.ts`; tests `config-builder`, `session-messages`, `sessions`, `agents`, `helpers.ts`.
+- Files, other: runner `src/query-options.ts`, `test/query-options.test.ts`, `test/contract.test.ts`; web `src/components/health-text.ts`, `test/status.test.tsx`; `docs/DESIGN.md`.
+- Tests: typecheck, lint and build pass; 548 tests pass, 31 of them contract tests.
+- Measured with the real CLI:
+  - The two rules deny Read, Glob and Grep without a card, also through a symlink, and Write and Edit too. A search from a folder above skips those files.
+  - Claude Code also denies Bash commands whose path it can read, such as `cat /proc/version`. Programs (`node`, `npm test`) and loops over `/proc/*` still get through.
+  - The SDK suggests `Read(//folder/**)` for a Bash command that reads outside the workspace, so such a card has no "always" either.
+  - `tools: ['default']`, in any case, is the whole preset, so the schema refuses that name.
+- Side effect of `Read(//sessions/**)`, because `CLAUDE_CONFIG_DIR` is `/sessions`: an agent cannot open its own long tool results (it sees the first 2 KB), plan mode cannot write its plan file, and the memory folder named in the `claude_code` prompt is refused. Built as decided; what to do about it is for the user.
+- A session stored with the SDK's preset (before this change) is refused on resume. There was no UI yet to create one.

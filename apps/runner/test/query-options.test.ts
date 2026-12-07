@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALWAYS_DENIED_TOOLS } from '@harness/shared';
+import { ALWAYS_DENIED } from '@harness/shared';
 import type { SessionConfig } from '@harness/shared';
 import { buildQueryOptions } from '../src/query-options.ts';
 import { sessionConfig } from './fake-query.ts';
@@ -49,9 +49,10 @@ describe('buildQueryOptions', () => {
     for (const key of ['effort', 'maxTurns', 'resume']) expect(options).not.toHaveProperty(key);
   });
 
-  it('always denies the tools that leave the harness, once each', () => {
+  it('always denies the tools that leave the harness, /proc and /sessions, once each', () => {
     const { disallowedTools } = build({ disallowedTools: ['Agent', 'Bash(git push *)'] });
-    expect(disallowedTools).toEqual(['Agent', 'Bash(git push *)', ...ALWAYS_DENIED_TOOLS.filter((t) => t !== 'Agent')]);
+    expect(disallowedTools).toEqual(['Agent', 'Bash(git push *)', ...ALWAYS_DENIED.filter((t) => t !== 'Agent')]);
+    expect(disallowedTools).toEqual(expect.arrayContaining(['Read(//proc/**)', 'Read(//sessions/**)']));
   });
 
   it('plan: keeps the plan token and drops everything that would replace it', () => {

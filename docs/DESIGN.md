@@ -85,7 +85,7 @@ role: worker                 # main | worker | both
 model: claude-sonnet-5-5     # หรือ ollama:<model>
 effort: medium               # low | medium | high | xhigh | max (ไม่ใช้กับ Ollama)
 system_prompt: custom        # custom | claude_code
-tools: [WebSearch, WebFetch, Read, Write, Glob, Grep]   # หรือ claude_code = built-in ทั้งชุด
+tools: [WebSearch, WebFetch, Read, Write, Glob, Grep]   # หรือ claude_code = รายการ built-in ที่ตรวจแล้ว
 allow: [WebSearch, WebFetch, "Edit(./**)"]   # อนุมัติอัตโนมัติ Edit(./**) = เขียนได้เฉพาะใน workspace
 deny: []                     # ห้ามเสมอ เช่น "Bash(git push *)"
 permission_mode: dontAsk     # default | acceptEdits | dontAsk
@@ -107,9 +107,9 @@ Harness แปลง AGENT.md เป็น option ของ SDK ตามตา�
 
 | AGENT.md | SDK / harness |
 | --- | --- |
-| `tools` | `tools` (กำหนดว่ามี tool อะไร) + harness tools ตาม role + `AskUserQuestion` เฉพาะ main |
+| `tools` | `tools` (กำหนดว่ามี tool อะไร) + harness tools ตาม role + `AskUserQuestion` เฉพาะ main ส่งเป็นรายชื่อเสมอ: `claude_code` แปลงเป็น `CLAUDE_CODE_TOOLS` (preset ของ SDK ที่ pin ไว้ ลบ tool ที่ห้ามเสมอ) ไม่ส่ง preset ให้ SDK เพื่อไม่ให้ tool ที่ Anthropic เปิดจาก server โผล่มาเอง และไม่รับชื่อ `default` เพราะ CLI ถือว่าเป็นทั้ง preset tool ที่ agent ห้ามถูกตัดออกจากรายชื่อด้วย |
 | `allow` | `allowedTools` (อนุมัติอัตโนมัติ ไม่ได้จำกัด tool) + `mcp__harness__*` + rule แบบ allow จาก `permission_rules` ไม่ใส่ `AskUserQuestion` เพื่อให้คำถามขึ้นการ์ดเสมอ |
-| `deny` | `disallowedTools` + rule แบบ deny จาก `permission_rules` + tool ที่ห้ามเสมอ: `Agent`, `Workflow`, `RemoteTrigger`, `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, `SendMessage`, `ListAgents`, `DesignSync` (ห้ามเปิด agent ตั้งเวลา คุยกับ session อื่น หรือเขียนลงบัญชี claude.ai นอก harness) app ใส่ให้ และ runner ใส่ซ้ำอีกชั้น contract test ไม่ผ่านเมื่อ preset `claude_code` มี tool ที่ไม่อยู่ทั้งในรายการนี้และในรายการที่คาดไว้ |
+| `deny` | `disallowedTools` + rule แบบ deny จาก `permission_rules` + tool ที่ห้ามเสมอ: `Agent`, `Workflow`, `RemoteTrigger`, `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, `SendMessage`, `ListAgents`, `DesignSync` (ห้ามเปิด agent ตั้งเวลา คุยกับ session อื่น หรือเขียนลงบัญชี claude.ai นอก harness) และ path ที่ห้ามเสมอ: `Read(//proc/**)` (env ของ process อื่น) กับ `Read(//sessions/**)` (transcript ของทุก session) ซึ่งครอบ `Glob`, `Grep`, `Write` และ `Edit` ด้วย call ที่นั่นถูกปฏิเสธทันทีโดยไม่มีการ์ด app ใส่ให้ทั้งหมด และ runner ใส่ซ้ำอีกชั้น contract test ไม่ผ่านเมื่อ preset `claude_code` มี tool ที่ไม่อยู่ทั้งในรายการนี้และใน `CLAUDE_CODE_TOOLS` |
 | `permission_mode` | `default`: tool นอก allow ขึ้น Approval card · `acceptEdits`: แก้ไฟล์ใน workspace ได้เลย · `dontAsk`: tool นอก allow ถูกปฏิเสธ ไม่รอ user · ส่งค่านี้ให้ SDK ทุกครั้ง |
 | `system_prompt` | `claude_code` = preset `claude_code` + `append` · `custom` = เนื้อหา AGENT.md ล้วน · ทั้งคู่ต่อท้ายด้วย `CLAUDE.md` ของ workspace (ไม่เกิน 8,000 ตัวอักษร) และ Harness protocol |
 | `model: ollama:*` | provider `ollama` ใน Gateway, ไม่ส่ง `effort`, ไม่มี `WebSearch` |
@@ -230,8 +230,9 @@ SDK แนบคำเตือนมากับ `canUseTool` ได้ 2 แ�
 **การ์ดของ tool ที่ใช้ไฟล์** ขึ้นกับ path เพราะชื่อ tool เปล่าๆ อนุญาตทุกไฟล์ที่ runner เข้าถึงได้ ส่วน SDK เสนอแค่ mode หรือโฟลเดอร์ ซึ่งไม่ใช่ rule:
 
 - **`Write`, `Edit`, `NotebookEdit` ใน workspace**: มี Always เก็บ `Edit(./**)` ซึ่งครอบทั้งสาม tool และการ์ดแสดง rule นี้ ถ้า SDK เสนอ rule ที่มี path ใช้ของ SDK
-- **นอก workspace** (รวม `..` และ symlink ที่ชี้ออก): ไม่มี Always มีแค่ Allow once กับ Deny และ server ตอบ 400 `always_not_allowed` เหมือนกัน
-- **ไม่เก็บชื่อเปล่าของ `Write`, `Edit`, `NotebookEdit`, `Read`, `Glob` และ `Grep`** แม้ SDK จะเสนอมา
+- **`Write`, `Edit`, `NotebookEdit` นอก workspace** (รวม `..` และ symlink ที่ชี้ออก): ไม่มี Always มีแค่ Allow once กับ Deny และ server ตอบ 400 `always_not_allowed` เหมือนกัน
+- **`Read`, `Glob`, `Grep`**: ไม่มี Always เลย เพราะถามเฉพาะเมื่ออ่านนอก workspace และ SDK เสนอ rule ที่เปิดทั้งโฟลเดอร์ คำสั่ง Bash ที่อ่านนอก workspace เช่น `cat /workspaces/other/a.txt` ก็ไม่มี เพราะ SDK เสนอ `Read(//workspaces/other/**)` มาด้วย และ rule ของคำสั่งนั้นอย่างเดียวไม่พอให้ผ่านครั้งหน้า
+- **ไม่เก็บชื่อเปล่าของ `Write`, `Edit` และ `NotebookEdit` และไม่เก็บ rule ของ `Read`, `Glob` และ `Grep` ไม่ว่าแบบไหน** แม้ SDK จะเสนอมา
 - ไฟล์ที่ Claude Code กันไว้เอง เช่น `.git/config`, `.mcp.json` และ `.claude/settings.json` ยังถามทุกครั้งแม้มี `Edit(./**)` แล้ว
 
 ### การ์ด budget
@@ -338,6 +339,8 @@ UI ออกแบบเป็นแผงควบคุม: ไฟสถาน
 | First-run | เช็ค Claude auth และ Ollama, เลือก Ollama model, สร้าง workspace แรก |
 
 **Health ของ Claude**: โหมด subscription ถาม runner ให้รัน `claude auth status` ซึ่งตอบ `authMethod: "oauth_token"` เมื่อมี `CLAUDE_CODE_OAUTH_TOKEN` แต่ไม่ได้ตรวจว่า token ใช้ได้จริง (token ปลอมก็ได้ `loggedIn: true`) UI จึงเขียนว่า "token found; validity is confirmed at the first session" (ภาษาไทยในหน้าจอ: "พบ token จะรู้ว่าใช้ได้จริงเมื่อเริ่ม session แรก") โหมด API key ยิง `GET /v1/models` ด้วย key จริงเพิ่ม ส่วน Ollama ใช้ `GET /api/version` และเตือนเมื่อต่ำกว่า 0.14.0 ตั้งแต่ P1 เมื่อ session จริงล้มด้วย auth error ให้ health ของ Claude เป็นสีแดงจนกว่าจะมี session ที่สำเร็จครั้งถัดไป
+
+**Tool นอกรายการ**: ทุก turn app เทียบ `tools` ใน `system/init` กับรายชื่อที่ส่งไปและ MCP server ของ session ถ้ามี tool อื่น app เขียน warning ลง log และ health ของ Claude เป็นสีอำพัน (`unexpected_tools` พร้อมชื่อ agent และ tool) จนกว่า agent นั้นจะเริ่ม turn ที่ไม่มี tool นั้น หรือ app restart session ไม่ถูกหยุด
 
 Task view:
 
@@ -514,7 +517,8 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | 10 | Resume ที่มี `tool_use` ค้าง | CLI ตัด call นั้นออกหรือเติมผลลัพธ์แบบ error ให้ก่อนส่ง request | ดู "Resume หลัง restart" | ผ่าน: kill ระหว่างรออนุมัติแล้ว resume ได้ call ที่ค้างได้ผลลัพธ์แบบ error และคำสั่งไม่ได้รัน |
 | 11 | `allowedTools` | รายการถูกต่อเป็น string เดียวแล้วแยกใหม่ rule ที่มี `)` ตามด้วย comma หรือช่องว่างกลายเป็นหลาย rule | ปฏิเสธ rule แบบนั้น (ดู "การ์ด approval") | ผ่าน: runner ไม่เปิด session ที่มี rule แบบนี้ |
 | 12 | Turn และ `interrupt()` | ทุก turn เริ่มด้วย `system/init` ข้อความที่ค้างในคิวได้ turn ของมันหลัง interrupt แม้ `queued_turn_count` เป็น 0 ส่วน `maxTurns` นับใหม่ทุกข้อความ | ใช้ `init` เป็นสัญญาณเริ่ม turn และปิด session ที่หยุดแล้วถ้ามี `init` ใหม่ | ผ่าน ยกเว้น `maxTurns` ที่ตรวจด้วยมือ |
-| 13 | tool ใน preset `claude_code` | ต่างกันตามโหมด auth, policy ขององค์กร (`/api/claude_code/policy_limits`), feature flag จาก server และการมี `canUseTool` ใน `init` ชื่อ `Agent` ยังเป็น `Task` | ห้ามเสมอตามตาราง AGENT.md | ผ่าน: ทุก tool ของทั้งสองโหมดอยู่ในรายการที่คาดไว้หรือที่ห้ามเสมอ ตรวจโดยไม่มี feature flag จาก server |
+| 13 | tool ใน preset `claude_code` | ต่างกันตามโหมด auth, policy ขององค์กร (`/api/claude_code/policy_limits`), feature flag จาก server และการมี `canUseTool` ใน `init` ชื่อ `Agent` ยังเป็น `Task` ส่วน `tools: ['default']` (ตัวพิมพ์ใดก็ได้) เท่ากับ preset | ส่งรายชื่อ `CLAUDE_CODE_TOOLS` แทน preset ไม่รับชื่อ `default` และเทียบ `init` ทุก turn (ดู "Tool นอกรายการ") | ผ่านทั้งสองโหมด: preset ลบ tool ที่ห้ามเสมอเท่ากับ `CLAUDE_CODE_TOOLS` พอดี และเมื่อส่งรายชื่อโดยไม่มี `disallowedTools` tool อื่นใน preset ไม่โผล่มา ไม่ได้ทดสอบกับ feature flag จริงจาก server |
+| 14 | rule แบบ deny ของ path | `Read(//path/**)` ครอบ `Read`, `Glob`, `Grep`, `Write`, `Edit` รวมตัวโฟลเดอร์เองและ symlink ที่ชี้เข้าไป การค้นจากโฟลเดอร์ที่อยู่เหนือขึ้นไปข้ามไฟล์เหล่านั้น ใน Bash ครอบเฉพาะคำสั่งที่ CLI อ่าน path ออก | ห้าม `/proc` และ `/sessions` ในทุก session | ผ่าน: ทุกแบบถูกปฏิเสธโดยไม่ถึง `canUseTool` และเมื่อไม่มี rule call เดียวกันขึ้นการ์ด `/proc` ทดสอบกับของจริง ส่วน `/sessions` ไม่มีบนเครื่องที่รัน test จึงใช้ rule แบบเดียวกันกับโฟลเดอร์ที่มีไฟล์จริงด้วย |
 
 ## Security & Docker บน Windows
 
@@ -862,6 +866,7 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
 - Worker บน local model เหมาะกับงานสั้น: Claude Code ตั้งเกณฑ์ auto-compact ได้ต่ำสุด 100,000 tokens ซึ่งมากกว่า context ของ local model ส่วนใหญ่ `local-helper` จึงตั้ง `max_turns: 15` และ Ollama ต้องตั้ง context อย่างน้อย 64K
 - Claude Code เลิกรอ local model ที่ไม่ส่งอะไรกลับเลยหลัง 10 นาที (`API_TIMEOUT_MS`) แล้วส่ง request ใหม่ local model ที่อ่าน prompt นานกว่านั้นจึงอาจไม่ได้ตอบ และ Ollama ที่ค้างก็ใช้เวลาเท่านี้กว่าจะรู้
 - Budget เกินได้ไม่เกิน 1 request (โหมด API key) หรือ 1 message (โหมด subscription) เพราะสิ่งที่กำลัง stream อยู่ตัดกลางทางไม่ได้
+- **extra usage ยังเสียเงินได้ 1 message** เหมือน budget ที่เกินได้ 1 message เพราะ app รู้ว่าใช้ extra usage หลัง message นั้นแล้ว และข้อความที่ส่งเองก่อน reset แต่ละครั้งเสียได้อีก 1 message ทางเดียวที่กันได้คือปิด extra usage ใน claude.ai
 - ก่อนเปิด egress proxy (P5) agent ใน runner ยังส่งข้อมูลใน workspace ออกเน็ตได้ จึงไม่ควรเก็บ secret จริงใน workspace
 - ราคาใน `models.yaml` ไม่อัปเดตเอง ต้องแก้เมื่อ Anthropic เปลี่ยนราคา
 - Agent SDK pin version ไว้ที่ 0.3.337 อัปเดตเมื่อพร้อม แล้วตรวจตาราง "ความต่างของ SDK" ใหม่ทุกข้อ และรัน test (รวม contract test) ก่อนใช้งาน
@@ -869,10 +874,15 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
   - `RUNNER_SECRET` เห็นใน process ของ runner ส่วน `CLAUDE_CODE_OAUTH_TOKEN` เห็นใน process ของ runner และของ `claude` ใน session แบบ `auth: plan` session ที่ผ่าน Gateway ก็อ่านได้ทั้งสองตัว เพราะ runner ถือไว้
   - ผลเหมือนกันทั้งบน host (WSL2 kernel 6.18.33.2, uid 1000) และใน image ของ runner (uid 1000, `cap_drop: ALL`, `no-new-privileges`)
   - **ไม่ได้จำกัดแค่คำสั่งที่กดอนุมัติเอง** rule ที่อนุญาตไว้ล่วงหน้ารันโค้ดจาก repo โดยไม่ถาม และโค้ดนั้นอ่านได้ทั้งสองตัว (วัดแล้วทั้งสองแบบ): `reviewer` ที่มากับระบบมี `Bash(npm test *)` ใน mode `dontAsk` และ rule ของ Bash ทุกข้อที่เกิดจากปุ่ม Always ถ้าคำสั่งนั้นรันโค้ดจาก repo
-  - `cat /proc/<pid>/environ` ตรงๆ ใน mode `acceptEdits` ขึ้น Approval ก่อน ส่วน `Read` และ `Grep` ไม่ยอมอ่านไฟล์นี้
+  - `Read`, `Glob` และ `Grep` ถูกปฏิเสธใน `/proc` เสมอ (ดูตาราง AGENT.md)
   - ก่อน P5: อย่าใช้ `reviewer` อย่ากด Always และอย่าอนุมัติคำสั่งที่รันโค้ดจาก repo กับ repo ที่ไม่ไว้ใจ
   - ทางแก้จริงคือ sandbox ให้ Bash ของ agent ซึ่งเป็นงานแรกของ P5
-- Anthropic เปิด tool เพิ่มใน preset `claude_code` ผ่าน feature flag ได้โดยไม่ต้องอัปเกรด SDK contract test ใช้ API ปลอมจึงไม่เห็นกรณีนี้
+- **deny rule ของ `/proc` และ `/sessions` ไม่ครอบ Bash**: CLI ปฏิเสธคำสั่งที่มันอ่าน path ออก เช่น `cat /proc/version` แต่อย่าถือว่าเป็นการป้องกัน เพราะโปรแกรมที่ Bash รัน (`node`, `python3`, `npm test`) และคำสั่งที่ path อยู่ในตัวแปรของ loop ยังอ่านได้ (วัดแล้ว) Step 10 ของ P1 เอา token ออกจาก env ที่อ่านผ่าน `/proc` ได้ ส่วน transcript ใน `/sessions` ต้องรอ `PreToolUse` hook และ sandbox ของ P5
+- **deny rule ของ `/sessions` กันไฟล์ของ Claude Code เองด้วย** (วัดกับ SDK 0.3.337) เพราะ `CLAUDE_CONFIG_DIR` อยู่ที่นั่น:
+  - ผลลัพธ์ของ tool ที่ยาวเกินถูกเก็บเป็นไฟล์ใน `/sessions` agent เห็นแค่ 2 KB แรกและเปิดส่วนที่เหลือไม่ได้ ต้องรันคำสั่งใหม่ให้ output สั้นลง
+  - plan mode เขียนไฟล์แผนไม่ได้ `ExitPlanMode` จึงไม่มีเนื้อหาแผน
+  - prompt ของ preset `claude_code` บอก agent ให้จำเรื่องต่างๆ ไว้ใน `/sessions/projects/<workspace>/memory` ซึ่งอ่านและเขียนไม่ได้
+- ตอน dev นอก Docker transcript อยู่ใน `sessions/` ของ repo ไม่ใช่ `/sessions` deny rule จึงไม่ครอบ การอ่านที่นั่นขึ้นการ์ดหรือถูกปฏิเสธตาม mode เหมือน path อื่นนอก workspace
 - โหมด subscription เช็ค cap หลังแต่ละ message เท่านั้น ข้อความที่ส่งโดยไม่เพิ่ม budget จึงใช้ได้อีก 1 message ก่อนการ์ดใบใหม่
 - ถ้า app restart กลาง API message ในโหมด subscription message นั้นอาจได้ 2 แถวใน ledger และนับ input ซ้ำ
 - Ledger ในโหมด subscription ขาด call ของ auto-compact กับ call พื้นหลังบน Haiku และอาจนับ output ต่ำกว่าจริงเมื่อ `stream_event` ถูกทิ้งระหว่างที่ runner ต่อ app ไม่ได้ จนกว่า P4 จะเทียบกับ `result.modelUsage`

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Effort, PermissionMode, SessionAuth } from './enums.ts';
-import { PermissionRule } from './permission-rule.ts';
+import { PermissionRule, ToolName } from './permission-rule.ts';
 
 /**
  * What app sends with session.start: every query() option the runner needs, already
@@ -11,8 +11,7 @@ import { PermissionRule } from './permission-rule.ts';
 /**
  * Built-in tools that start agents, schedule work, talk to other sessions or write to the
  * claude.ai account outside the harness. Every session denies them: app puts them in
- * disallowedTools and the runner adds them again. The contract test fails when the SDK's preset
- * has a tool that is neither here nor expected.
+ * disallowedTools and the runner adds them again.
  */
 export const ALWAYS_DENIED_TOOLS = [
   'Agent',
@@ -27,6 +26,41 @@ export const ALWAYS_DENIED_TOOLS = [
   'DesignSync',
 ] as const;
 
+/**
+ * Other processes' environments, and the transcripts of every session. Denied like the tools
+ * above. A Read rule also covers Glob, Grep, Write and Edit, but not what a program run by Bash
+ * opens (DESIGN.md "ข้อจำกัดที่รู้แล้ว").
+ */
+export const ALWAYS_DENIED_PATHS = ['Read(//proc/**)', 'Read(//sessions/**)'] as const;
+
+export const ALWAYS_DENIED = [...ALWAYS_DENIED_TOOLS, ...ALWAYS_DENIED_PATHS] as const;
+
+/**
+ * What `tools: claude_code` in an AGENT.md stands for: the claude_code preset of SDK 0.3.337
+ * without ALWAYS_DENIED_TOOLS. A list and not the preset itself, because Anthropic can add tools
+ * to the preset from its server. The contract test fails when the two differ: decide for each new
+ * tool whether it belongs here or above.
+ */
+export const CLAUDE_CODE_TOOLS = [
+  'AskUserQuestion',
+  'Bash',
+  'Edit',
+  'EnterPlanMode',
+  'EnterWorktree',
+  'ExitPlanMode',
+  'ExitWorktree',
+  'Monitor',
+  'NotebookEdit',
+  'Read',
+  'ReportFindings',
+  'Skill',
+  'TaskStop',
+  'ToolSearch',
+  'WebFetch',
+  'WebSearch',
+  'Write',
+] as const;
+
 export const SystemPromptConfig = z.union([
   z.string(),
   z.strictObject({
@@ -36,12 +70,6 @@ export const SystemPromptConfig = z.union([
   }),
 ]);
 export type SystemPromptConfig = z.infer<typeof SystemPromptConfig>;
-
-export const ToolsConfig = z.union([
-  z.array(PermissionRule),
-  z.strictObject({ type: z.literal('preset'), preset: z.literal('claude_code') }),
-]);
-export type ToolsConfig = z.infer<typeof ToolsConfig>;
 
 const StdioServer = z.strictObject({
   type: z.literal('stdio').optional(),
@@ -68,7 +96,8 @@ export const SessionConfig = z.strictObject({
   model: z.string().min(1),
   /** Omitted for ollama sessions. */
   effort: Effort.optional(),
-  tools: ToolsConfig,
+  /** Always by name, never the SDK's preset. */
+  tools: z.array(ToolName),
   // Checked on both ends of the runner channel: a rule that would split apart never starts a session.
   allowedTools: z.array(PermissionRule),
   disallowedTools: z.array(PermissionRule),

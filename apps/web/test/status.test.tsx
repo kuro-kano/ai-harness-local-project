@@ -52,6 +52,8 @@ describe('status lamps', () => {
     const failed = healthResponse({ state: 'error', code: 'session_auth_failed' });
     expect(claudeHealthText(failed.claude).long).toContain('claude setup-token');
     expect(claudeHealthText({ ...failed.claude, mode: 'api_key' }).long).toContain('ANTHROPIC_API_KEY');
+    const extra = healthResponse({ state: 'warn', code: 'unexpected_tools', detail: 'coder: Teleport' });
+    expect(claudeHealthText(extra.claude).long).toContain('coder: Teleport');
     const old = healthResponse({}, { state: 'warn', code: 'too_old', version: '0.13.5' });
     expect(ollamaHealthText(old.ollama).long).toContain('0.14.0');
   });

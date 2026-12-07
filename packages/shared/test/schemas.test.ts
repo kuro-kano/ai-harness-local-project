@@ -39,6 +39,7 @@ describe('AgentFrontmatter', () => {
     const { allow: _a, deny: _d, mcp: _m, ...rest } = researcher;
     const parsed = AgentFrontmatter.parse({ ...rest, tools: 'claude_code' });
     expect(parsed.tools).toBe('claude_code');
+    expect(AgentFrontmatter.safeParse({ ...rest, tools: ['default'] }).error?.issues[0]?.message).toContain('default');
     expect(parsed.allow).toEqual([]);
   });
 
@@ -107,7 +108,7 @@ describe('SessionConfig', () => {
     auth: 'plan',
     model: 'claude-sonnet-5-5',
     effort: 'high',
-    tools: { type: 'preset', preset: 'claude_code' },
+    tools: ['Read', 'Bash'],
     allowedTools: ['Read'],
     disallowedTools: [...ALWAYS_DENIED_TOOLS],
     permissionMode: 'acceptEdits',
@@ -122,6 +123,12 @@ describe('SessionConfig', () => {
   it('uses the SDK option names', () => {
     expect(SessionConfig.parse(config)).toEqual(config);
     expect(SessionConfig.safeParse({ ...config, permissionMode: 'bypassPermissions' }).success).toBe(false);
+  });
+
+  it('takes tools by name only: neither the preset nor "default", which is the preset too', () => {
+    for (const tools of [{ type: 'preset', preset: 'claude_code' }, ['default'], ['Read', 'Default']]) {
+      expect(SessionConfig.safeParse({ ...config, tools }).success).toBe(false);
+    }
   });
 
   it('requires how the session authenticates', () => {

@@ -47,7 +47,7 @@ describe('parseAgent', () => {
   it('points at the line of each invalid field', () => {
     expect(errorsOf(agentMd({ role: 'boss', tools: 'everything', colour: 'red', budget_usd: '-1' }))).toEqual([
       [4, expect.stringMatching(/^role: /)],
-      [8, 'tools: must be claude_code or a list of tool names'],
+      [8, 'tools: must be claude_code or a list of tool names without "default"'],
       [10, expect.stringMatching(/^budget_usd: /)],
       [11, 'colour: unknown field.'],
     ]);

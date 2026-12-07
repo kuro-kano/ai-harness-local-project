@@ -9,6 +9,8 @@ export type SdkMessage = {
   type: string;
   subtype?: string;
   session_id?: string;
+  /** On `system/init`. */
+  tools?: unknown;
   /** On `assistant`: why the API call failed. */
   error?: unknown;
   /** On `stream_event`. */

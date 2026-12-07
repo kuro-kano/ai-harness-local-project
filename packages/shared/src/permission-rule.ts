@@ -26,6 +26,9 @@ export const PermissionRule = z
   .refine((rule) => !splitsApart(rule), 'a comma or space after a ")" would turn this into several rules');
 export type PermissionRule = z.infer<typeof PermissionRule>;
 
+/** An entry of `tools`. To Claude Code `default`, in any case, means every built-in tool it has. */
+export const ToolName = PermissionRule.refine((name) => name.toLowerCase() !== 'default', '"default" would turn on every built-in tool');
+
 export type RuleValue = { toolName: string; ruleContent?: string };
 
 export function formatRule({ toolName, ruleContent }: RuleValue): string {

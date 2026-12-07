@@ -1,11 +1,11 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ALWAYS_DENIED_TOOLS, SessionConfig, SessionConfigSnapshot } from '@harness/shared';
+import { ALWAYS_DENIED, ALWAYS_DENIED_TOOLS, CLAUDE_CODE_TOOLS, SessionConfig, SessionConfigSnapshot } from '@harness/shared';
 import type { AgentDefinition, AuthMode, SessionRole } from '@harness/shared';
 import { parseAgent } from '../src/agents/parse.ts';
 import { DEFAULT_AGENTS_DIR } from '../src/agents/seed.ts';
-import { CLAUDE_MD_MAX_CHARS, buildSessionConfig, buildSnapshot } from '../src/sessions/config-builder.ts';
+import { CLAUDE_MD_MAX_CHARS, buildSessionConfig, buildSnapshot, unexpectedTools } from '../src/sessions/config-builder.ts';
 import type { CurrentValues, SnapshotInput } from '../src/sessions/config-builder.ts';
 
 const GATEWAY = { url: 'http://app:3001', token: 'hst_1' };
@@ -34,8 +34,8 @@ describe('the seeded agents as SDK options', () => {
   const cases: [name: string, role: SessionRole, tools: unknown, allow: string[], deny: string[]][] = [
     ['orchestrator', 'main', ['Read', 'Glob', 'Grep', ASK], [], []],
     ['assistant', 'main', ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', ASK], ['WebSearch'], []],
-    ['coder', 'main', preset, [], ['WebSearch', 'WebFetch']],
-    ['coder', 'worker', preset, [], ['WebSearch', 'WebFetch', ASK]],
+    ['coder', 'main', CLAUDE_CODE_TOOLS.filter((t) => !['WebSearch', 'WebFetch'].includes(t)), [], ['WebSearch', 'WebFetch']],
+    ['coder', 'worker', CLAUDE_CODE_TOOLS.filter((t) => !['WebSearch', 'WebFetch', ASK].includes(t)), [], ['WebSearch', 'WebFetch', ASK]],
     ['researcher', 'worker', ['WebSearch', 'WebFetch', 'Read', 'Write', 'Glob', 'Grep'], ['WebSearch', 'WebFetch', 'Edit(./**)'], [ASK]],
     ['reviewer', 'worker', ['Read', 'Glob', 'Grep', 'Bash'], ['Bash(git diff *)', 'Bash(npm test *)'], [ASK]],
     ['writer', 'main', ['Read', 'Write', 'Edit', 'Glob', 'Grep', ASK], [], []],
@@ -58,7 +58,7 @@ describe('the seeded agents as SDK options', () => {
         ...(!local && { effort: agent.effort }),
         tools,
         allowedTools: [...allow, 'mcp__harness__*'],
-        disallowedTools: [...deny, ...ALWAYS_DENIED_TOOLS],
+        disallowedTools: [...deny, ...ALWAYS_DENIED],
         permissionMode: agent.permission_mode,
         maxTurns: agent.max_turns,
         cwd: '/workspaces/demo',
@@ -118,12 +118,28 @@ describe('env', () => {
 });
 
 describe('option rules', () => {
-  it('Ollama never gets WebSearch or an effort, from a list or from the preset', () => {
+  it('Ollama never gets WebSearch or an effort, from a list or from claude_code', () => {
     const local = { ...seeded('coder'), model: 'ollama:qwen3:4b', deny: [] };
     const list = snapshotOf({ ...local, tools: ['Read', 'WebSearch', 'WebFetch'] }, 'main');
     expect(list.tools).toEqual(['Read', 'WebFetch', 'AskUserQuestion']);
     expect(list).not.toHaveProperty('effort');
+    expect(snapshotOf(local, 'main').tools).not.toContain('WebSearch');
     expect(snapshotOf(local, 'main').disallowedTools).toContain('WebSearch');
+  });
+
+  it('claude_code is a list of names without the always-denied tools', () => {
+    const { tools } = snapshotOf(seeded('coder'), 'main');
+    expect(tools).toEqual(expect.arrayContaining(['Bash', 'Read', 'Edit', 'Write']));
+    expect(tools.filter((t) => (ALWAYS_DENIED_TOOLS as readonly string[]).includes(t))).toEqual([]);
+    expect(snapshotOf({ ...seeded('writer'), tools: ['Read', 'Agent'] }, 'main').tools).toEqual(['Read', 'AskUserQuestion']);
+  });
+
+  it('finds the tools a session should not have', () => {
+    const snapshot = snapshotOf({ ...seeded('coder'), mcp: ['files'] }, 'main');
+    const fine = ['Bash', 'Read', 'mcp__files__read', 'mcp__harness__spawn_worker'];
+    expect(unexpectedTools(snapshot, fine)).toEqual([]);
+    // New, always denied under its old name, denied by the agent, and from a server app did not send.
+    expect(unexpectedTools(snapshot, [...fine, 'Teleport', 'Task', 'WebFetch', 'mcp__claude_ai_Gmail__send'])).toEqual(['Teleport', 'Agent', 'WebFetch', 'mcp__claude_ai_Gmail__send']);
   });
 
   it('never pre-approves AskUserQuestion, whoever asks for it', () => {

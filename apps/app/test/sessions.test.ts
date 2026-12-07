@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { pino } from 'pino';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RPC_ERROR, RpcError } from '@harness/shared';
 import type { ApprovalDecision, PendingApproval, PermissionRequestParams, PermissionResult, TaskDetail, WsEvent } from '@harness/shared';
@@ -274,6 +275,32 @@ describe('a turn', () => {
     await play(ids.sessionId, INIT, SUCCESS);
     expect((await claude()).state).toBe('ok');
   });
+});
+
+it('warns in health and in the log about a tool that is not on the list, until a turn without it', async () => {
+  const lines: Record<string, unknown>[] = [];
+  await boot({ log: pino({ level: 'warn' }, { write: (line: string) => void lines.push(JSON.parse(line)) }) });
+  const { sessionId } = await createTask();
+  const claude = async () => (await h.ctx.health.check()).claude;
+  const logged = () => lines.filter((l) => String(l.msg).includes('not on its list'));
+  const { tools } = starts()[0]!;
+  await play(sessionId, { ...INIT, tools }, SUCCESS);
+  expect((await claude()).state).toBe('ok');
+  expect(logged()).toEqual([]);
+
+  const withNew = { ...INIT, tools: [...tools, 'Teleport'] };
+  await play(sessionId, withNew, SUCCESS, withNew, SUCCESS);
+  expect(await claude()).toMatchObject({ state: 'warn', code: 'unexpected_tools', detail: 'coder: Teleport' });
+  // Every turn has an init, but the log says it once.
+  expect(logged()).toMatchObject([{ session: sessionId, agent: 'coder', tools: ['Teleport'] }]);
+
+  // The login is the more urgent problem.
+  await play(sessionId, withNew, apiError(401, 'bad token'));
+  expect((await claude()).code).toBe('session_auth_failed');
+
+  await post(`/sessions/${sessionId}/resume`);
+  await play(sessionId, { ...INIT, tools }, SUCCESS);
+  expect((await claude()).state).toBe('ok');
 });
 
 describe('resume', () => {

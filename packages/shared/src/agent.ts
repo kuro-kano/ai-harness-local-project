@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AgentRole, Effort, PermissionMode, SystemPromptKind } from './enums.ts';
 import { OLLAMA_PREFIX } from './models.ts';
-import { PermissionRule } from './permission-rule.ts';
+import { PermissionRule, ToolName } from './permission-rule.ts';
 
 export const AGENT_NAME_RE = /^[a-z][a-z0-9-]{0,39}$/;
 
@@ -11,7 +11,7 @@ export type AgentName = z.infer<typeof AgentName>;
 
 /**
  * Front-matter of agents/<name>/AGENT.md (DESIGN.md "AGENT.md").
- * `tools` is a list of tool names or `claude_code` for the whole built-in set.
+ * `tools` is a list of tool names or `claude_code` for CLAUDE_CODE_TOOLS.
  */
 export const AgentFrontmatter = z
   .strictObject({
@@ -21,7 +21,7 @@ export const AgentFrontmatter = z
     model: z.string().min(1),
     effort: Effort.optional(),
     system_prompt: SystemPromptKind,
-    tools: z.union([z.literal('claude_code'), z.array(PermissionRule)], 'must be claude_code or a list of tool names'),
+    tools: z.union([z.literal('claude_code'), z.array(ToolName)], 'must be claude_code or a list of tool names without "default"'),
     allow: z.array(PermissionRule).default([]),
     deny: z.array(PermissionRule).default([]),
     permission_mode: PermissionMode,

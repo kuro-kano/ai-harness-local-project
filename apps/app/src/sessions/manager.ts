@@ -43,7 +43,7 @@ import type { SettingsService } from '../services/settings.ts';
 import type { UsageService } from '../services/usage.ts';
 import type { WorkspacesService } from '../services/workspaces.ts';
 import type { Calls } from './calls.ts';
-import { buildSessionConfig, buildSnapshot, sessionAuth } from './config-builder.ts';
+import { buildSessionConfig, buildSnapshot, sessionAuth, unexpectedTools } from './config-builder.ts';
 import { asSdkMessage, isRecord, storedMessage, turnOutcome } from './messages.ts';
 import type { SdkMessage } from './messages.ts';
 import { UsageTracker } from './usage-tracker.ts';
@@ -58,8 +58,10 @@ type Live = {
   limit: SessionLimit | null;
   /** App has interrupted this turn because of a cap or a limit. */
   halted: boolean;
+  /** Tools it should not have, as last logged. */
+  unexpectedTools: string;
 };
-const newLive = (auth: SessionAuth, limit: SessionLimit | null = null): Live => ({ auth, authFailed: false, tracker: new UsageTracker(), limit, halted: false });
+const newLive = (auth: SessionAuth, limit: SessionLimit | null = null): Live => ({ auth, authFailed: false, tracker: new UsageTracker(), limit, halted: false, unexpectedTools: '' });
 type Prepared = { config: SessionConfig; snapshot: SessionConfigSnapshot; tokenHash: string | null };
 
 /** Statuses in which a session may be open in the runner after a reconnect. */
@@ -93,7 +95,7 @@ export type SessionManagerDeps = {
   calls: Calls;
   rules: Pick<PermissionRulesService, 'forAgent'>;
   budget: Pick<BudgetService, 'decide' | 'check' | 'raiseCard'>;
-  health: Pick<HealthService, 'reportSession'>;
+  health: Pick<HealthService, 'reportSession' | 'reportTools'>;
   usage: Pick<UsageService, 'record'>;
   planLimits: Pick<PlanLimitsService, 'record'>;
   /** How long after a limit's reset a session continues by itself. */
@@ -372,9 +374,20 @@ export class SessionManager implements SessionTraffic {
     if (message.session_id && message.session_id !== row.sdkSessionId) {
       this.#deps.db.update(sessions).set({ sdkSessionId: message.session_id }).where(eq(sessions.id, id)).run();
     }
+    this.#checkTools(row, live, message);
     // A message that was queued at a stop still gets its turn. Stop means stop.
     if (STOPPED.includes(row.status)) this.#closeUnless(id, (now) => !STOPPED.includes(now));
     else if (row.status === 'idle' || row.status === 'error') this.#deps.status.set(id, 'running');
+  }
+
+  /** Claude Code should offer only what app listed. If it ever offers more, the user has to know. */
+  #checkTools({ id, agent, configJson }: Row, live: Live, { tools }: SdkMessage): void {
+    if (!configJson || !Array.isArray(tools)) return;
+    const unexpected = unexpectedTools(configJson, tools.filter((tool) => typeof tool === 'string'));
+    this.#deps.health.reportTools(agent, unexpected);
+    const names = unexpected.join(', ');
+    if (names && names !== live.unexpectedTools) this.#deps.log.warn({ session: id, agent, tools: unexpected }, 'session has tools that are not on its list');
+    live.unexpectedTools = names;
   }
 
   #turnEnded(id: string, live: Live, message: SdkMessage): void {

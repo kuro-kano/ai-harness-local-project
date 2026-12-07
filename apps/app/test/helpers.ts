@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pino } from 'pino';
+import type { Logger } from 'pino';
 import type { WebSocket } from 'ws';
 import { JsonRpcPeer, RPC_ERROR, RUNNER_CHANNEL_PATH, RpcError, appApi, runnerApi } from '@harness/shared';
 import type { AppApi, AuthStatusResult, RunnerApi, SessionConfig, WorkspaceCreateResult, WsEvent } from '@harness/shared';
@@ -92,6 +93,7 @@ export async function startHarness(
     heartbeatMs?: number;
     now?: () => Date;
     limitResumeDelayMs?: number;
+    log?: Logger;
     /** The folder of an earlier harness that was closed: app restarts on the same data. */
     root?: string;
   } = {},
@@ -99,7 +101,7 @@ export async function startHarness(
   const { dir, cleanup } = options.root ? { dir: options.root, cleanup: () => rmSync(options.root!, { recursive: true, force: true }) } : tempDir();
   const ollama: FakeOllama = { version: '0.14.2', models: [], calls: [], ...options.ollama };
   const harness = await createHarness(testConfig(dir, options.config), {
-    log: silentLogger(),
+    log: options.log ?? silentLogger(),
     fetch: options.fetch ?? fakeFetch(ollama),
     runnerHeartbeatMs: options.heartbeatMs,
     now: options.now,

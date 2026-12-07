@@ -7,8 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { ALWAYS_DENIED_TOOLS, matchGatewayRoute, parseRule } from '@harness/shared';
-import type { PermissionRequestParams, PermissionResult, SessionConfig, SessionEndedParams } from '@harness/shared';
+import { ALWAYS_DENIED_TOOLS, CLAUDE_CODE_TOOLS, matchGatewayRoute, parseRule } from '@harness/shared';
+import type { PermissionRequestParams, PermissionResult, SessionAuth, SessionConfig, SessionEndedParams, SessionRole } from '@harness/shared';
 import { blocksOf, fakeAnthropic } from './fake-anthropic.ts';
 import type { ApiMessage } from './fake-anthropic.ts';
 // The real seed and the real mapping, so this proves what a session gets and not a copy of it.
@@ -16,7 +16,7 @@ import { parseAgent } from '../../app/src/agents/parse.ts';
 import { DEFAULT_AGENTS_DIR } from '../../app/src/agents/seed.ts';
 import { readRateLimit } from '../../app/src/services/plan-limits.ts';
 import { alwaysRules } from '../../app/src/sessions/always-rules.ts';
-import { buildSessionConfig, buildSnapshot } from '../../app/src/sessions/config-builder.ts';
+import { buildSessionConfig, buildSnapshot, unexpectedTools } from '../../app/src/sessions/config-builder.ts';
 import { turnOutcome } from '../../app/src/sessions/messages.ts';
 import { UsageTracker } from '../../app/src/sessions/usage-tracker.ts';
 import { resolveClaudeExecutable } from '../src/claude-cli.ts';
@@ -35,12 +35,6 @@ const RUNNER_DIR = fileURLToPath(new URL('..', import.meta.url));
 const RUNNER_SECRET = `fake-runner-secret-${crypto.randomUUID()}`;
 const OAUTH_TOKEN = `sk-ant-oat01-fake-${crypto.randomUUID()}`;
 const SLOW = 30_000;
-
-/** The tools of the claude_code preset that agents may have (SDK 0.3.337). */
-const EXPECTED_TOOLS = [
-  ...['AskUserQuestion', 'Bash', 'Edit', 'EnterPlanMode', 'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'Monitor', 'NotebookEdit'],
-  ...['Read', 'ReportFindings', 'Skill', 'TaskStop', 'ToolSearch', 'WebFetch', 'WebSearch', 'Write'],
-];
 
 type SdkMessage = { type: string; subtype?: string; session_id?: string; message?: ApiMessage & { id?: string }; permissionMode?: string; rate_limit_info?: unknown };
 type Ask = { params: PermissionRequestParams; answer: (result: PermissionResult) => void };
@@ -118,7 +112,7 @@ function sessionConfig(id: string, options: SessionOptions = {}): SessionConfig 
     auth,
     model: 'claude-sonnet-5-5',
     effort: 'medium',
-    tools: { type: 'preset', preset: 'claude_code' },
+    tools: [...CLAUDE_CODE_TOOLS],
     allowedTools: [],
     disallowedTools: [],
     permissionMode: 'acceptEdits',
@@ -132,6 +126,16 @@ function sessionConfig(id: string, options: SessionOptions = {}): SessionConfig 
     },
     ...overrides,
   };
+}
+
+/** The options app builds for an agent that comes with the harness. */
+function seededConfig(name: string, sessionId: string, role: SessionRole, auth: SessionAuth) {
+  const { frontmatter, body } = parseAgent(name, readFileSync(path.join(DEFAULT_AGENTS_DIR, name, 'AGENT.md'), 'utf8'));
+  const authMode = auth === 'plan' ? 'subscription' : 'api_key';
+  const agent = { ...frontmatter!, body };
+  const snapshot = buildSnapshot({ sessionId, agent, role, authMode, cwd: workspace(sessionId), claudeMd: null, protocol: '', idleTimeoutMs: 600_000 });
+  const gateway = { url: api.gatewayUrl, token: 'hst_fake' };
+  return { snapshot, config: buildSessionConfig(snapshot, { authMode, gateway, rules: [], mcpServers: {}, autoCompactWindow: 200_000 }) };
 }
 
 /** Sends a message and waits for the result of its turn. `onAsk` answers approvals on the way. */
@@ -236,19 +240,8 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
   });
 
   it('the seeded researcher reads and writes inside its workspace without asking, and nothing outside it', async () => {
-    const { frontmatter, body } = parseAgent('researcher', readFileSync(path.join(DEFAULT_AGENTS_DIR, 'researcher', 'AGENT.md'), 'utf8'));
     const id = 'researcher';
-    const snapshot = buildSnapshot({
-      sessionId: id,
-      agent: { ...frontmatter!, body },
-      role: 'worker',
-      authMode: 'subscription',
-      cwd: workspace(id),
-      claudeMd: null,
-      protocol: '',
-      idleTimeoutMs: 600_000,
-    });
-    const config = buildSessionConfig(snapshot, { authMode: 'subscription', rules: [], mcpServers: {}, autoCompactWindow: 200_000 });
+    const { config } = seededConfig('researcher', id, 'worker', 'plan');
     expect(config.permissionMode).toBe('dontAsk');
     const other = (...parts: string[]) => {
       const file = path.join(root, ...parts);
@@ -280,8 +273,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     const outside = [transcript, neighbour, `${workspace(id)}/../neighbour/secret.txt`, link];
     for (const file of [...outside, '/proc/self/environ', `/proc/${runner.pid}/environ`]) {
       const output = await run('Read', { file_path: file });
-      // Read refuses process files by itself, before any rule is looked at.
-      expect(output, file).toMatch(outside.includes(file) ? denied : /Cannot read '\/proc/);
+      expect(output, file).toMatch(denied);
       for (const secret of ['OUTSIDE', OAUTH_TOKEN, RUNNER_SECRET]) expect(output).not.toContain(secret);
     }
     expect(await run('Grep', { pattern: 'OUTSIDE', path: path.dirname(neighbour), output_mode: 'content' })).toMatch(denied);
@@ -561,32 +553,130 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
   });
 
   /**
-   * An SDK upgrade must not add a tool silently. If this fails, decide for each new tool: expected
-   * here, or ALWAYS_DENIED_TOOLS (and DESIGN.md).
+   * An SDK upgrade must not add a tool silently. If this fails, decide for each new tool:
+   * CLAUDE_CODE_TOOLS or ALWAYS_DENIED_TOOLS (and DESIGN.md).
    */
-  it.each(['plan', 'gateway'] as const)('%s: the claude_code preset has no tool that is neither expected nor always denied', async (auth) => {
+  it.each(['plan', 'gateway'] as const)('%s: CLAUDE_CODE_TOOLS is the claude_code preset without the always-denied tools, and nothing else gets in', async (auth) => {
     const id = `tools-${auth}`;
-    // Straight to the SDK: the runner would already leave out the denied ones.
+    // Straight to the SDK and without disallowedTools, so only `tools` decides.
     const { disallowedTools: _denied, ...options } = buildQueryOptions(sessionConfig(id, { auth }), {
       env: runnerEnv(),
       executable: resolveClaudeExecutable(),
     });
-    let tools: string[] = [];
     // With canUseTool, as in the runner: without one the tools that need a user are missing.
     const canUseTool = () => Promise.resolve({ behavior: 'deny' as const, message: 'No.' });
-    for await (const message of query({ prompt: 'hi', options: { ...options, canUseTool } })) {
-      // init still uses the old name of Agent.
-      if (message.type === 'system' && message.subtype === 'init') tools = message.tools.map((t) => (t === 'Task' ? 'Agent' : t));
-    }
-    console.info(`[contract] ${auth}: the claude_code preset has ${tools.join(', ')}`);
-    // Tools that depend on the account's policy are in the list too, so it is the whole preset.
-    expect(tools).toEqual(expect.arrayContaining(['AskUserQuestion', 'WebFetch', 'DesignSync', 'Agent']));
-    expect(tools.filter((t) => !EXPECTED_TOOLS.includes(t) && !(ALWAYS_DENIED_TOOLS as readonly string[]).includes(t))).toEqual([]);
+    const toolsWith = async (tools: typeof options.tools) => {
+      for await (const message of query({ prompt: 'hi', options: { ...options, tools, canUseTool } })) {
+        if (message.type === 'system' && message.subtype === 'init') return message.tools.map((t) => (t === 'Task' ? 'Agent' : t)).sort();
+      }
+      throw new Error('no init');
+    };
+    const preset = await toolsWith({ type: 'preset', preset: 'claude_code' });
+    console.info(`[contract] ${auth}: the claude_code preset has ${preset.join(', ')}`);
+    const alwaysDenied = preset.filter((t) => (ALWAYS_DENIED_TOOLS as readonly string[]).includes(t));
+    expect(preset.filter((t) => !alwaysDenied.includes(t))).toEqual([...CLAUDE_CODE_TOOLS].sort());
+    // Nothing denies these here, so they stand for a tool the server turns on. The list keeps them out.
+    expect(alwaysDenied).toEqual(expect.arrayContaining(['Agent', 'DesignSync']));
+    expect(await toolsWith([...CLAUDE_CODE_TOOLS])).toEqual([...CLAUDE_CODE_TOOLS].sort());
+    // Why the schema refuses this name.
+    expect(await toolsWith(['Default'])).toEqual(preset);
 
-    await startSession(id, { auth });
+    const { config, snapshot } = seededConfig('coder', id, 'main', auth);
+    await startSession(id, config);
     await turn(id, 'hi');
-    const { tools: left } = messages(id).find((m) => m.subtype === 'init') as unknown as { tools: string[] };
-    expect(left.filter((t) => !EXPECTED_TOOLS.includes(t))).toEqual([]);
+    const { tools } = messages(id).find((m) => m.subtype === 'init') as unknown as { tools: string[] };
+    expect(tools).toEqual(expect.arrayContaining(['Bash', 'Read', 'Edit', 'AskUserQuestion']));
+    expect(unexpectedTools(snapshot, tools)).toEqual([]);
+    expect(unexpectedTools(snapshot, preset)).toEqual(expect.arrayContaining(alwaysDenied));
+  });
+
+  describe('paths that are always denied', () => {
+    /** The same rule for the folder that stands for /sessions here. */
+    const sessionsRule = () => `Read(/${root}/sessions/**)`;
+    const transcript = () => path.join(root, 'sessions', 'projects', 'someone-else', 'transcript.jsonl');
+    const tools = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'];
+    const refuse = (): PermissionResult => ({ behavior: 'deny', message: 'Asked.' });
+    /** What one call returns, and whether it showed a card. */
+    const attempt = async (id: string, message: string, onAsk = refuse) => {
+      const [asked, before] = [asksFor(id).length, toolOutput(id).length];
+      await turn(id, message, onAsk);
+      return { asked: asksFor(id).length > asked, output: toolOutput(id).slice(before) };
+    };
+    const start = async (id: string, disallowedTools: string[]) => {
+      mkdirSync(path.dirname(transcript()), { recursive: true });
+      writeFileSync(transcript(), 'OUTSIDE');
+      mkdirSync(workspace(id), { recursive: true });
+      symlinkSync(path.join(root, 'sessions'), path.join(workspace(id), 'sessions-link'));
+      symlinkSync('/proc', path.join(workspace(id), 'proc-link'));
+      // `default` asks about everything outside the workspace, so a missing rule shows as a card.
+      await startSession(id, { permissionMode: 'default', tools, disallowedTools });
+    };
+    const callsFor = (dir: string, file: string) => [
+      call('Read', { file_path: path.join(dir, file) }),
+      call('Glob', { pattern: '*', path: dir }),
+      call('Glob', { pattern: `${dir}/*` }),
+      call('Grep', { pattern: '.', path: dir, output_mode: 'content' }),
+      call('Grep', { pattern: '.', path: path.join(dir, file), output_mode: 'content' }),
+    ];
+
+    it('Read, Glob and Grep are denied there without a card, also through a symlink', async () => {
+      const id = 'denied-paths';
+      // The runner adds the rules for /proc and /sessions by itself.
+      await start(id, [sessionsRule()]);
+      const link = (name: string, ...rest: string[]) => path.join(workspace(id), name, ...rest);
+      for (const message of [
+        ...callsFor('/proc', 'version'),
+        ...callsFor(`/proc/${runner.pid}`, 'environ'),
+        ...callsFor('/sessions', 'a.jsonl'),
+        ...callsFor('/sessions/projects/a', 'a.jsonl'),
+        ...callsFor(path.dirname(transcript()), 'transcript.jsonl'),
+        call('Read', { file_path: link('proc-link', 'version') }),
+        call('Read', { file_path: link('sessions-link', 'projects', 'someone-else', 'transcript.jsonl') }),
+        call('Grep', { pattern: '.', path: link('sessions-link'), output_mode: 'content' }),
+        call('Write', { file_path: path.join(root, 'sessions', 'new.txt'), content: 'x' }),
+        call('Write', { file_path: '/sessions/new.txt', content: 'x' }),
+      ]) {
+        const { asked, output } = await attempt(id, message);
+        // Grep refuses an environ file by itself, before any rule is looked at.
+        expect({ asked, output }, message).toEqual({ asked: false, output: expect.stringMatching(/denied|Read deny rule|Cannot read '\/proc/) });
+      }
+      // An approved search of a folder above leaves them out.
+      const above = await attempt(id, call('Grep', { pattern: 'OUTSIDE', path: root }), () => ({ behavior: 'allow' }));
+      expect(above).toEqual({ asked: true, output: expect.not.stringContaining('transcript.jsonl') });
+    });
+
+    it('without the rule the same calls show a card, with no "always"', async () => {
+      const id = 'undenied-paths';
+      await start(id, []);
+      const commands = [bash(`cat ${transcript()}`), bash(`node -e 1; cat ${transcript()}`)];
+      for (const message of [...callsFor(path.dirname(transcript()), 'transcript.jsonl'), ...commands]) {
+        expect(await attempt(id, message), message).toEqual({ asked: true, output: expect.stringContaining('Asked.') });
+        const { params } = asksFor(id).at(-1)!;
+        // The SDK suggests the whole folder, for Bash too.
+        expect(JSON.stringify(params.suggestions)).toContain(`"toolName":"Read","ruleContent":"/${path.dirname(transcript())}/**"`);
+        expect(alwaysRules(params, workspace(id))).toBeNull();
+      }
+    });
+
+    it('Bash: Claude Code stops a command whose path it can see, but not a program that opens the file', async () => {
+      const id = 'denied-bash';
+      await start(id, [sessionsRule()]);
+      expect(await attempt(id, bash('cat /proc/version'))).toEqual({ asked: false, output: expect.stringContaining('denied') });
+      const program = await attempt(id, bash(`node -e "console.log(require('fs').readFileSync('${transcript()}', 'utf8'))"`), () => ({ behavior: 'allow' }));
+      expect(program).toEqual({ asked: true, output: expect.stringContaining('OUTSIDE') });
+    });
+
+    /** The price of the rule (DESIGN.md "ข้อจำกัดที่รู้แล้ว"). If this fails, the limit is gone: update the doc. */
+    it("also keeps an agent from its own long tool results, which Claude Code stores there", async () => {
+      for (const [id, rules, readable] of [['long-denied', [sessionsRule()], false], ['long-allowed', [], true]] as const) {
+        await start(id, [...rules]);
+        const { output } = await attempt(id, bash('seq 1 60000'));
+        const file = /saved to: (\S+\.txt)/.exec(output)![1]!;
+        expect(file.startsWith(path.join(root, 'sessions'))).toBe(true);
+        const read = await attempt(id, call('Read', { file_path: file, offset: 50_000, limit: 1 }));
+        expect(read).toEqual({ asked: false, output: readable ? expect.stringContaining('50000') : expect.stringContaining('denied') });
+      }
+    });
   });
 
   it('a rule that Claude Code would split into several never starts a session', async () => {

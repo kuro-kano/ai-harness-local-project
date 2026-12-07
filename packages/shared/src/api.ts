@@ -337,6 +337,8 @@ export const ClaudeHealthCode = z.enum([
   'api_unreachable',
   /** A real session failed to authenticate; cleared by the next successful one. */
   'session_auth_failed',
+  /** A session has tools that are not on its list; cleared by the agent's next session without them. */
+  'unexpected_tools',
 ]);
 export type ClaudeHealthCode = z.infer<typeof ClaudeHealthCode>;
 

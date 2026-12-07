@@ -1,5 +1,5 @@
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
-import { ALWAYS_DENIED_TOOLS, RPC_ERROR, RpcError } from '@harness/shared';
+import { ALWAYS_DENIED, RPC_ERROR, RpcError } from '@harness/shared';
 import type { SessionConfig } from '@harness/shared';
 
 /**
@@ -35,7 +35,7 @@ export function buildQueryOptions(
     ...(config.effort && { effort: config.effort }),
     tools: config.tools,
     allowedTools: config.allowedTools,
-    disallowedTools: [...new Set([...config.disallowedTools, ...ALWAYS_DENIED_TOOLS])],
+    disallowedTools: [...new Set([...config.disallowedTools, ...ALWAYS_DENIED])],
     // Always passed: without it this SDK may start in `auto`.
     permissionMode: config.permissionMode,
     ...(config.maxTurns && { maxTurns: config.maxTurns }),

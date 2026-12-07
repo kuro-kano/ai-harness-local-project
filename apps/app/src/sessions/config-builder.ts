@@ -1,4 +1,4 @@
-import { ALWAYS_DENIED_TOOLS, OLLAMA_PREFIX } from '@harness/shared';
+import { ALWAYS_DENIED, CLAUDE_CODE_TOOLS, OLLAMA_PREFIX } from '@harness/shared';
 import type {
   AgentDefinition,
   AuthMode,
@@ -47,18 +47,15 @@ export function buildSnapshot(input: SnapshotInput): SessionConfigSnapshot {
   const local = isOllama(agent.model);
   // Web search runs at Anthropic, and only the main session talks to the user.
   const unavailable = [...(local ? ['WebSearch'] : []), ...(role === 'worker' ? [ASK] : [])];
+  const denied = unique([...agent.deny, ...unavailable, ...ALWAYS_DENIED]);
   return {
     sessionId: input.sessionId,
     auth: sessionAuth(agent.model, input.authMode),
     model: agent.model,
     ...(!local && agent.effort && { effort: agent.effort }),
-    tools:
-      agent.tools === 'claude_code'
-        ? { type: 'preset', preset: 'claude_code' }
-        : unique([...agent.tools, ASK]).filter((tool) => !unavailable.includes(tool)),
+    tools: unique([...(agent.tools === 'claude_code' ? CLAUDE_CODE_TOOLS : agent.tools), ASK]).filter((tool) => !denied.includes(tool)),
     allowedTools: allowed([...agent.allow, 'mcp__harness__*']),
-    // Denying is what takes a tool out of the preset.
-    disallowedTools: unique([...agent.deny, ...unavailable, ...ALWAYS_DENIED_TOOLS]),
+    disallowedTools: denied,
     permissionMode: agent.permission_mode,
     ...(agent.max_turns && { maxTurns: agent.max_turns }),
     cwd: input.cwd,
@@ -66,6 +63,17 @@ export function buildSnapshot(input: SnapshotInput): SessionConfigSnapshot {
     mcp: unique(agent.mcp),
     idleTimeoutMs: input.idleTimeoutMs,
   };
+}
+
+/**
+ * The tools in a `system/init` message that the session should not have: neither on its
+ * list nor from one of its MCP servers.
+ */
+export function unexpectedTools(snapshot: Pick<SessionConfigSnapshot, 'tools' | 'mcp'>, reported: readonly string[]): string[] {
+  const servers = [...snapshot.mcp, 'harness'].map((name) => `mcp__${name}__`);
+  return reported
+    .map((tool) => (tool === 'Task' ? 'Agent' : tool)) // init still uses the old name
+    .filter((tool) => !snapshot.tools.includes(tool) && !servers.some((prefix) => tool.startsWith(prefix)));
 }
 
 /** Without AskUserQuestion, so a question always reaches its card. */
