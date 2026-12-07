@@ -96,12 +96,6 @@ describe('database', () => {
 });
 
 describe('models.yaml', () => {
-  it('ships the same file in config/ and in the app image', () => {
-    expect(readFileSync(path.join(REPO_ROOT, 'config', 'models.yaml'), 'utf8')).toBe(
-      readFileSync(DEFAULT_MODELS_FILE, 'utf8'),
-    );
-  });
-
   it('matches the models.yaml block in DESIGN.md', () => {
     const design = readFileSync(path.join(REPO_ROOT, 'docs', 'DESIGN.md'), 'utf8');
     const file = readFileSync(DEFAULT_MODELS_FILE, 'utf8');

@@ -22,7 +22,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 ## Now
 
 - In progress: none.
-- Next: stop tracking `config/` (separate commit, approved), then step 1.
+- Next: step 1.
 
 ## Stop points
 
@@ -45,3 +45,9 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - "Today's spend" in the rail sums the same rows as the daily cap (`source = gateway`).
   - The D3 allowlist lives in `packages/shared`, so the gateway and the contract test use one copy.
 - Known mismatch until step 3: `compose.yaml` still sets `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which DESIGN.md no longer has. Step 3 removes it. No sessions run before then.
+
+### Between steps 0 and 1: stop tracking `config/`
+- Everything in `config/` except `.gitkeep` is ignored, like `data/`: app seeds `models.yaml` when it is missing, the wizard edits it, and `mcp.json` will hold MCP server tokens. Local files are unchanged.
+- Files: `.gitignore`, `config/models.yaml` (untracked only), `apps/app/test/db.test.ts` (the comparison test removed), `docs/DESIGN.md` (P0 prompt, the ignore list).
+- Tests: typecheck, lint and all 165 tests pass.
+- Careful: `phase-0` still tracks `config/models.yaml`. Checking out that branch and coming back, or merging `phase-1` into a branch that tracks it, removes the local file. Back it up first.

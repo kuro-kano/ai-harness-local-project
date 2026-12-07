@@ -13,6 +13,9 @@ coverage/
 # bind-mount folders: keep the folder, ignore what runs put in it
 data/*
 !data/.gitkeep
+# models.yaml is seeded by app and edited by the first-run wizard; mcp.json holds MCP server tokens
+config/*
+!config/.gitkeep
 workspaces/*
 !workspaces/.gitkeep
 sessions/*
