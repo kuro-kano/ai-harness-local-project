@@ -1,0 +1,136 @@
+import { ALWAYS_DENIED_TOOLS, OLLAMA_PREFIX } from '@harness/shared';
+import type {
+  AgentDefinition,
+  AuthMode,
+  McpServerConfig,
+  PermissionDecision,
+  SessionAuth,
+  SessionConfig,
+  SessionConfigSnapshot,
+  SessionRole,
+} from '@harness/shared';
+
+/**
+ * AGENT.md to SDK options (DESIGN.md "AGENT.md"), in two pure steps:
+ * buildSnapshot() once per session, stored in sessions.config_json, and buildSessionConfig() on
+ * every start and resume with whatever must be current: auth, env, rules and MCP definitions.
+ */
+
+const ASK = 'AskUserQuestion';
+export const CLAUDE_MD_MAX_CHARS = 8000;
+
+const isOllama = (model: string) => model.startsWith(OLLAMA_PREFIX);
+const unique = (items: readonly string[]) => [...new Set(items)];
+/** `Bash(git push *)` is a rule for Bash. */
+const toolOf = (rule: string) => rule.split('(', 1)[0]!.trim();
+
+/** Ollama always goes through the gateway; Claude only in api_key mode. */
+export function sessionAuth(model: string, authMode: AuthMode): SessionAuth {
+  return isOllama(model) || authMode === 'api_key' ? 'gateway' : 'plan';
+}
+
+export type SnapshotInput = {
+  sessionId: string;
+  agent: AgentDefinition;
+  role: SessionRole;
+  authMode: AuthMode;
+  cwd: string;
+  /** The workspace's CLAUDE.md, at any length. */
+  claudeMd: string | null;
+  /** The harness protocol block; empty until P3. */
+  protocol: string;
+  idleTimeoutMs: number;
+};
+
+export function buildSnapshot(input: SnapshotInput): SessionConfigSnapshot {
+  const { agent, role } = input;
+  const local = isOllama(agent.model);
+  // Web search runs at Anthropic, and only the main session talks to the user.
+  const unavailable = [...(local ? ['WebSearch'] : []), ...(role === 'worker' ? [ASK] : [])];
+  return {
+    sessionId: input.sessionId,
+    auth: sessionAuth(agent.model, input.authMode),
+    model: agent.model,
+    ...(!local && agent.effort && { effort: agent.effort }),
+    tools:
+      agent.tools === 'claude_code'
+        ? { type: 'preset', preset: 'claude_code' }
+        : unique([...agent.tools, ASK]).filter((tool) => !unavailable.includes(tool)),
+    allowedTools: allowed([...agent.allow, 'mcp__harness__*']),
+    // Denying is what takes a tool out of the preset.
+    disallowedTools: unique([...agent.deny, ...unavailable, ...ALWAYS_DENIED_TOOLS]),
+    permissionMode: agent.permission_mode,
+    ...(agent.max_turns && { maxTurns: agent.max_turns }),
+    cwd: input.cwd,
+    systemPrompt: systemPrompt(input),
+    mcp: unique(agent.mcp),
+    idleTimeoutMs: input.idleTimeoutMs,
+  };
+}
+
+/** Without AskUserQuestion, so a question always reaches its card. */
+const allowed = (rules: readonly string[]) => unique(rules).filter((rule) => toolOf(rule) !== ASK);
+
+/** Nothing here may change between turns (no times, no random values): it is the start of the cached prefix. */
+function systemPrompt({ agent, claudeMd, protocol }: SnapshotInput): SessionConfig['systemPrompt'] {
+  const text = [agent.body, claudeMdSection(claudeMd), protocol.trim()].filter(Boolean).join('\n\n');
+  return agent.system_prompt === 'claude_code' ? { type: 'preset', preset: 'claude_code', append: text } : text;
+}
+
+function claudeMdSection(claudeMd: string | null): string {
+  const text = claudeMd?.trim() ?? '';
+  if (!text) return '';
+  const heading = '# Workspace instructions (CLAUDE.md)';
+  if (text.length <= CLAUDE_MD_MAX_CHARS) return `${heading}\n\n${text}`;
+  // Not through the middle of a surrogate pair.
+  const cut = text.slice(0, CLAUDE_MD_MAX_CHARS).replace(/[\uD800-\uDBFF]$/, '');
+  return `${heading}\n\n${cut}\n\n[CLAUDE.md is longer than this. Read the file for the rest.]`;
+}
+
+export type CurrentValues = {
+  authMode: AuthMode;
+  /** Needed when sessionAuth() says `gateway`. */
+  gateway?: { url: string; token: string };
+  /** This agent's rows of permission_rules. */
+  rules: readonly { rule: string; decision: PermissionDecision }[];
+  /** The definitions of `snapshot.mcp`, from config/mcp.json. */
+  mcpServers: Record<string, McpServerConfig>;
+  autoCompactWindow: number;
+  /** sdk_session_id, when reopening a session. */
+  resume?: string;
+};
+
+export function buildSessionConfig(snapshot: SessionConfigSnapshot, current: CurrentValues): SessionConfig {
+  const { mcp: _names, ...options } = snapshot;
+  const auth = sessionAuth(snapshot.model, current.authMode);
+  const rules = (decision: PermissionDecision) => current.rules.filter((r) => r.decision === decision).map((r) => r.rule);
+  return {
+    ...options,
+    auth,
+    allowedTools: allowed([...snapshot.allowedTools, ...rules('allow')]),
+    disallowedTools: unique([...snapshot.disallowedTools, ...rules('deny')]),
+    mcpServers: current.mcpServers,
+    env: sessionEnv(snapshot.model, auth, current),
+    ...(current.resume && { resume: current.resume }),
+  };
+}
+
+/** What app adds to the runner's environment (DESIGN.md "runner ↔ app"). */
+function sessionEnv(model: string, auth: SessionAuth, current: CurrentValues): Record<string, string> {
+  const env: Record<string, string> = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(current.autoCompactWindow) };
+  if (auth === 'plan') return env;
+  if (!current.gateway) throw new Error('A gateway session needs the gateway URL and a session token');
+  env.ANTHROPIC_BASE_URL = current.gateway.url;
+  env.ANTHROPIC_AUTH_TOKEN = current.gateway.token;
+  if (isOllama(model)) {
+    // Claude Code's background calls use these instead of a Claude model.
+    const name = model.slice(OLLAMA_PREFIX.length);
+    env.ANTHROPIC_DEFAULT_HAIKU_MODEL = name;
+    env.ANTHROPIC_DEFAULT_SONNET_MODEL = name;
+    env.ANTHROPIC_DEFAULT_OPUS_MODEL = name;
+    // A local model can be silent for minutes while it reads the prompt. Without this Claude Code
+    // gives up after 6 minutes instead of 10 (DESIGN.md "Model Gateway" item 6).
+    env.API_FORCE_IDLE_TIMEOUT = '0';
+  }
+  return env;
+}

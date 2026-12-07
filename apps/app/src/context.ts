@@ -1,10 +1,12 @@
 import type { Logger } from 'pino';
+import type { AgentsService } from './agents/service.ts';
 import type { AppConfig } from './config.ts';
 import type { Db } from './db/client.ts';
 import type { ApprovalsService } from './services/approvals.ts';
 import type { BudgetService } from './services/budget.ts';
 import type { EventsHub } from './services/events-hub.ts';
 import type { HealthService } from './services/health.ts';
+import type { McpService } from './services/mcp.ts';
 import type { ModelsService } from './services/models.ts';
 import type { OllamaClient } from './services/ollama.ts';
 import type { RunnerHub } from './services/runner-hub.ts';
@@ -19,6 +21,8 @@ export type AppContext = {
   log: Logger;
   db: Db;
   models: ModelsService;
+  mcp: McpService;
+  agents: AgentsService;
   settings: SettingsService;
   runner: RunnerHub;
   events: EventsHub;

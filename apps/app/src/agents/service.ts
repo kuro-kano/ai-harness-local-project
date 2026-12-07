@@ -1,0 +1,155 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import type { Logger } from 'pino';
+import { agentState } from '@harness/shared';
+import type { AgentDefinition, AgentDetail, AgentDto, AgentIssue, SessionRole, ValidateAgentResponse } from '@harness/shared';
+import { HttpError } from '../http-error.ts';
+import type { McpService } from '../services/mcp.ts';
+import type { ModelsService } from '../services/models.ts';
+import { parseAgent } from './parse.ts';
+import type { ParsedAgent } from './parse.ts';
+import { FolderWatcher } from './watcher.ts';
+
+const FILE = 'AGENT.md';
+
+type LoadedAgent = { content: string; parsed: ParsedAgent };
+
+export type AgentsServiceDeps = {
+  dir: string;
+  models: Pick<ModelsService, 'has'>;
+  mcp: Pick<McpService, 'load'>;
+  log: Logger;
+};
+
+/**
+ * The agents in agents/<name>/AGENT.md, kept in memory and read again when the folder changes.
+ * Only new sessions look here: running and resumed ones use their snapshot (sessions.config_json).
+ */
+export class AgentsService {
+  readonly #deps: AgentsServiceDeps;
+  #agents = new Map<string, LoadedAgent>();
+  #watcher: FolderWatcher | null = null;
+
+  constructor(deps: AgentsServiceDeps) {
+    this.#deps = deps;
+    this.reload();
+  }
+
+  watch(): void {
+    this.#watcher ??= new FolderWatcher(this.#deps.dir, () => this.reload(), { log: this.#deps.log });
+  }
+
+  close(): void {
+    this.#watcher?.close();
+  }
+
+  /** Reads the whole folder. A broken file only affects its own agent. */
+  reload(): void {
+    const agents = new Map<string, LoadedAgent>();
+    for (const name of this.#folders()) {
+      try {
+        const content = readFileSync(path.join(this.#deps.dir, name, FILE), 'utf8');
+        agents.set(name, { content, parsed: parseAgent(name, content) });
+      } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        // Not an agent: a plain file, or a folder without AGENT.md.
+        if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+        const errors: AgentIssue[] = [{ severity: 'error', message: `Cannot read ${FILE}: ${code ?? String(error)}`, line: null }];
+        agents.set(name, { content: '', parsed: { frontmatter: null, body: '', errors, lineOf: () => null } });
+      }
+    }
+    this.#agents = agents;
+    const broken = [...agents].filter(([, a]) => a.parsed.errors.length > 0).map(([name]) => name);
+    this.#deps.log.info({ agents: agents.size, ...(broken.length > 0 && { broken }) }, 'loaded agents');
+  }
+
+  list(): AgentDto[] {
+    return [...this.#agents].map(([name, agent]) => this.#toDto(name, agent.parsed));
+  }
+
+  get(name: string): AgentDetail | null {
+    const agent = this.#agents.get(name);
+    return agent ? { ...this.#toDto(name, agent.parsed), content: agent.content } : null;
+  }
+
+  validate(name: string, content: string): ValidateAgentResponse {
+    const { state, issues } = this.#toDto(name, parseAgent(name, content));
+    return { state, issues };
+  }
+
+  /** Creates or replaces an agent. `name` must be a checked AgentName: it becomes a folder. */
+  save(name: string, content: string): AgentDetail {
+    const { errors } = parseAgent(name, content);
+    if (errors.length > 0) throw new HttpError(400, 'invalid_agent', describe(errors));
+    const folder = path.join(this.#deps.dir, name);
+    mkdirSync(folder, { recursive: true });
+    // Written next to the file and renamed, so no reader ever sees half of it.
+    const temporary = path.join(folder, `.${FILE}.${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temporary, content, 'utf8');
+      renameSync(temporary, path.join(folder, FILE));
+    } catch (error) {
+      rmSync(temporary, { force: true });
+      throw error;
+    }
+    this.reload();
+    return this.get(name)!;
+  }
+
+  /** The agent for a new session, or an error that says why it cannot start one. */
+  forSession(name: string, role: SessionRole): AgentDefinition {
+    const agent = this.#agents.get(name);
+    if (!agent) throw new HttpError(404, 'agent_not_found', `There is no agent "${name}".`);
+    const { frontmatter, body, errors } = agent.parsed;
+    if (!frontmatter || errors.length > 0) {
+      throw new HttpError(400, 'invalid_agent', `The AGENT.md of "${name}" has errors. ${describe(errors)}`);
+    }
+    if (frontmatter.role !== 'both' && frontmatter.role !== role) {
+      throw new HttpError(400, 'agent_role_mismatch', `"${name}" is a ${frontmatter.role} agent and cannot run as ${role}.`);
+    }
+    // What is a warning on the Agents page stops a session.
+    const warnings = this.#warnings(agent.parsed);
+    if (warnings.length > 0) throw new HttpError(400, 'agent_not_ready', `"${name}" cannot start. ${describe(warnings)}`);
+    return { ...frontmatter, body };
+  }
+
+  #folders(): string[] {
+    try {
+      return readdirSync(this.#deps.dir).sort();
+    } catch (error) {
+      this.#deps.log.error({ err: error, dir: this.#deps.dir }, 'cannot read the agents folder');
+      return [];
+    }
+  }
+
+  #toDto(name: string, parsed: ParsedAgent): AgentDto {
+    const issues = [...parsed.errors, ...this.#warnings(parsed)];
+    return { name, state: agentState(issues), issues, frontmatter: parsed.frontmatter };
+  }
+
+  /** Worked out on every read, because models.yaml and mcp.json change on their own. */
+  #warnings({ frontmatter, lineOf }: ParsedAgent): AgentIssue[] {
+    if (!frontmatter) return [];
+    const warnings: AgentIssue[] = [];
+    const warn = (message: string, at: PropertyKey[]) => warnings.push({ severity: 'warning', message, line: lineOf(at) });
+    try {
+      if (!this.#deps.models.has(frontmatter.model)) warn(`model: ${frontmatter.model} is not in config/models.yaml.`, ['model']);
+    } catch {
+      warn('model: config/models.yaml cannot be read.', ['model']);
+    }
+    if (frontmatter.mcp.length === 0) return warnings;
+    try {
+      const servers = this.#deps.mcp.load();
+      frontmatter.mcp.forEach((name, i) => {
+        if (!Object.hasOwn(servers, name)) warn(`mcp: ${name} is not in config/mcp.json.`, ['mcp', i]);
+      });
+    } catch (error) {
+      warn(`mcp: ${error instanceof Error ? error.message : String(error)}`, ['mcp']);
+    }
+    return warnings;
+  }
+}
+
+const describe = (issues: AgentIssue[]) =>
+  issues.map((i) => (i.line === null ? i.message : `Line ${i.line}: ${i.message}`)).join(' ');

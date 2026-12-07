@@ -1,6 +1,8 @@
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Logger } from 'pino';
+import { seedAgents } from './agents/seed.ts';
+import { AgentsService } from './agents/service.ts';
 import type { AppConfig } from './config.ts';
 import type { AppContext } from './context.ts';
 import { openDatabase } from './db/client.ts';
@@ -11,6 +13,7 @@ import { ApprovalsService } from './services/approvals.ts';
 import { BudgetService } from './services/budget.ts';
 import { EventsHub } from './services/events-hub.ts';
 import { HealthService } from './services/health.ts';
+import { McpService } from './services/mcp.ts';
 import { ModelsService } from './services/models.ts';
 import { OllamaClient } from './services/ollama.ts';
 import { RunnerHub } from './services/runner-hub.ts';
@@ -48,6 +51,14 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
 
   const ollama = new OllamaClient(config.ollamaUrl, { fetch: options.fetch });
   const settings = new SettingsService(db, models, ollama, log.child({ service: 'settings' }));
+
+  const mcp = new McpService(path.join(config.configDir, 'mcp.json'));
+  const localModel = settings.get('ollama.worker_model') ?? settings.get('ollama.job_model') ?? models.byProvider('ollama')[0]?.id ?? null;
+  const seededAgents = seedAgents(config.agentsDir, localModel);
+  if (seededAgents.length > 0) log.info({ agents: seededAgents }, 'wrote the default agents');
+  const agents = new AgentsService({ dir: config.agentsDir, models, mcp, log: log.child({ service: 'agents' }) });
+  agents.watch();
+
   const runner = new RunnerHub(log.child({ service: 'runner-hub' }), { heartbeatMs: options.runnerHeartbeatMs });
   const events = new EventsHub();
   const usage = new UsageService({ db, settings, models, events, log: log.child({ service: 'usage' }), now: options.now });
@@ -57,6 +68,8 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     log,
     db,
     models,
+    mcp,
+    agents,
     settings,
     runner,
     events,
@@ -82,6 +95,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
       await publicServer.listen({ host: config.host, port: config.port });
     },
     async close() {
+      agents.close();
       ctx.events.closeAll();
       runner.close();
       await publicServer.close();

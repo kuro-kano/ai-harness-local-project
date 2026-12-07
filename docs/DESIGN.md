@@ -115,7 +115,7 @@ Harness แปลง AGENT.md เป็น option ของ SDK ตามตา�
 | `model: ollama:*` | provider `ollama` ใน Gateway, ไม่ส่ง `effort`, ไม่มี `WebSearch` |
 | ทุก agent | `settingSources: []` (ไม่โหลด settings/hooks ที่มากับ repo), `strictMcpConfig: true` (ใช้เฉพาะ MCP server ที่ app ส่ง ไม่โหลด `.mcp.json` ของ repo หรือของบัญชี), `maxTurns`, budget ที่ Gateway |
 
-ตอนเริ่ม session app เก็บ config ที่ประกอบแล้วไว้ใน `sessions.config_json` (ไม่เก็บ env และ token ส่วน MCP server เก็บแค่ชื่อ แล้วอ่านรายละเอียดจาก `config/mcp.json` ใหม่ทุกครั้งที่เริ่ม เพราะในนั้นมี token ได้) การแก้ AGENT.md จึงมีผลกับ session ใหม่เท่านั้น ส่วน session ที่ resume ใช้ prompt, tools, model และ effort จาก snapshot เดิม
+ตอนเริ่ม session app เก็บ config ที่ประกอบแล้วไว้ใน `sessions.config_json` (ไม่เก็บ env และ token ส่วน MCP server เก็บแค่ชื่อ แล้วอ่านรายละเอียดจาก `config/mcp.json` ใหม่ทุกครั้งที่เริ่ม เพราะในนั้นมี token ได้) การแก้ AGENT.md จึงมีผลกับ session ใหม่เท่านั้น ส่วน session ที่ resume ใช้ prompt, tools, model และ effort จาก snapshot เดิม rule จาก `permission_rules` ไม่อยู่ใน snapshot แต่รวมเข้าไปใหม่ทุกครั้งที่เริ่มหรือ resume
 
 Agent เริ่มต้น:
 
@@ -607,7 +607,7 @@ HARNESS_PORT=3000
 | Fallback เมื่อ Ollama ล่ม | Haiku 5.5 effort `low` | ปิดได้ ใช้ auth เดียวกับ session ของ Claude |
 | Web search | `WebSearch` ของ Claude | session บน Ollama ไม่มี web search |
 | ที่เก็บงาน | `~/harness/workspaces/<name>` | งานที่มีอยู่แล้วให้ clone หรือย้ายเข้ามา |
-| MCP servers | ไม่มี | เพิ่มใน `config/mcp.json` แล้วผูกกับ agent ผ่าน `mcp:` |
+| MCP servers | ไม่มี | เพิ่มใน `config/mcp.json` (รูปแบบเดียวกับ `.mcp.json` ของ Claude Code: `{ "mcpServers": { "<name>": { … } } }`) แล้วผูกกับ agent ผ่าน `mcp:` ห้ามใช้ชื่อ `harness` หรือชื่อที่มี `__` เพราะทุก session อนุญาต `mcp__harness__*` ไว้แล้ว |
 | Theme | ตามระบบ | สลับ Midnight และ Daylight ได้ใน Settings |
 
 `config/models.yaml` (ราคา USD ต่อ 1M tokens แก้ได้เมื่อราคาเปลี่ยน):

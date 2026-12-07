@@ -6,6 +6,7 @@ import type { AppContext } from '../context.ts';
 import { HttpError } from '../http-error.ts';
 import { requireSession } from '../security/auth.ts';
 import { OllamaUnreachableError } from '../services/ollama.ts';
+import { agentRoutes } from './agents.ts';
 import { authRoutes } from './auth.ts';
 
 /** /api/* on the public port. Every route needs the session cookie unless config.public is set. */
@@ -17,6 +18,7 @@ export async function apiRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext
   });
 
   await app.register(authRoutes, { ctx });
+  await app.register(agentRoutes, { ctx });
 
   // --- tasks (read side; creating tasks starts in P1) -----------------------
   app.get('/tasks', async () => ({ tasks: ctx.tasks.list() }));

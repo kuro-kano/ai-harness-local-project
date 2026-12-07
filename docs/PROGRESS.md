@@ -11,8 +11,8 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 - [x] Step 3. Runner SessionService and the contract test with the real CLI
   - [x] The gateway waits for a silent Ollama longer than Claude Code does
   - [x] Once the contract test has run, update DESIGN.md with the real results: the D3 allowlist, the `/proc` measurement and the contract-test column of the SDK table. Replace every "not measured yet" note.
-- [ ] Step 4. AGENT.md loader and option mapping
-  - [ ] Ollama sessions, and only those, get `API_FORCE_IDLE_TIMEOUT=0` in their env. Test it for Ollama and for Claude in both auth modes.
+- [x] Step 4. AGENT.md loader and option mapping
+  - [x] Ollama sessions, and only those, get `API_FORCE_IDLE_TIMEOUT=0` in their env. Test it for Ollama and for Claude in both auth modes.
 - [ ] Step 5. Session core
   - [ ] `suppressAlwaysAllowRule`: store the card with `alwaysRules: null`. `POST /api/approvals/:id` with `allow_always` answers 400 `always_not_allowed`, and the fallback rule (exact Bash command or tool name) is never built for it.
   - [ ] Approval test for that case, with and without SDK suggestions, for Bash and another tool: 400, the card still pending, no `permission_rules` row, nothing sent to the runner; `allow_once` and `deny` still work.
@@ -21,18 +21,25 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 - [ ] Step 8. UI
   - [ ] Approval card: no "always" button when `alwaysRules` is null; with `defaultToNo`, Deny has the focus and Ctrl+Enter does not approve. Test both.
 - [ ] Step 9. CSP, Docker and final check
+- [ ] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
+  - [ ] Pass `CLAUDE_CODE_OAUTH_TOKEN` and `RUNNER_SECRET` by file descriptor: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` through the SDK's `spawnClaudeCodeProcess`, plus a start wrapper for the runner. Never through `CLAUDE_BG_AUTH_SNAPSHOT_PATH`.
+  - [ ] Run the `/proc` contract tests again.
 
 After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file is updated, and the step is committed on `phase-1` (only its files, never `.env`, nothing pushed).
 
 ## Now
 
 - In progress: none.
-- Next: step 4 (AGENT.md loader and option mapping).
+- Next: step 5 (session core).
 
 ## Stop points
 
 - Any SDK upgrade: if the CLI in gateway mode requests a path outside the D3 allowlist (the contract test fails), stop and tell the user before choosing what to do. With 0.3.337 it does not.
 - Any step: if a library's real API disagrees with DESIGN.md, stop and tell the user.
+
+## Notes for later phases
+
+- P5, before re-enabling `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`: check whether the SDK's own `sandbox` option gives bubblewrap isolation without forcing permission mode `default`, and show the user both choices.
 
 ## Log
 
@@ -114,3 +121,29 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The SDK's `getOAuthToken` callback: never called. It is not in the types, and the CLI accepts it only from Anthropic's own apps.
   - The runner process has its own copy of both secrets in its environ. An `exec` wrapper that moved a fake secret to a descriptor cleared it in the runner image.
   - Reading the memory of the `claude` process was refused on this machine (`ptrace_scope` is 1); that is a kernel setting, not something the harness controls.
+
+### Step 4
+- Files, app: `src/agents/parse.ts`, `src/agents/service.ts`, `src/agents/seed.ts`, `src/agents/watcher.ts`, `src/sessions/config-builder.ts`, `src/services/mcp.ts`, `src/routes/agents.ts` (new); `assets/agents/<name>/AGENT.md` for the seven agents (new); `src/context.ts`, `src/harness.ts`, `src/routes/api.ts`, `package.json` (gray-matter); tests `agents.test.ts`, `config-builder.test.ts` (new).
+- Files, other: shared `src/agent.ts` (a clearer message for `tools`); runner `test/query-options.test.ts` (the idle timeout reaches the CLI); `pnpm-lock.yaml`; `docs/DESIGN.md` (the format of `mcp.json`, and rules are merged on every start).
+- Tests: typecheck, lint and build pass; 396 tests pass. The app image was built and run with temporary folders: it seeds the agents, and edits on the host reach the watcher through the bind mount. Nothing has run against the real Anthropic API or a real Ollama.
+- `API_FORCE_IDLE_TIMEOUT=0` is set for Ollama sessions in both auth modes, and for Claude in neither.
+- Checked by hand with the real CLI and the fake API (SDK 0.3.337), no test kept:
+  - In `dontAsk`, Read, Glob and Grep work inside the workspace without a rule. So only `researcher`, whose list is in DESIGN.md, has them in `allow`.
+  - `Read` or `Write` in `allow` also covers paths outside the workspace. `Edit(./**)` lets Write work inside the workspace only; `Write(./**)` does nothing.
+  - `Bash(git diff *)` and `Bash(npm test *)` also match the bare commands.
+  - AskUserQuestion always reaches `canUseTool` in `default`, even when a rule allows it, and is always refused in `dontAsk`.
+  - In plan mode WebFetch is missing when Claude Code cannot read `/api/claude_code/policy_limits`. The contract test's fake API has no such path, so its plan sessions have no WebFetch.
+- Decisions made on the way:
+  - The snapshot leaves out `permission_rules`. `buildSessionConfig()` merges the current ones on every start and resume, so a removed rule does not live on in old sessions.
+  - `mcp.json` has the format of Claude Code's `.mcp.json`. The name `harness` and names with `__` are refused, because `mcp__harness__*` is allowed in every session. Errors never quote the file.
+  - Worker sessions deny AskUserQuestion and Ollama sessions deny WebSearch, which also takes them out of the `claude_code` preset.
+  - `allow` lists that DESIGN.md does not give: `assistant` has WebSearch only, so WebFetch asks; `local-helper` has `Edit(./**)`.
+  - A model or MCP server that is missing is a warning on the Agents page and stops a new session (400 `agent_not_ready`).
+  - The front matter is parsed with the `yaml` package inside gray-matter, for line numbers. Any other language after `---` is refused before gray-matter sees it.
+- Left for step 5:
+  - `GATEWAY_URL` in `config.ts`.
+  - A new session: `agents.forSession()`, then `buildSnapshot()`. Every start: `mcp.pick(snapshot.mcp)`, then `buildSessionConfig()`. Store the `auth` it returns in `config_json`.
+- Known limits:
+  - `researcher` can read and write outside its workspace without asking, because its `allow` list in DESIGN.md has plain `Read` and `Write`. The P5 `PreToolUse` hook closes this. Open question to the user: narrow the list now?
+  - On a new install the agents are seeded before the wizard runs, so `local-helper` keeps a placeholder model and a warning until its AGENT.md is edited.
+  - A main agent in `dontAsk` cannot ask the user questions. None of the seeded ones is.

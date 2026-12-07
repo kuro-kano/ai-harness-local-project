@@ -68,8 +68,13 @@ describe('buildQueryOptions', () => {
     expect(build({ auth: 'gateway', env: GATEWAY }).env).toEqual({ PATH: '/usr/bin', CLAUDE_CONFIG_DIR: '/sessions', ...GATEWAY });
   });
 
-  it('ollama: also passes the three model variables', () => {
-    const models = { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'm', ANTHROPIC_DEFAULT_SONNET_MODEL: 'm', ANTHROPIC_DEFAULT_OPUS_MODEL: 'm' };
+  it('ollama: also passes the three model variables and the idle timeout', () => {
+    const models = {
+      API_FORCE_IDLE_TIMEOUT: '0',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'm',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'm',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'm',
+    };
     expect(build({ auth: 'gateway', model: 'ollama:m', env: { ...GATEWAY, ...models } }).env).toMatchObject({ ...GATEWAY, ...models });
   });
 

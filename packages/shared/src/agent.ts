@@ -20,7 +20,7 @@ export const AgentFrontmatter = z
     model: z.string().min(1),
     effort: Effort.optional(),
     system_prompt: SystemPromptKind,
-    tools: z.union([z.literal('claude_code'), z.array(z.string().min(1))]),
+    tools: z.union([z.literal('claude_code'), z.array(z.string().min(1))], 'must be claude_code or a list of tool names'),
     allow: z.array(z.string().min(1)).default([]),
     deny: z.array(z.string().min(1)).default([]),
     permission_mode: PermissionMode,
