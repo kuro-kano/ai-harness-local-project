@@ -28,6 +28,11 @@
   --warn: #f2b33d;
   --err: #ff6b6b;
   --done: #6c7a8c;
+  --tool-active: var(--accent);
+  --diff-add-bg: color-mix(in srgb, var(--ok) 10%, transparent);
+  --diff-del-bg: color-mix(in srgb, var(--err) 10%, transparent);
+  --diff-add-sign: var(--ok);
+  --diff-del-sign: var(--err);
   --glow: 6px;
   color-scheme: dark;
 }
@@ -54,6 +59,13 @@
   --warn: #c98500;
   --err: #e03e45;
   --done: #8792a2;
+  /* --accent has 4.29:1 on --track here, below 4.5. */
+  --tool-active: var(--accent-hover);
+  --diff-add-bg: color-mix(in srgb, var(--ok) 12%, transparent);
+  --diff-del-bg: color-mix(in srgb, var(--err) 12%, transparent);
+  /* Plain --ok has 2.69:1 on its line, below 3. */
+  --diff-add-sign: color-mix(in srgb, var(--ok) 85%, var(--ink));
+  --diff-del-sign: var(--err);
   --glow: 0px;
   color-scheme: light;
 }
@@ -79,6 +91,11 @@
   --color-warn: var(--warn);
   --color-err: var(--err);
   --color-done: var(--done);
+  --color-tool-active: var(--tool-active);
+  --color-diff-add-bg: var(--diff-add-bg);
+  --color-diff-del-bg: var(--diff-del-bg);
+  --color-diff-add-sign: var(--diff-add-sign);
+  --color-diff-del-sign: var(--diff-del-sign);
 
   --font-sans: 'IBM Plex Sans', 'IBM Plex Sans Thai', system-ui, sans-serif;
   --font-condensed: 'IBM Plex Sans Condensed', 'IBM Plex Sans Thai', sans-serif;

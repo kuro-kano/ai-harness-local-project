@@ -59,14 +59,21 @@ export const TOOL_RESULT_MAX_BYTES = 32 * 1024;
 export function storedMessage(message: SdkMessage): unknown {
   if (message.type !== 'user') return message;
   const { tool_use_result: structured, ...rest } = message as SdkMessage & { tool_use_result?: unknown };
-  // The same result again as data, for example a file before and after an edit.
-  const keep = structured !== undefined && size(structured) <= TOOL_RESULT_MAX_BYTES;
+  // The same result again as data. The transcript shows the patch of an edit from it.
+  const kept = [structured, withoutFiles(structured)].find((data) => data !== undefined && size(data) <= TOOL_RESULT_MAX_BYTES);
   const inner = isRecord(message.message) ? message.message : null;
   return {
     ...rest,
-    ...(keep && { tool_use_result: structured }),
+    ...(kept !== undefined && { tool_use_result: kept }),
     ...(inner && Array.isArray(inner.content) && { message: { ...inner, content: inner.content.map(cutToolResult) } }),
   };
+}
+
+/** The result of an edit without the whole file before and after it, so that the patch of a large file still fits. */
+function withoutFiles(structured: unknown): unknown {
+  if (!isRecord(structured) || !('structuredPatch' in structured || 'notebook_path' in structured)) return undefined;
+  const { content: _content, originalFile: _originalFile, original_file: _before, updated_file: _after, ...rest } = structured;
+  return rest;
 }
 
 const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? '');

@@ -13,7 +13,8 @@ export type ToolItem = Base & {
   toolUseId: string;
   name: string;
   input: Record<string, unknown>;
-  result: { text: string; isError: boolean } | null;
+  /** `output` is the result as data (`tool_use_result`), when app stored it. Its shape depends on the tool. */
+  result: { text: string; isError: boolean; output?: unknown } | null;
   /** Its card closed without an answer. */
   notRun: boolean;
 };
@@ -114,8 +115,11 @@ function addEvent(t: Transcript, { seq, type, payload, createdAt: at }: SessionE
     return;
   }
   if (type === 'user') {
-    for (const block of blocksOf(payload.message)) {
-      if (block.type === 'tool_result') updateTool(t, str(block.tool_use_id), { result: { text: resultText(block.content), isError: block.is_error === true } });
+    const blocks = blocksOf(payload.message);
+    // It belongs to the message, and the SDK sends one message per result.
+    const output = blocks.filter((b) => b.type === 'tool_result').length === 1 ? payload.tool_use_result : undefined;
+    for (const block of blocks) {
+      if (block.type === 'tool_result') updateTool(t, str(block.tool_use_id), { result: { text: resultText(block.content), isError: block.is_error === true, output } });
       else if (str(block.text).startsWith('[Request interrupted by user')) t.items.push({ kind: 'note', key, at, note: 'stopped' });
     }
     return;

@@ -108,7 +108,7 @@ describe('approval card', () => {
   it('shows where a call leaves the workspace and what a file card changes', async () => {
     const input = { file_path: '/workspaces/other/a.txt', old_string: 'old line', new_string: 'new line' };
     const { tray } = await show([toolCard({ toolName: 'Edit', input, blockedPath: '/workspaces/other/a.txt', alwaysRules: null })]);
-    expect(tray.getByRole('article', { name: 'main coder ขอแก้ไฟล์' })).toHaveTextContent(/− old line\+ new line.*นอก workspace: \/workspaces\/other\/a.txt/);
+    expect(tray.getByRole('article', { name: 'main coder ขอแก้ไฟล์' })).toHaveTextContent(/-old line \+new line.*นอก workspace: \/workspaces\/other\/a.txt/);
   });
 
   it('says why an answer was refused and lets the user try again', async () => {

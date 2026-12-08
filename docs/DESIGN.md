@@ -356,13 +356,22 @@ Task view:
 - **Rail ซ้าย**: ปุ่มงานใหม่ งานล่าสุดอยู่บน แต่ละงานมีไฟสถานะและบรรทัดสถานะ ล่างสุดคือ Agents, Usage, Settings, meter ตามโหมด auth (โหมด subscription: การใช้ limit 5 ชั่วโมงและรายสัปดาห์ · โหมด API key: ค่าใช้จ่ายวันนี้เทียบ budget ต่อวัน) และสถานะ Claude กับ Ollama
 - **หัวงาน**: ชื่องาน คำขอแบบย่อ workspace ค่าใช้จ่ายของงานเทียบ budget และปุ่มหยุดงาน
 - **Session line**: แถวบนสุดวาด Planner → main → workers แต่ละ node มีไฟสถานะและบรรทัดสถานะ เส้นประคือยังไม่เริ่ม กด node เพื่อเปิด transcript และรายละเอียดของ session นั้น
-- **Transcript**: ข้อความ stream แบบ real-time, tool call เป็นแถวบรรทัดเดียว (`Read src/auth.ts`, `Bash npm test`) กดเพื่อดู input และ output, แถวมีกรอบ `--line` และชื่อ tool ตัวหนา ตอน hover หรือ focus ด้วยคีย์บอร์ดพื้นเป็น `--track` กรอบเป็น `--line-strong` (อย่างน้อย 3:1 กับ `--surface`) และกรอบนี้ค้างไว้ขณะเปิดอยู่, จุดสีขึ้นเฉพาะแถวที่รอคุณหรือ error, mailbox (prompt จาก parent, progress, report) เป็นแถวตามเวลา
+- **Transcript**: ข้อความ stream แบบ real-time, tool call เป็นแถวบรรทัดเดียว (`Read src/auth.ts`, `Bash npm test`) กดเพื่อดู input และ output, แถวมีกรอบ `--line` ตอน hover, focus ด้วยคีย์บอร์ด หรือเปิดอยู่ พื้นเป็น `--track` และกรอบเป็น `--line-strong` (อย่างน้อย 3:1 กับ `--surface`), icon และชื่อ tool เป็นสี `--accent` (ดู "แถว tool และ diff"), จุดสีขึ้นเฉพาะแถวที่รอคุณหรือ error, mailbox (prompt จาก parent, progress, report) เป็นแถวตามเวลา
 - **การ์ด**: Plan, Plan delta, Approval, Question, Budget และ Error ใช้ component เดียวกัน การ์ดที่รอคุณเกาะเหนือช่องพิมพ์จึงเห็นได้จากทุก session ส่วน Plan อยู่กลางหน้าระหว่างวางแผน และ Worker report อยู่ใน transcript ของ parent
 - **ช่องพิมพ์**: ส่งถึง session ที่เลือกใน session line ค่าเริ่มต้นคือ main ส่งถึง session ที่จบแล้วจะ resume session นั้น ระหว่างมีแผนรอยืนยันจะส่งถึง Planner `Enter` ส่ง `Shift+Enter` ขึ้นบรรทัดใหม่ และ `Enter` ระหว่างที่ IME กำลังประกอบคำไม่ส่ง
 - **แถบสถานะ**: หนึ่งบรรทัดชิดขวาเหนือช่องพิมพ์ "● session · model · effort · context N%" พร้อมปุ่ม ⋯ (context เป็น "—" จนถึง P4)
 - **รายละเอียด session**: ปุ่ม ⋯ เปิด popover ขึ้นด้านบน ปิดด้วย `Esc` หรือกดข้างนอก มี model กับ effort ในบรรทัดเดียว, context meter (compact ที่ 200K ว่างไว้จนถึง P4), ไฟล์ที่แก้ (diff จาก input ของ Edit/Write ซ่อนเมื่อไม่มี), permission mode, tools (พับเป็น "Tools N ▾") และปุ่มหยุดหรือทำต่อ แถบ budget ขึ้นเมื่อ session ใช้ไปตั้งแต่ 80% ของ budget เท่านั้น ระหว่างวางแผนแถบและ popover เป็นของ Planner และมีประวัติแผน
 - **แจ้งเตือน**: badge ที่ title ของ tab และ browser notification เมื่อมีการ์ดรอ หรือ task จบ
 - **Keyboard**: `Ctrl+K` command palette, `Ctrl+Enter` = ปุ่มหลักของสิ่งที่ focus อยู่ (ยืนยันแผนในการ์ด, เริ่มงานในหน้า New task, ส่งข้อความในช่องพิมพ์ซึ่งใช้ `Enter` อย่างเดียวก็ได้) ยกเว้นการ์ด approval ที่เป็น `defaultToNo`
+
+แถว tool และ diff:
+
+- **Icon ตามชนิดของ tool** (lucide 14 px): Read, Glob, Grep = `Search` · Write, Edit, MultiEdit, NotebookEdit = `FilePen` · Bash = `Terminal` · WebSearch, WebFetch = `Globe` · `mcp__*` = `Plug` · นอกนั้น = `Wrench`
+- **ชื่อ tool**: `--accent` สีเดียวทุก tool น้ำหนัก 500 ไม่ขีดเส้นใต้ icon กับชื่ออยู่ในช่องกว้างคงที่ ไฟล์หรือคำสั่งจึงเริ่มตรงกันทุกแถว ชื่อที่ยาวเกินถูกตัดและดูชื่อเต็มได้จาก tooltip บนพื้น `--track` ใช้ `--tool-active` ซึ่งใน Daylight คือ `--accent-hover` เพราะ `--accent` ได้แค่ 4.29:1
+- **Diff**: บรรทัดที่เพิ่มมี "+" และพื้น `--diff-add-bg` บรรทัดที่ลบมี "-" และพื้น `--diff-del-bg` ตัวอักษรเป็น `--ink` บรรทัดที่ไม่เปลี่ยนเป็น `--muted` ไม่มีพื้น หัว hunk (`@@`) เป็น `--muted` ตัวเล็ก แสดงเมื่อมีมากกว่าหนึ่ง hunk เครื่องหมายอยู่ในช่องของตัวเองและไม่ติดไปตอน copy
+- **ไฟล์ใหม่**: ทุกบรรทัดมี "+" แต่ไม่มีพื้นสี
+- **ที่มาของ diff**: `tool_use_result` ของ SDK (contract test ตรวจกับ CLI จริง) Edit และ Write ที่เขียนทับใช้ `structuredPatch` ส่วน NotebookEdit เทียบ `old_source` กับ source ใหม่ ก่อนมีผลลัพธ์ (การ์ด approval, กำลังรัน, ผิดพลาด) Edit เทียบ `old_string` กับ `new_string` และ Write ที่ไม่มีเนื้อหาเดิมให้เทียบแสดงแบบไฟล์ใหม่
+- การ์ด approval และรายการไฟล์ที่แก้ใน popover ใช้ diff แบบเดียวกัน
 
 ไฟสถานะใช้ความหมายสีตาม IEC 60073 และมีข้อความกำกับเสมอ:
 
@@ -401,7 +410,8 @@ Task view:
 | Daylight | `--surface` #FFFFFF, `--rail` #EEF2F7, `--sunken` #F6F8FB, `--code` #F1F4F8, `--track` #E8EDF3, `--hair` #E3E8EF, `--line` #CDD5E0, `--line-strong` #8792A2, `--ink` #142033, `--muted` #566173 |
 | สีสถานะ | Midnight: `--accent` #6A9BFF, `--ok` #34D07F, `--warn` #F2B33D, `--err` #FF6B6B, `--done` #6C7A8C; Daylight: `--accent` #2962F5, `--ok` #12A150, `--warn` #C98500, `--err` #E03E45, `--done` #8792A2 |
 | ปุ่ม | ปุ่มที่ตอบสิ่งที่รอคุณ (ยืนยันแผน, อนุญาต) ใช้ `--accent-strong` #2962F5 กับตัวอักษรขาวทั้งสองโหมด ปุ่มหลักอื่นใช้พื้น `--ink` กับตัวอักษร `--on-ink` |
-| กติกาสี | น้ำเงินใช้กับสิ่งที่รอคุณเท่านั้น สีสถานะไม่ใช้กับข้อความหรือกราฟ กราฟใช้ `--ink` และ `--line-strong` |
+| สี diff | `--diff-add-bg` และ `--diff-del-bg` = `--ok` และ `--err` ที่ 10% ใน Midnight, 12% ใน Daylight; `--diff-add-sign` = `--ok` (Daylight ผสม `--ink` 15% เพราะ `--ok` ล้วนได้ไม่ถึง 3:1), `--diff-del-sign` = `--err` |
+| กติกาสี | น้ำเงินใช้กับสิ่งที่รอคุณ, ลิงก์ และชื่อ tool ใน transcript เขียวและแดงใช้กับไฟสถานะและ diff สีสถานะไม่ใช้กับข้อความหรือกราฟ (ยกเว้นเครื่องหมาย + และ - ของ diff) กราฟใช้ `--ink` และ `--line-strong` |
 | ฟอนต์ | IBM Plex Sans + IBM Plex Sans Thai (ข้อความ), IBM Plex Sans Condensed (ชื่องานและตัวเลขใหญ่), IBM Plex Mono (code, path, prompt) ผ่าน `@fontsource` ใช้ได้โดยไม่ต้องต่อเน็ต |
 | ขนาดตัวอักษร | 32 ชื่องาน, 18 หัวการ์ด, 16 ข้อความ, 14 UI, 13 ข้อความรอง, line-height 1.55 ถึง 1.65 สำหรับภาษาไทย |
 | Spacing / radius | grid 4/8 px, radius 8 (ปุ่มและช่องกรอก), 10 (node), 12 (การ์ด), เป้ากดอย่างน้อย 44 px |
@@ -423,7 +433,7 @@ Task view:
 | `planner_turns` | id, task\_id, role (user/assistant), content, plan\_id, created\_at |
 | `plans` | id, task\_id, version, json, edited\_json, status (proposed/approved/superseded/cancelled), created\_at |
 | `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama/mock: mock ใช้ใน test เท่านั้น), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash, config\_json (SessionConfig ตอนเริ่ม ไม่มี env และ token เก็บ MCP server แค่ชื่อ), created\_at |
-| `events` | id, session\_id, seq, type, payload\_json, created\_at (SDK message ที่ normalize แล้ว ไม่เก็บ delta ผลลัพธ์ของ tool ตัดที่ 32 KB) |
+| `events` | id, session\_id, seq, type, payload\_json, created\_at (SDK message ที่ normalize แล้ว ไม่เก็บ delta ผลลัพธ์ของ tool ตัดที่ 32 KB `tool_use_result` ที่ใหญ่กว่านั้นไม่เก็บ ยกเว้นของการแก้ไฟล์ที่ตัดเนื้อหาทั้งไฟล์ออกแล้วเหลือ patch ไม่เกิน 32 KB) |
 | `mailbox` | id, task\_id, from\_session, to\_session, type (brief/instruction/report/question/answer/approval\_result), body\_json, created\_at, delivered\_at |
 | `approvals` | id, session\_id, kind (tool/question/plan\_delta/budget), request\_json, decision\_json, created\_at, decided\_at |
 | `permission_rules` | id, agent, rule, decision (allow/deny), created\_at |

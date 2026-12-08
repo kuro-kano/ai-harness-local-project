@@ -1,3 +1,5 @@
+import { FilePen, Globe, Plug, Search, Terminal, Wrench } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import type { ToolItem, TranscriptItem } from './transcript.ts';
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -8,6 +10,7 @@ export function toolArg(name: string, input: Record<string, unknown>, cwd = ''):
     case 'Read':
     case 'Write':
     case 'Edit':
+    case 'MultiEdit':
       return relative(str(input.file_path), cwd);
     case 'NotebookEdit':
       return relative(str(input.notebook_path), cwd);
@@ -27,6 +30,7 @@ const ASKS: Record<string, string> = {
   Bash: 'ขอรันคำสั่ง',
   Write: 'ขอเขียนไฟล์',
   Edit: 'ขอแก้ไฟล์',
+  MultiEdit: 'ขอแก้ไฟล์',
   NotebookEdit: 'ขอแก้ notebook',
   Read: 'ขออ่านไฟล์',
   Glob: 'ขอค้นชื่อไฟล์',
@@ -36,27 +40,90 @@ const ASKS: Record<string, string> = {
 };
 export const askText = (toolName: string) => ASKS[toolName] ?? `ขอใช้ ${toolName}`;
 
-export type Change = { removed: string[]; added: string[] };
+const ICONS: Record<string, LucideIcon> = {
+  Read: Search,
+  Glob: Search,
+  Grep: Search,
+  Write: FilePen,
+  Edit: FilePen,
+  MultiEdit: FilePen,
+  NotebookEdit: FilePen,
+  Bash: Terminal,
+  WebSearch: Globe,
+  WebFetch: Globe,
+};
+export const toolIcon = (name: string): LucideIcon => (name.startsWith('mcp__') ? Plug : ((Object.hasOwn(ICONS, name) && ICONS[name]) || Wrench));
 
+/** `hunk` is any line about the diff itself: @@ ... @@, or the missing newline at the end of a file. */
+export type DiffLine = { type: 'add' | 'del' | 'context' | 'hunk'; text: string };
+/** `isNew`: the whole text is new as far as anyone knows, so there is nothing to compare it with. */
+export type Change = { lines: DiffLine[]; isNew: boolean };
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const lines = (text: string) => (text === '' ? [] : text.replace(/\n$/, '').split('\n'));
+const typed = (type: DiffLine['type'], texts: string[]): DiffLine[] => texts.map((text) => ({ type, text }));
 
-/** What an Edit, Write or NotebookEdit call changes, from its input. Null for other tools. */
-export function changeOf(name: string, input: Record<string, unknown>): Change | null {
-  if (name === 'Write') return { removed: [], added: lines(str(input.content)) };
-  if (name === 'NotebookEdit') return { removed: [], added: lines(str(input.new_source)) };
-  if (name !== 'Edit') return null;
-  const removed = lines(str(input.old_string));
-  const added = lines(str(input.new_string));
-  // The agent quotes unchanged lines around an edit to make it unique.
-  while (removed.length > 0 && added.length > 0 && removed[0] === added[0]) {
-    removed.shift();
-    added.shift();
+const PATCH_SIGNS: Record<string, DiffLine['type']> = { '+': 'add', '-': 'del', '\\': 'hunk' };
+
+/** The SDK's `structuredPatch`. The position of a hunk only matters when there are several. */
+function patchLines(patch: unknown): DiffLine[] {
+  const hunks = Array.isArray(patch) ? patch.filter(isRecord) : [];
+  return hunks.flatMap((hunk) => {
+    const header = `@@ -${Number(hunk.oldStart)},${Number(hunk.oldLines)} +${Number(hunk.newStart)},${Number(hunk.newLines)} @@`;
+    const body = (Array.isArray(hunk.lines) ? hunk.lines : []).map(str).map((line): DiffLine => {
+      const type = PATCH_SIGNS[line.charAt(0)] ?? 'context';
+      return { type, text: type === 'hunk' ? line : line.slice(1) };
+    });
+    return hunks.length > 1 ? [...typed('hunk', [header]), ...body] : body;
+  });
+}
+
+/** Old and new text without a patch: what they share at the start and the end is context. */
+function compare(before: string, after: string): DiffLine[] {
+  const removed = lines(before);
+  const added = lines(after);
+  const most = Math.min(removed.length, added.length);
+  let head = 0;
+  while (head < most && removed[head] === added[head]) head++;
+  let tail = 0;
+  while (tail < most - head && removed.at(-1 - tail) === added.at(-1 - tail)) tail++;
+  return [
+    ...typed('context', removed.slice(0, head)),
+    ...typed('del', removed.slice(head, removed.length - tail)),
+    ...typed('add', added.slice(head, added.length - tail)),
+    ...typed('context', added.slice(added.length - tail)),
+  ];
+}
+
+/**
+ * What an Edit, Write or NotebookEdit call changes; null for other tools. From the result as data
+ * once there is one, and before that (a card, a running or failed call) from the input.
+ */
+export function changeOf(name: string, input: Record<string, unknown>, result?: unknown): Change | null {
+  const output = isRecord(result) ? result : {};
+  if (name === 'Write' || name === 'Edit' || name === 'MultiEdit') {
+    const patch = patchLines(output.structuredPatch);
+    if (patch.length > 0) return { lines: patch, isNew: false };
   }
-  while (removed.length > 0 && added.length > 0 && removed.at(-1) === added.at(-1)) {
-    removed.pop();
-    added.pop();
+  switch (name) {
+    case 'Write':
+      // Overwritten with the same text.
+      if (output.originalFile === input.content) return { lines: typed('context', lines(str(input.content))), isNew: false };
+      // Created, or overwritten without the old content: not run yet, or too large for a patch.
+      return { lines: typed('add', lines(str(input.content))), isNew: true };
+    case 'Edit':
+      return { lines: compare(str(input.old_string), str(input.new_string)), isNew: false };
+    case 'MultiEdit':
+      return { lines: (Array.isArray(input.edits) ? input.edits : []).filter(isRecord).flatMap((e) => compare(str(e.old_string), str(e.new_string))), isNew: false };
+    case 'NotebookEdit': {
+      const source = input.edit_mode === 'delete' ? '' : str(input.new_source);
+      if (typeof output.old_source === 'string') return { lines: compare(output.old_source, source), isNew: false };
+      if (input.edit_mode === 'delete') return null;
+      return { lines: typed('add', lines(source)), isNew: input.edit_mode !== 'insert' };
+    }
+    default:
+      return null;
   }
-  return { removed, added };
 }
 
 export type ChangedFile = { path: string; changes: (Change & { key: string })[] };
@@ -66,7 +133,7 @@ export function changedFiles(items: readonly TranscriptItem[], cwd = ''): Change
   const files = new Map<string, ChangedFile>();
   for (const item of items) {
     if (item.kind !== 'tool' || !item.result || item.result.isError) continue;
-    const change = changeOf(item.name, item.input);
+    const change = changeOf(item.name, item.input, item.result.output);
     if (!change) continue;
     const path = toolArg(item.name, item.input, cwd);
     const file = files.get(path) ?? { path, changes: [] };

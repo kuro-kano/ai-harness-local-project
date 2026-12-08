@@ -1,6 +1,6 @@
 import { ChevronRight } from 'lucide-react';
-import { memo, useId, useState } from 'react';
-import { changeOf, outcomeText, toolArg } from '@/lib/tools.ts';
+import { createElement, memo, useId, useState } from 'react';
+import { changeOf, outcomeText, toolArg, toolIcon } from '@/lib/tools.ts';
 import type { ToolItem } from '@/lib/transcript.ts';
 import { cn } from '@/lib/utils.ts';
 import { ChangeView } from './change-view.tsx';
@@ -23,10 +23,16 @@ export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { 
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
-        className="group flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border border-line bg-transparent px-2.5 py-0 text-left text-small text-muted transition-colors hover:border-line-strong hover:bg-track focus-visible:border-line-strong focus-visible:bg-track aria-expanded:border-line-strong"
+        className="group flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border border-line bg-transparent px-2.5 py-0 text-left text-small text-muted transition-colors hover:border-line-strong hover:bg-track focus-visible:border-line-strong focus-visible:bg-track aria-expanded:border-line-strong aria-expanded:bg-track"
       >
         {waiting || failed ? <Lamp small lamp={waiting ? 'need' : 'err'} /> : <span aria-hidden="true" className="size-2 flex-none" />}
-        <span className="min-w-20 flex-none font-semibold text-ink">{item.name}</span>
+        {/* A fixed width, so that the targets of all rows line up. */}
+        <span className="flex w-34 flex-none items-center gap-1.5 font-medium text-accent transition-colors group-hover:text-tool-active group-focus-visible:text-tool-active group-aria-expanded:text-tool-active">
+          {createElement(toolIcon(item.name), { 'aria-hidden': true, className: 'size-3.5 flex-none' })}
+          <span className="min-w-0 truncate" title={item.name}>
+            {item.name}
+          </span>
+        </span>
         <code className="min-w-0 truncate font-mono text-ink">{toolArg(item.name, item.input, cwd)}</code>
         <span className="ml-auto max-w-[45%] flex-none truncate pl-3">
           {failed ? <span className="sr-only">ผิดพลาด: </span> : null}
@@ -36,7 +42,7 @@ export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { 
       </button>
       {open ? (
         <div id={id} className="flex flex-col gap-2 py-2 pl-[29px]">
-          <ToolInput name={item.name} input={item.input} />
+          <ToolInput name={item.name} input={item.input} output={item.result?.output} />
           {item.result ? (
             <div>
               <p className="m-0 mb-1 text-small text-muted">ผลลัพธ์</p>
@@ -52,8 +58,8 @@ export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { 
 });
 
 /** The whole input of a call: the command, the changed lines, or JSON. */
-export function ToolInput({ name, input }: { name: string; input: Record<string, unknown> }) {
-  const change = changeOf(name, input);
+export function ToolInput({ name, input, output }: { name: string; input: Record<string, unknown>; output?: unknown }) {
+  const change = changeOf(name, input, output);
   if (change) {
     return (
       <div className="flex min-w-0 flex-col gap-1.5">

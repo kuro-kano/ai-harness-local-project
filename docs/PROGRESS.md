@@ -32,6 +32,7 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
   - [x] Changes from the user's UI test: $5 budgets, status strip instead of the right panel, Enter sends, Harness text in the system prompt
   - [x] Definition of done a to i, run by the user: all passed (reported 2026-12-08)
 - [x] Step 9 follow-up, asked for by the user before step 10: contrast of the tool rows, and a backlog item for prompt history (docs only)
+- [x] Second step 9 follow-up, asked for by the user before step 10: tool icons and names in the accent colour, and diff colours
 - [ ] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
   - [ ] Pass `CLAUDE_CODE_OAUTH_TOKEN` and `RUNNER_SECRET` by file descriptor: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` through the SDK's `spawnClaudeCodeProcess`, plus a start wrapper for the runner. Never through `CLAUDE_BG_AUTH_SNAPSHOT_PATH`.
   - [ ] Run the `/proc` contract tests a second time, to show that the change worked. The first run was in step 3; its results are in that step's log and show both secrets.
@@ -341,3 +342,24 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - "ผลลัพธ์" 6.88 / 6.26, the path line 15.16 / 16.35, tool name and target on hover 12.64 / 13.89.
   - With `prefers-reduced-motion` there is no transition. No CSP violation.
 - Tests: typecheck, lint and build pass; 690 tests pass. No test was added: jsdom does not compute these styles.
+
+### Second step 9 follow-up: tool names and diffs
+- Files, web: `src/components/tool-row.tsx`, `change-view.tsx`, `src/lib/tools.ts`, `src/lib/transcript.ts`, `src/styles.css`; tests `change-view` (new), `transcript`, `cards`.
+- Files, other: app `src/sessions/messages.ts` and `test/session-messages.test.ts`; runner `test/contract.test.ts`; `docs/DESIGN.md`.
+- Where a diff comes from, checked with the real CLI (new contract test):
+  - Edit: `structuredPatch` of `tool_use_result`. Without a result (approval card, running, failed): `old_string` and `new_string`.
+  - Write: `structuredPatch` when it overwrote a file. A created file has an empty patch and is shown from its input. An overwrite without a patch or old content looks like a new file, also on the approval card.
+  - NotebookEdit: `old_source` against the new source.
+  - MultiEdit: not in SDK 0.3.337. It is handled like Edit in case it comes back; only unit tests cover it.
+  - No library was needed.
+- App dropped `tool_use_result` above 32 KB, and it holds the whole old file. For edits it now drops only the file contents, so the patch of a large file is kept. Results stored before this stay as they are.
+- Measured in headless Chromium on the production build, dark / light:
+  - Tool name on `--surface` 6.58 / 5.05, on `--track` 5.49 / 5.76. Light uses `--accent-hover` there, `--accent` has 4.29.
+  - `--ink` on the added line 11.02 / 13.04, on the removed line 11.64 / 12.63.
+  - "+" on its line 6.48 / 3.35, "-" on its line 4.94 / 3.28. Light "+" is `--ok` with 15% `--ink`; plain `--ok` has 2.69, and 3.05 without any tint.
+- Found in the browser and fixed: a copy lost the empty lines. A real copy and paste now gives the code with its empty lines and without signs or hunk headers.
+- Decisions made on the way:
+  - An open row has the `--track` background too; after 1b9daac it had only the border.
+  - `ChangeView` is shared, so the approval card and the file list behind ⋯ show the same diff.
+  - The name column is 136 px wide. Long names (`mcp__harness__spawn_worker`) are cut; the tooltip has the whole name.
+- Tests: typecheck, lint, build and `docker compose build` pass; 707 tests pass, 34 of them contract tests.

@@ -1,22 +1,40 @@
-import type { Change } from '@/lib/tools.ts';
+import type { Change, DiffLine } from '@/lib/tools.ts';
+import { cn } from '@/lib/utils.ts';
 
-/** Removed and added lines. Told apart by − and +, because status colours stay off text. */
-export function ChangeView({ removed, added }: Change) {
+const SIGN: Record<DiffLine['type'], string> = { add: '+', del: '-', context: '', hunk: '' };
+
+/**
+ * A diff: the signs carry the meaning, the soft background only helps the eye. A new file has no
+ * background, or it would be one green block. Signs and hunk lines are not copied with the code.
+ */
+export function ChangeView({ lines, isNew }: Change) {
   return (
-    <pre tabIndex={0} className="code-block max-h-80 overflow-y-auto">
-      {removed.map((line, i) => (
-        <span key={`-${i}`} className="block text-muted">
-          − {line}
-        </span>
-      ))}
-      {added.map((line, i) => (
-        <span key={`+${i}`} className="block">
-          + {line}
-        </span>
-      ))}
+    <pre tabIndex={0} className="code-block max-h-80 overflow-y-auto px-0">
+      {/* As wide as the longest line, so that the background of every line reaches the end. */}
+      <code className="block w-max min-w-full font-mono">
+        {lines.map(({ type, text }, i) => (
+          <span
+            key={i}
+            data-line={type}
+            className={cn(
+              'block px-3.5 text-ink',
+              type === 'add' && !isNew && 'bg-diff-add-bg',
+              type === 'del' && 'bg-diff-del-bg',
+              type === 'context' && 'text-muted',
+              type === 'hunk' && 'text-[12px] text-muted select-none',
+            )}
+          >
+            <span data-sign="" className={cn('inline-block w-[2ch] select-none', type === 'add' && 'text-diff-add-sign', type === 'del' && 'text-diff-del-sign')}>
+              {SIGN[type]}
+            </span>
+            {/* The newline does not show, but without it a copy loses the empty lines. */}
+            {`${text}\n`}
+          </span>
+        ))}
+      </code>
     </pre>
   );
 }
 
-export const changeCount = (changes: readonly Change[]) =>
-  `+${changes.reduce((n, c) => n + c.added.length, 0)} −${changes.reduce((n, c) => n + c.removed.length, 0)}`;
+const count = (changes: readonly Change[], type: DiffLine['type']) => changes.reduce((n, c) => n + c.lines.filter((l) => l.type === type).length, 0);
+export const changeCount = (changes: readonly Change[]) => `+${count(changes, 'add')} −${count(changes, 'del')}`;

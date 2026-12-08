@@ -200,6 +200,29 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     expect(toolOutput('edits')).toContain('Not now.');
   });
 
+  it('edits report what the transcript shows as a diff: a patch, or the old text of a notebook cell', async () => {
+    const id = 'diffs';
+    await startSession(id);
+    const file = path.join(workspace(id), 'a.txt');
+    const notebook = path.join(workspace(id), 'n.ipynb');
+    writeFileSync(notebook, JSON.stringify({ cells: [{ cell_type: 'code', id: 'c1', metadata: {}, source: ['x = 1'], outputs: [], execution_count: null }], metadata: {}, nbformat: 4, nbformat_minor: 5 }));
+    const output = async (name: string, input: Record<string, unknown>) => {
+      await turn(id, call(name, input));
+      return (messages(id).findLast((m) => m.type === 'user' && 'tool_use_result' in m) as { tool_use_result?: unknown } | undefined)?.tool_use_result;
+    };
+    const content = 'one\ntwo\nthree\n';
+    expect(await output('Write', { file_path: file, content })).toMatchObject({ type: 'create', structuredPatch: [], originalFile: null });
+    expect(await output('Edit', { file_path: file, old_string: 'two', new_string: 'TWO\n2' })).toMatchObject({
+      structuredPatch: [{ oldStart: 1, oldLines: 3, newStart: 1, newLines: 4, lines: [' one', '-two', '+TWO', '+2', ' three'] }],
+    });
+    expect(await output('Write', { file_path: file, content: 'one\nthree' })).toMatchObject({
+      type: 'update',
+      structuredPatch: [{ lines: [' one', '-TWO', '-2', '-three', '+three', '\\ No newline at end of file'] }],
+    });
+    await turn(id, call('Read', { file_path: notebook }));
+    expect(await output('NotebookEdit', { notebook_path: notebook, cell_id: 'c1', new_source: 'x = 2' })).toMatchObject({ edit_mode: 'replace', old_source: 'x = 1', new_source: 'x = 2' });
+  });
+
   it('"always" applies to the running session and writes no settings file', async () => {
     await startSession('always');
     const command = 'node -e "console.log(6*7)"';

@@ -42,6 +42,19 @@ describe('storedMessage', () => {
     expect(storedMessage(user('ok', { tool_use_result: 'x'.repeat(40_000) }))).toEqual(user('ok'));
   });
 
+  it('keeps the patch of an edit to a large file, without the file', () => {
+    const big = 'x'.repeat(40_000);
+    const patch = [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-a', '+b'] }];
+    const write = { type: 'update', filePath: '/w/a', structuredPatch: patch };
+    expect(storedMessage(user('ok', { tool_use_result: { ...write, content: big, originalFile: big } }))).toEqual(user('ok', { tool_use_result: write }));
+    const cell = { notebook_path: '/w/n.ipynb', edit_mode: 'replace', old_source: 'a', new_source: 'b' };
+    expect(storedMessage(user('ok', { tool_use_result: { ...cell, original_file: big, updated_file: big } }))).toEqual(user('ok', { tool_use_result: cell }));
+    const huge = { ...write, structuredPatch: [{ ...patch[0], lines: [`+${big}`] }] };
+    expect(storedMessage(user('ok', { tool_use_result: huge }))).toEqual(user('ok'));
+    // Only edits: other results stay whole or are left out.
+    expect(storedMessage(user('ok', { tool_use_result: { content: big, code: 200 } }))).toEqual(user('ok'));
+  });
+
   it('shares the limit between the parts of a result and drops large images', () => {
     const parts = [{ type: 'text', text: 'a'.repeat(30_000) }, { type: 'image', source: { data: 'b'.repeat(50_000) } }, { type: 'text', text: 'c'.repeat(9000) }];
     const content = contentOf(storedMessage(user(parts))) as { type: string; text: string }[];
