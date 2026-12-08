@@ -36,7 +36,7 @@ deny: []
 permission_mode: default     # default | acceptEdits | dontAsk
 mcp: []
 max_turns: 40
-budget_usd: 0.50
+budget_usd: 5.00
 ---
 # Role
 You are ...

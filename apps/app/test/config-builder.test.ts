@@ -5,7 +5,7 @@ import { ALWAYS_DENIED, ALWAYS_DENIED_TOOLS, CLAUDE_CODE_TOOLS, SessionConfig, S
 import type { AgentDefinition, AuthMode, SessionRole } from '@harness/shared';
 import { parseAgent } from '../src/agents/parse.ts';
 import { DEFAULT_AGENTS_DIR } from '../src/agents/seed.ts';
-import { CLAUDE_MD_MAX_CHARS, buildSessionConfig, buildSnapshot, unexpectedTools } from '../src/sessions/config-builder.ts';
+import { CLAUDE_MD_MAX_CHARS, HARNESS_PROMPT, buildSessionConfig, buildSnapshot, unexpectedTools } from '../src/sessions/config-builder.ts';
 import type { CurrentValues, SnapshotInput } from '../src/sessions/config-builder.ts';
 
 const GATEWAY = { url: 'http://app:3001', token: 'hst_1' };
@@ -65,7 +65,7 @@ describe('the seeded agents as SDK options', () => {
         mcpServers: {},
         idleTimeoutMs: 600_000,
       });
-      expect(systemPrompt).toEqual(name === 'coder' ? { ...preset, append: agent.body } : agent.body);
+      expect(systemPrompt).toEqual(name === 'coder' ? { ...preset, append: `${agent.body}\n\n${HARNESS_PROMPT}` } : `${agent.body}\n\n${HARNESS_PROMPT}`);
       expect('API_FORCE_IDLE_TIMEOUT' in env).toBe(local);
     },
   );
@@ -179,20 +179,21 @@ describe('option rules', () => {
 describe('system prompt', () => {
   const body = seeded('writer').body;
 
-  it('is the agent, then CLAUDE.md, then the protocol', () => {
-    const text = `${body}\n\n# Workspace instructions (CLAUDE.md)\n\nUse tabs.\n\n## Harness protocol`;
+  it('is the agent, then CLAUDE.md, then the Harness text of DESIGN.md, then the protocol', () => {
+    expect(readFileSync(new URL('../../../docs/DESIGN.md', import.meta.url), 'utf8')).toContain(`\n${HARNESS_PROMPT}\n`);
+    const text = `${body}\n\n# Workspace instructions (CLAUDE.md)\n\nUse tabs.\n\n${HARNESS_PROMPT}\n\n## Harness protocol`;
     const input = { claudeMd: '\nUse tabs.\n', protocol: '## Harness protocol\n' };
     expect(promptOf(input)).toBe(text);
     expect(promptOf(input, { ...seeded('writer'), system_prompt: 'claude_code' })).toEqual({ type: 'preset', preset: 'claude_code', append: text });
   });
 
   it.each([null, '', ' \n'])('leaves CLAUDE.md out when it is %j', (claudeMd) => {
-    expect(promptOf({ claudeMd })).toBe(body);
+    expect(promptOf({ claudeMd })).toBe(`${body}\n\n${HARNESS_PROMPT}`);
   });
 
   it('cuts CLAUDE.md at 8,000 characters and says so', () => {
     const exact = 'x'.repeat(CLAUDE_MD_MAX_CHARS);
-    expect(promptOf({ claudeMd: exact })).toBe(`${body}\n\n# Workspace instructions (CLAUDE.md)\n\n${exact}`);
+    expect(promptOf({ claudeMd: exact })).toBe(`${body}\n\n# Workspace instructions (CLAUDE.md)\n\n${exact}\n\n${HARNESS_PROMPT}`);
     const cut = promptOf({ claudeMd: `${exact}y` }) as string;
     expect(cut).toContain(`${exact}\n\n[CLAUDE.md is longer than this.`);
     expect(cut).not.toContain('xy');

@@ -4,9 +4,6 @@ import { create } from 'zustand';
 export type AgentDraft = { content: string; base: string | null };
 
 type UiState = {
-  /** The details panel on the right of the Task view. */
-  detailsOpen: boolean;
-  toggleDetails: () => void;
   /** Session picked in the session line, per task. */
   selectedSession: Record<string, string>;
   selectSession: (taskId: string, sessionId: string) => void;
@@ -19,8 +16,6 @@ type UiState = {
 };
 
 export const useUi = create<UiState>((set) => ({
-  detailsOpen: true,
-  toggleDetails: () => set((s) => ({ detailsOpen: !s.detailsOpen })),
   selectedSession: {},
   selectSession: (taskId, sessionId) => set((s) => ({ selectedSession: { ...s.selectedSession, [taskId]: sessionId } })),
   liveConnected: null,

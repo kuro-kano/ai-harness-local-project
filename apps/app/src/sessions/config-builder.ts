@@ -19,6 +19,10 @@ import type {
 const ASK = 'AskUserQuestion';
 export const CLAUDE_MD_MAX_CHARS = 8000;
 
+/** Every session gets this, before the protocol of its role (DESIGN.md "Harness (ทุก session)"). */
+export const HARNESS_PROMPT = `## Harness
+You run inside Harness, a web app where the user starts each task with an agent. Every agent has its own fixed set of tools. When a request needs a tool you do not have, say which tool is missing and suggest starting the task with an agent that has it; the Agents page shows the tools of each agent. Do not send the user to Claude Code or another app for it.`;
+
 const isOllama = (model: string) => model.startsWith(OLLAMA_PREFIX);
 const unique = (items: readonly string[]) => [...new Set(items)];
 /** `Bash(git push *)` is a rule for Bash. */
@@ -37,7 +41,7 @@ export type SnapshotInput = {
   cwd: string;
   /** The workspace's CLAUDE.md, at any length. */
   claudeMd: string | null;
-  /** The harness protocol block; empty until P3. */
+  /** The protocol block of the session's role, after HARNESS_PROMPT; empty until P3. */
   protocol: string;
   idleTimeoutMs: number;
 };
@@ -81,7 +85,7 @@ const allowed = (rules: readonly string[]) => unique(rules).filter((rule) => too
 
 /** Nothing here may change between turns (no times, no random values): it is the start of the cached prefix. */
 function systemPrompt({ agent, claudeMd, protocol }: SnapshotInput): SessionConfig['systemPrompt'] {
-  const text = [agent.body, claudeMdSection(claudeMd), protocol.trim()].filter(Boolean).join('\n\n');
+  const text = [agent.body, claudeMdSection(claudeMd), HARNESS_PROMPT, protocol.trim()].filter(Boolean).join('\n\n');
   return agent.system_prompt === 'claude_code' ? { type: 'preset', preset: 'claude_code', append: text } : text;
 }
 

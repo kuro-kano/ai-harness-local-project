@@ -189,7 +189,9 @@ describe('budget card', () => {
     await user.keyboard('{Control>}{Enter}{/Control}');
     expect(posts()).toEqual([]);
     // Resume is how it goes on after the cap was raised.
-    expect(within(screen.getByRole('complementary', { name: 'รายละเอียด session' })).getByRole('button', { name: 'ทำต่อ' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'รายละเอียดของ main' }));
+    expect(within(await screen.findByRole('dialog')).getByRole('button', { name: 'ทำต่อ' })).toBeEnabled();
+    await user.keyboard('{Escape}');
     await user.click(tray.getByRole('button', { name: 'หยุด' }));
     await waitFor(() => expect(posts()).toEqual([answered({ kind: 'budget', decision: 'stop' })]));
   });

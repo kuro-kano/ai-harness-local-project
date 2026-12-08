@@ -134,10 +134,10 @@ describe('creating a task', () => {
     expect(messages()).toEqual([`${'ก'.repeat(70)}\nsecond line`]);
 
     const detail = await get<TaskDetail>(`/tasks/${taskId}`);
-    expect(detail.task).toMatchObject({ title: 'ก'.repeat(60), status: 'running', budgetCapUsd: 2 });
+    expect(detail.task).toMatchObject({ title: 'ก'.repeat(60), status: 'running', budgetCapUsd: 5 });
     expect(detail.plan).toMatchObject({ version: 1, status: 'approved' });
-    expect(detail.sessions).toMatchObject([{ id: sessionId, role: 'main', key: 'main', agent: 'coder', status: 'running', budgetUsd: 1, lastError: null }]);
-    expect(h.ctx.db.select().from(plans).get()!.json).toMatchObject({ mode: 'single', main: { agent: 'coder', budget_usd: 1 }, workers: [] });
+    expect(detail.sessions).toMatchObject([{ id: sessionId, role: 'main', key: 'main', agent: 'coder', status: 'running', budgetUsd: 5, lastError: null }]);
+    expect(h.ctx.db.select().from(plans).get()!.json).toMatchObject({ mode: 'single', main: { agent: 'coder', budget_usd: 5 }, workers: [] });
     expect(stored(sessionId)).toMatchObject([{ seq: 1, type: 'harness.message', payloadJson: { origin: 'user' } }]);
     expect(row(sessionId).tokenHash).toBeNull();
     expect(row(sessionId).configJson).not.toHaveProperty('env');

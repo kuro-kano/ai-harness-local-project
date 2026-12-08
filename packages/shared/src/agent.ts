@@ -9,6 +9,9 @@ export const AGENT_NAME_RE = /^[a-z][a-z0-9-]{0,39}$/;
 export const AgentName = z.string().regex(AGENT_NAME_RE, 'lowercase letters, digits and "-", starting with a letter');
 export type AgentName = z.infer<typeof AgentName>;
 
+/** Budget of a session whose AGENT.md has no `budget_usd`. The seeded agents state the same amount. */
+export const DEFAULT_SESSION_BUDGET_USD = 5;
+
 /**
  * Front-matter of agents/<name>/AGENT.md (DESIGN.md "AGENT.md").
  * `tools` is a list of tool names or `claude_code` for CLAUDE_CODE_TOOLS.
@@ -27,7 +30,7 @@ export const AgentFrontmatter = z
     permission_mode: PermissionMode,
     mcp: z.array(z.string().min(1)).default([]),
     max_turns: z.number().int().positive().optional(),
-    budget_usd: z.number().positive(),
+    budget_usd: z.number().positive().default(DEFAULT_SESSION_BUDGET_USD),
   })
   .superRefine((agent, ctx) => {
     const local = agent.model.startsWith(OLLAMA_PREFIX);

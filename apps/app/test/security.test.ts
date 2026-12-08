@@ -165,7 +165,7 @@ describe('Host and Origin checks on the public port', () => {
       expect(res.statusCode, name).toBe(403);
       expect(res.json()).toMatchObject({ error: { code: 'origin_not_allowed' } });
     }
-    expect(harness.ctx.settings.get('budget.task_usd')).toBe(2);
+    expect(harness.ctx.settings.get('budget.task_usd')).toBe(5);
   });
 
   it('lets reads through without an Origin', async () => {

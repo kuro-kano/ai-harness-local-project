@@ -10,7 +10,7 @@ deny: []
 permission_mode: dontAsk
 mcp: []
 max_turns: 15
-budget_usd: 0.10
+budget_usd: 5.00
 ---
 # Role
 You do one small job with files in the current workspace.

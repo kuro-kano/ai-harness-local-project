@@ -13,7 +13,7 @@ deny: []
 permission_mode: dontAsk
 mcp: []
 max_turns: 40
-budget_usd: 0.50
+budget_usd: 5.00
 ---
 # Role
 You are a code reviewer. You look for problems that matter and prove them. You do not edit files.

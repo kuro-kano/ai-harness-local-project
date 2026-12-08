@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionEventDto, WsEvent } from '@harness/shared';
 import { useUi } from '@/stores/ui.ts';
@@ -139,20 +139,81 @@ describe('live transcript', () => {
     await user.click(failed);
     expect(failed).toHaveAttribute('aria-expanded', 'true');
     expect(transcript.getByText(/boom/)).toBeInTheDocument();
+  });
+});
 
-    const details = within(screen.getByRole('complementary', { name: 'รายละเอียด session' }));
+describe('status strip', () => {
+  const strip = () => screen.getByRole('group', { name: 'สถานะของ main' });
+  const openDetails = async (user: Awaited<ReturnType<typeof openTask>>['user']) => {
+    await user.click(screen.getByRole('button', { name: 'รายละเอียดของ main' }));
+    return within(await screen.findByRole('dialog', { name: 'รายละเอียดของ main' }));
+  };
+
+  it('shows one line, and ⋯ opens the details until Esc or a click outside', async () => {
+    const history = [
+      event(1, 'system', { type: 'system', subtype: 'init', cwd: '/w', permissionMode: 'acceptEdits', tools: ['Read', 'Bash'] }),
+      event(2, 'assistant', assistant('m1', toolBlock('a', 'Edit', { file_path: '/w/src/a.ts', old_string: 'old', new_string: 'new' }))),
+      event(3, 'user', toolResult('a', 'updated')),
+    ];
+    const { transcript, user } = await openTask(history);
+    await transcript.findByRole('button', { name: /src\/a\.ts/ });
+    expect(strip()).toHaveTextContent('main · Sonnet 5.5 · high · context —');
+    expect(strip().querySelector('[data-lamp]')).toHaveAttribute('data-lamp', 'run');
+    expect(screen.queryByRole('complementary', { name: /รายละเอียด/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    const details = await openDetails(user);
+    expect(details.getByText('Sonnet 5.5 · effort high')).toBeInTheDocument();
+    expect(details.getByRole('meter', { name: 'Context ที่ใช้ไป' })).not.toHaveAttribute('aria-valuenow');
     expect(details.getByText('acceptEdits')).toBeInTheDocument();
     expect(details.getByText('src/a.ts')).toBeInTheDocument();
     expect(details.getByText('+1 −1')).toBeInTheDocument();
+    const tools = details.getByText('Tools 2').closest('details')!;
+    expect(tools.open).toBe(false);
+    expect(tools).toHaveTextContent('Read, Bash');
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await openDetails(user);
+    await user.click(screen.getByRole('textbox', { name: /ส่งถึง main/ }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [3.99, 5, false],
+    [4, 5, true],
+    [1.2, 1.5, true],
+    [5.2, 5, true],
+  ])('with $%d of $%d used, the budget bar shows: %s', async (costUsd, budgetUsd, shown) => {
+    const { user } = await openTask([], { 'GET /tasks/t1': taskDetail({ costUsd, budgetUsd }) });
+    const details = await openDetails(user);
+    expect(details.queryByRole('meter', { name: /Budget/ }) !== null).toBe(shown);
+    expect(details.queryByText(/เทียบราคา API/)).not.toBeInTheDocument();
+    expect(details.queryByText('ไฟล์ที่แก้')).not.toBeInTheDocument();
   });
 });
 
 describe('composer and task actions', () => {
-  it('sends with Ctrl+Enter, and keeps the text when that fails', async () => {
+  it('sends with Enter, starts a new line with Shift+Enter, and waits for the input method', async () => {
+    const { user, calls } = await openTask([], { 'POST /sessions/s1/messages': { ok: true } });
+    const sent = () => calls.filter((c) => c.method === 'POST').map((c) => c.body);
+    const box = screen.getByRole('textbox', { name: /ส่งถึง main.*Enter ส่ง, Shift\+Enter ขึ้นบรรทัดใหม่/ });
+    await user.type(box, '{Enter}one{Shift>}{Enter}{/Shift}two');
+    expect(box).toHaveValue('one\ntwo');
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 });
+    fireEvent.keyDown(box, { key: 'Enter', repeat: true });
+    expect(sent()).toEqual([]);
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(box).toHaveValue(''));
+    expect(sent()).toEqual([{ text: 'one\ntwo' }]);
+  });
+
+  it('sends with Ctrl+Enter too, and keeps the text when that fails', async () => {
     let offline = true;
     const { user, calls } = await openTask([], { 'POST /sessions/s1/messages': () => (offline ? errorResponse(503, 'runner_offline') : { ok: true }) });
     const box = screen.getByRole('textbox', { name: /ส่งถึง main/ });
-    await user.type(box, 'also add tests{Enter}please');
+    await user.type(box, 'also add tests{Shift>}{Enter}{/Shift}please');
     const sent = () => calls.filter((c) => c.method === 'POST').map((c) => c.body);
     expect(sent()).toEqual([]);
     await user.keyboard('{Control>}{Enter}{/Control}');
@@ -175,7 +236,8 @@ describe('composer and task actions', () => {
       },
       'POST /tasks/t1/done': { ok: true },
     });
-    await user.click(screen.getByRole('button', { name: 'หยุด session นี้' }));
+    await user.click(screen.getByRole('button', { name: 'รายละเอียดของ main' }));
+    await user.click(await screen.findByRole('button', { name: 'หยุด session นี้' }));
     await user.click(screen.getByRole('button', { name: 'หยุดงาน' }));
     await user.click(await screen.findByRole('button', { name: 'ปิดงาน' }));
     await waitFor(() => expect(calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual(['/sessions/s1/interrupt', '/tasks/t1/stop', '/tasks/t1/done']));

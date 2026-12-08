@@ -51,7 +51,7 @@ export function BudgetCard({ card, who, first }: { card: BudgetApproval; who: st
       ) : (
         <>
           <CardText>งานที่ทำแล้วเก็บไว้ครบ ทุกงานใช้ budget ต่อวันร่วมกัน จึงเพิ่มจากการ์ดนี้ไม่ได้</CardText>
-          <CardHint>เพิ่ม budget ต่อวันใน Settings หรือรอหลังเที่ยงคืน แล้วส่งข้อความหรือกดทำต่อในแผงรายละเอียด</CardHint>
+          <CardHint>เพิ่ม budget ต่อวันใน Settings หรือรอหลังเที่ยงคืน แล้วส่งข้อความหรือกดทำต่อในเมนู ⋯ เหนือช่องพิมพ์</CardHint>
         </>
       )}
       <CardButtons>

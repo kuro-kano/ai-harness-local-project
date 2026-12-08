@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ALWAYS_DENIED_TOOLS,
   AgentFrontmatter,
+  DEFAULT_SESSION_BUDGET_USD,
   ModelsFile,
   SETTINGS_DEFAULTS,
   SessionConfig,
@@ -43,6 +44,13 @@ describe('AgentFrontmatter', () => {
     expect(parsed.allow).toEqual([]);
   });
 
+  it('gives an agent without budget_usd $5, and no default cap is below that', () => {
+    const { budget_usd: _b, ...noBudget } = researcher;
+    expect(AgentFrontmatter.parse(noBudget).budget_usd).toBe(5);
+    expect(SETTINGS_DEFAULTS['budget.task_usd']).toBeGreaterThanOrEqual(DEFAULT_SESSION_BUDGET_USD);
+    expect(SETTINGS_DEFAULTS['budget.daily_usd']).toBeGreaterThanOrEqual(DEFAULT_SESSION_BUDGET_USD);
+  });
+
   it('requires effort for Claude and forbids it for Ollama', () => {
     const { effort: _e, ...noEffort } = researcher;
     expect(AgentFrontmatter.safeParse(noEffort).success).toBe(false);
@@ -67,7 +75,7 @@ describe('settings', () => {
       'planner.model': 'claude-opus-5-5',
       'planner.effort': 'xhigh',
       'planner.skip_by_default': false,
-      'budget.task_usd': 2,
+      'budget.task_usd': 5,
       'budget.daily_usd': 5,
       'limits.five_hour_pause_pct': 85,
       'limits.auto_resume': true,

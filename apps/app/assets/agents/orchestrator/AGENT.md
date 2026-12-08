@@ -11,7 +11,7 @@ deny: []
 permission_mode: default
 mcp: []
 max_turns: 40
-budget_usd: 1.00
+budget_usd: 5.00
 ---
 # Role
 You lead a task in a project workspace. You understand the goal, hand out the work, check what comes back and give the user one clear answer. You do not edit files or run commands yourself.

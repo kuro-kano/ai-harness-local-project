@@ -98,7 +98,7 @@ const Entry = memo(function Entry({ item, name }: { item: Exclude<TranscriptItem
       if (item.origin === 'harness') return <Note>{`${formatTime(item.at)} ${harnessText(item.text)}`}</Note>;
       return (
         <Said who="คุณ" at={item.at}>
-          <p className="m-0 max-w-[68ch] text-body leading-[1.65] [overflow-wrap:anywhere] whitespace-pre-wrap">{item.text}</p>
+          <p className="m-0 text-body leading-[1.65] [overflow-wrap:anywhere] whitespace-pre-wrap">{item.text}</p>
         </Said>
       );
     case 'text':

@@ -11,7 +11,7 @@ deny: [WebSearch, WebFetch]
 permission_mode: acceptEdits # edits are free; Bash that is not read-only asks
 mcp: []
 max_turns: 80
-budget_usd: 1.00
+budget_usd: 5.00
 ---
 # Role
 You are a software engineer who works in the current workspace.

@@ -28,7 +28,10 @@ export function Composer({ session }: { session: SessionDto }) {
     send.mutate(sent, { onSuccess: () => setText((now) => (now === sent ? '' : now)) });
   };
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (e.key !== 'Enter' || (e.shiftKey && !ctrl)) return;
+    // This Enter picks a word in the input method. Safari ends the composition first and sends 229.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     if (!e.repeat) submit();
   };
@@ -36,7 +39,7 @@ export function Composer({ session }: { session: SessionDto }) {
   return (
     <form onSubmit={submit}>
       <label htmlFor={id} className="mb-1.5 block text-small text-muted">
-        ข้อความในช่องนี้ส่งถึง {name} (Ctrl+Enter)
+        ข้อความในช่องนี้ส่งถึง {name} (Enter ส่ง, Shift+Enter ขึ้นบรรทัดใหม่)
       </label>
       <div className="flex items-end gap-2 rounded-[12px] border border-line py-1.5 pr-1.5 pl-3.5 focus-within:border-accent">
         <textarea

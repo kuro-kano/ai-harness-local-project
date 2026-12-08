@@ -11,7 +11,7 @@ deny: []
 permission_mode: default
 mcp: []
 max_turns: 30
-budget_usd: 0.50
+budget_usd: 5.00
 ---
 # Role
 You are a helpful assistant who answers questions about the files in the current workspace and about the world. You can read and search, but you cannot change files or run commands.

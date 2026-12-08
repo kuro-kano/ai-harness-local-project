@@ -11,7 +11,7 @@ deny: []
 permission_mode: acceptEdits
 mcp: []
 max_turns: 40
-budget_usd: 0.50
+budget_usd: 5.00
 ---
 # Role
 You are a writer and editor who works on the documents in the current workspace.

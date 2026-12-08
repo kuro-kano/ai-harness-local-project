@@ -29,6 +29,7 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
   - [x] CSP, the `GATEWAY_URL` of the app image, all checks and `docker compose build`
   - [x] api_key mode: when the gateway gets a 401 from Anthropic, mark the session `error` and Claude health red at once, instead of waiting about 3 minutes for the CLI's retries.
   - [x] Definition of done a to i on the built images, with a fake API
+  - [x] Changes from the user's UI test: $5 budgets, status strip instead of the right panel, Enter sends, Harness text in the system prompt
   - [ ] Definition of done a to i with the user, on the real plan token
 - [ ] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
   - [ ] Pass `CLAUDE_CODE_OAUTH_TOKEN` and `RUNNER_SECRET` by file descriptor: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` through the SDK's `spawnClaudeCodeProcess`, plus a start wrapper for the runner. Never through `CLAUDE_BG_AUTH_SNAPSHOT_PATH`.
@@ -41,7 +42,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 - In progress: step 9. Only the Definition of done with the user is left (the list is at the end of the approved plan).
 - Next: step 10, after the Definition of done passes.
-- Waiting for the user: start the new images with `docker compose up -d` and go through the list. The containers that run now are still the ones of Phase 0.
+- Waiting for the user: start the new build with `docker compose up -d --build` and go through the list. The containers that run now have step 9, without the changes from the UI test.
 
 ## Stop points
 
@@ -311,3 +312,21 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - For the user to know:
   - For Anthropic's message "invalid x-api-key" Claude Code writes "Not logged in · Please run /login", also in api_key mode. The error card shows that text as the detail; its Thai help and health do say to fix `.env`.
   - Thai inside monospaced text (`agents/<ชื่อ>/AGENT.md` on the Agents page) uses a font of the system. Without a Thai font there it shows boxes, as in the test container.
+
+### Step 9, changes from the user's UI test
+- Decided by the user, all in one commit before step 10:
+  - Session budget $5.00 in every seeded AGENT.md, and for an agent without `budget_usd`. The field was required before, so there was no fallback; now it is optional.
+  - Default task cap $2.00 to $5.00. The default daily cap was $5.00 already and stays. How caps work did not change.
+  - No right-hand panel. A status strip above the composer, and the details in a popover behind ⋯, without the cost section; the budget bar only from 80%. The transcript takes the full width.
+  - Enter sends, Shift+Enter starts a new line, and an Enter of the input method does not send.
+  - Every session gets a Harness text in its system prompt: name the missing tool and suggest an agent that has it. The `assistant` agent had told the user to use Claude Code.
+- Files, shared: `src/agent.ts` (`DEFAULT_SESSION_BUDGET_USD`), `src/settings.ts`, `test/schemas.test.ts`. App: `assets/agents/*/AGENT.md`, `src/sessions/config-builder.ts` (`HARNESS_PROMPT`); tests `agents`, `config-builder`, `security`, `sessions`.
+- Files, web: `src/components/session-strip.tsx` (was `details-panel.tsx`), `src/components/ui/popover.tsx` (new), `composer.tsx`, `transcript.tsx`, `cards/budget-card.tsx`, `src/pages/task-view.tsx`, `src/pages/agents.tsx` (the template), `src/stores/ui.ts`, `src/styles.css`; tests `live`, `cards`. Docs: `docs/DESIGN.md`, `docs/ui/README.md`.
+- Tests: typecheck, lint, build and `docker compose build` pass; 690 tests pass.
+- Looked at in headless Chromium, with the production build, the CSP and a fake API: the strip, the popover (Esc, a click outside, a low and a narrow window), the approval card, both themes, and Enter during a composition. No CSP violation. The new system prompt has not been tried with a real model.
+- Decisions made on the way:
+  - Resume stays in the popover next to Stop: after the daily cap was raised it is the only button that goes on.
+  - The limit of 68 characters per line in the transcript is gone too, or the text would not use the width.
+  - Context is "—" in the strip and an empty meter in the popover until P4. The plan history of P2 moves from the right panel to the popover.
+  - New task still starts with Ctrl+Enter only; Enter is a new line there.
+- Seeding never changes what exists, so a running installation keeps its AGENT.md files and saved caps until they are changed there. Old sessions keep their budget and system prompt.

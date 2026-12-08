@@ -1,0 +1,154 @@
+import { ChevronDown, ChevronRight, Ellipsis } from 'lucide-react';
+import { ACTIVE_STATUSES, RESUMABLE_STATUSES, sessionLamp } from '@harness/shared';
+import type { SessionDto } from '@harness/shared';
+import { errorText } from '@/lib/error-text.ts';
+import { formatUsd, modelLabel, sessionName } from '@/lib/format.ts';
+import { useSessionAction } from '@/lib/queries.ts';
+import { changedFiles } from '@/lib/tools.ts';
+import type { Transcript } from '@/lib/transcript.ts';
+import { ChangeView, changeCount } from './change-view.tsx';
+import { Lamp } from './lamp.tsx';
+import { Meter } from './meter.tsx';
+import { SESSION_STATUS_TEXT } from './session-line.tsx';
+import { Button } from './ui/button.tsx';
+import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.tsx';
+
+/** The budget shows once this much of it is used. */
+const BUDGET_SHOWN_FROM = 0.8;
+
+type Props = {
+  session: SessionDto;
+  transcript: Transcript;
+  /** A call or a question of this session waits for an answer, so Resume is not offered. */
+  asks: boolean;
+};
+
+/** One line above the composer about the session it writes to. The ⋯ button opens the rest. */
+export function SessionStrip(props: Props) {
+  const { session } = props;
+  const name = sessionName(session);
+  // TODO(P4): Query.getContextUsage(), here and in the meter below.
+  const parts = [name, modelLabel(session.model), session.effort, 'context —'].filter(Boolean);
+  return (
+    <div role="group" aria-label={`สถานะของ ${name}`} className="flex min-w-0 items-center justify-end gap-2 text-small text-muted">
+      <Lamp small lamp={sessionLamp(session.status)} />
+      <span className="sr-only">{SESSION_STATUS_TEXT[session.status]}</span>
+      <span className="min-w-0 truncate tabular-nums">{parts.join(' · ')}</span>
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label={`รายละเอียดของ ${name}`}>
+            <Ellipsis aria-hidden="true" className="size-5" strokeWidth={1.75} />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent side="top" align="end" aria-label={`รายละเอียดของ ${name}`} className="flex flex-col gap-5">
+          <SessionDetails {...props} />
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
+
+function SessionDetails({ session, transcript, asks }: Props) {
+  const action = useSessionAction(session.id);
+  const { info } = transcript;
+  const tools = info?.tools ?? [];
+  const files = changedFiles(transcript.items, info?.cwd);
+  const used = session.budgetUsd > 0 ? session.costUsd / session.budgetUsd : 0;
+  const cost = `${formatUsd(session.costUsd)} จาก ${formatUsd(session.budgetUsd)}`;
+  const canResume = RESUMABLE_STATUSES.includes(session.status) && !asks;
+  const canStop = ACTIVE_STATUSES.includes(session.status);
+  return (
+    <>
+      <section className="flex flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-x-2.5">
+          <Lamp lamp={sessionLamp(session.status)} />
+          <h2 className="m-0 text-card leading-[1.3] font-semibold">{sessionName(session)}</h2>
+          <span className="text-muted">{session.agent}</span>
+          <span className="ml-auto text-small text-muted">{SESSION_STATUS_TEXT[session.status]}</span>
+        </div>
+        <p className="m-0">
+          {modelLabel(session.model)}
+          {session.effort ? ` · effort ${session.effort}` : ''}
+        </p>
+      </section>
+
+      <section>
+        <div className="flex justify-between gap-4 text-small">
+          <span>Context</span>
+          <span className="text-muted">วัดได้ใน Phase 4</span>
+        </div>
+        <Meter label="Context ที่ใช้ไป" value={null} valueText="ยังไม่มีข้อมูล" />
+      </section>
+
+      {used + 1e-9 >= BUDGET_SHOWN_FROM ? (
+        <section>
+          <div className="flex justify-between gap-4 text-small">
+            <span>Budget ของ session</span>
+            <span className="tabular-nums">{cost}</span>
+          </div>
+          <Meter label="Budget ของ session ที่ใช้ไป" value={used * 100} valueText={cost} />
+        </section>
+      ) : null}
+
+      {files.length > 0 ? (
+        <section className="flex flex-col gap-1">
+          <h3 className="m-0 text-ui font-semibold">ไฟล์ที่แก้</h3>
+          {files.map((file) => (
+            <details key={file.path} className="group text-small">
+              <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
+                <ChevronRight aria-hidden="true" className="size-4 flex-none text-muted group-open:rotate-90" />
+                <code className="min-w-0 truncate font-mono" title={file.path}>
+                  {file.path}
+                </code>
+                <span className="ml-auto flex-none text-muted tabular-nums">{changeCount(file.changes)}</span>
+              </summary>
+              <div className="flex flex-col gap-2 pt-1 pb-2">
+                {file.changes.map(({ key, ...change }) => (
+                  <ChangeView key={key} {...change} />
+                ))}
+              </div>
+            </details>
+          ))}
+        </section>
+      ) : null}
+
+      <section className="flex flex-col gap-1 text-small">
+        <div className="flex justify-between gap-4">
+          <span>Permission mode</span>
+          <span className="text-muted">{info?.permissionMode || '—'}</span>
+        </div>
+        {tools.length > 0 ? (
+          <details className="group">
+            <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
+              Tools {tools.length}
+              <ChevronDown aria-hidden="true" className="size-4 flex-none text-muted group-open:rotate-180" />
+            </summary>
+            <p className="m-0 [overflow-wrap:anywhere] text-muted">
+              {tools.join(', ')}
+            </p>
+          </details>
+        ) : null}
+      </section>
+
+      {canResume || canStop ? (
+        <div className="flex flex-wrap gap-2">
+          {canResume ? (
+            <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('resume')}>
+              ทำต่อ
+            </Button>
+          ) : null}
+          {canStop ? (
+            <Button variant="danger" disabled={action.isPending} onClick={() => action.mutate('interrupt')}>
+              หยุด session นี้
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {action.isError ? (
+        <p role="alert" className="m-0 rounded-[8px] border border-err px-3 py-2 text-small">
+          {errorText(action.error)}
+        </p>
+      ) : null}
+    </>
+  );
+}

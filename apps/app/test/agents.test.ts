@@ -146,13 +146,13 @@ describe('seedAgents', () => {
       return [name, f!.role, f!.model, f!.effort, f!.permission_mode, f!.budget_usd, f!.max_turns];
     });
     expect(rows).toEqual([
-      ['assistant', 'main', 'claude-sonnet-5-5', 'medium', 'default', 0.5, 30],
-      ['coder', 'both', 'claude-sonnet-5-5', 'high', 'acceptEdits', 1, 80],
-      ['local-helper', 'worker', 'ollama:qwen3:4b', undefined, 'dontAsk', 0.1, 15],
-      ['orchestrator', 'main', 'claude-opus-5-5', 'high', 'default', 1, 40],
-      ['researcher', 'worker', 'claude-sonnet-5-5', 'medium', 'dontAsk', 0.5, 40],
-      ['reviewer', 'worker', 'claude-sonnet-5-5', 'high', 'dontAsk', 0.5, 40],
-      ['writer', 'both', 'claude-sonnet-5-5', 'medium', 'acceptEdits', 0.5, 40],
+      ['assistant', 'main', 'claude-sonnet-5-5', 'medium', 'default', 5, 30],
+      ['coder', 'both', 'claude-sonnet-5-5', 'high', 'acceptEdits', 5, 80],
+      ['local-helper', 'worker', 'ollama:qwen3:4b', undefined, 'dontAsk', 5, 15],
+      ['orchestrator', 'main', 'claude-opus-5-5', 'high', 'default', 5, 40],
+      ['researcher', 'worker', 'claude-sonnet-5-5', 'medium', 'dontAsk', 5, 40],
+      ['reviewer', 'worker', 'claude-sonnet-5-5', 'high', 'dontAsk', 5, 40],
+      ['writer', 'both', 'claude-sonnet-5-5', 'medium', 'acceptEdits', 5, 40],
     ]);
   });
 

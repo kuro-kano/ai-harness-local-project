@@ -91,7 +91,7 @@ deny: []                     # ห้ามเสมอ เช่น "Bash(git p
 permission_mode: dontAsk     # default | acceptEdits | dontAsk
 mcp: []                      # ชื่อ server จาก config/mcp.json
 max_turns: 40
-budget_usd: 0.50             # ค่าเริ่มต้น Planner ปรับได้
+budget_usd: 5.00             # ค่าเริ่มต้น ไม่ใส่ = 5.00 Planner ปรับได้
 ---
 # Role
 You are a research agent ...
@@ -111,7 +111,7 @@ Harness แปลง AGENT.md เป็น option ของ SDK ตามตา�
 | `allow` | `allowedTools` (อนุมัติอัตโนมัติ ไม่ได้จำกัด tool) + `mcp__harness__*` + rule แบบ allow จาก `permission_rules` ไม่ใส่ `AskUserQuestion` เพื่อให้คำถามขึ้นการ์ดเสมอ rule ของ tool ที่ใช้ไฟล์ต้องมี path ไม่อย่างนั้น AGENT.md ไม่ผ่าน validate (ดู "ขอบเขตไฟล์") |
 | `deny` | `disallowedTools` + rule แบบ deny จาก `permission_rules` + tool ที่ห้ามเสมอ: `Agent`, `Workflow`, `RemoteTrigger`, `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, `SendMessage`, `ListAgents`, `DesignSync` (ห้ามเปิด agent ตั้งเวลา คุยกับ session อื่น หรือเขียนลงบัญชี claude.ai นอก harness) และ path ที่ห้ามเสมอ: `Read(//proc/**)` (env ของ process อื่น) ซึ่งครอบ `Glob`, `Grep`, `Write` และ `Edit` ด้วย call ที่นั่นถูกปฏิเสธทันทีโดยไม่มีการ์ด app ใส่ให้ทั้งหมด และ runner ใส่ซ้ำอีกชั้น contract test ไม่ผ่านเมื่อ preset `claude_code` มี tool ที่ไม่อยู่ทั้งในรายการนี้และใน `CLAUDE_CODE_TOOLS` |
 | `permission_mode` | `default`: tool นอก allow ขึ้น Approval card · `acceptEdits`: แก้ไฟล์ใน workspace ได้เลย · `dontAsk`: tool นอก allow ถูกปฏิเสธ ไม่รอ user · ส่งค่านี้ให้ SDK ทุกครั้ง |
-| `system_prompt` | `claude_code` = preset `claude_code` + `append` · `custom` = เนื้อหา AGENT.md ล้วน · ทั้งคู่ต่อท้ายด้วย `CLAUDE.md` ของ workspace (ไม่เกิน 8,000 ตัวอักษร) และ Harness protocol |
+| `system_prompt` | `claude_code` = preset `claude_code` + `append` · `custom` = เนื้อหา AGENT.md ล้วน · ทั้งคู่ต่อท้ายด้วย `CLAUDE.md` ของ workspace (ไม่เกิน 8,000 ตัวอักษร), ข้อความ Harness ที่ทุก session ได้ (ดู "Harness (ทุก session)") และ Harness protocol ตาม role |
 | `model: ollama:*` | provider `ollama` ใน Gateway, ไม่ส่ง `effort`, ไม่มี `WebSearch` |
 | ทุก agent | `settingSources: []` (ไม่โหลด settings/hooks ที่มากับ repo), `strictMcpConfig: true` (ใช้เฉพาะ MCP server ที่ app ส่ง ไม่โหลด `.mcp.json` ของ repo หรือของบัญชี), โฟลเดอร์ของตัวเองใน `sessions/` และไม่มี memory ข้าม session (ดู "โฟลเดอร์ของ session"), `maxTurns`, budget ที่ Gateway |
 
@@ -121,13 +121,13 @@ Agent เริ่มต้น:
 
 | Agent | Role | Model | Effort | Tools | Mode | Budget | Max turns |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `orchestrator` | main | Opus 5.5 | high | Read, Glob, Grep, AskUserQuestion | default | $1.00 | 40 |
-| `assistant` | main | Sonnet 5.5 | medium | Read, Glob, Grep, WebSearch, WebFetch, AskUserQuestion | default | $0.50 | 30 |
-| `coder` | both | Sonnet 5.5 | high | `claude_code` ยกเว้น WebSearch, WebFetch | acceptEdits (Bash ที่ไม่ใช่ read-only ขึ้น Approval) | $1.00 | 80 |
-| `researcher` | worker | Sonnet 5.5 | medium | WebSearch, WebFetch, Read, Write, Glob, Grep | dontAsk + allow `WebSearch`, `WebFetch`, `Edit(./**)` | $0.50 | 40 |
-| `reviewer` | worker | Sonnet 5.5 | high | Read, Glob, Grep, Bash | dontAsk + allow `Bash(git diff *)`, `Bash(npm test *)` | $0.50 | 40 |
-| `writer` | both | Sonnet 5.5 | medium | Read, Write, Edit, Glob, Grep | acceptEdits | $0.50 | 40 |
-| `local-helper` | worker | `ollama:<model>` | – | Read, Write, Glob, Grep | dontAsk + allow `Edit(./**)` | $0.10 | 15 |
+| `orchestrator` | main | Opus 5.5 | high | Read, Glob, Grep, AskUserQuestion | default | $5.00 | 40 |
+| `assistant` | main | Sonnet 5.5 | medium | Read, Glob, Grep, WebSearch, WebFetch, AskUserQuestion | default | $5.00 | 30 |
+| `coder` | both | Sonnet 5.5 | high | `claude_code` ยกเว้น WebSearch, WebFetch | acceptEdits (Bash ที่ไม่ใช่ read-only ขึ้น Approval) | $5.00 | 80 |
+| `researcher` | worker | Sonnet 5.5 | medium | WebSearch, WebFetch, Read, Write, Glob, Grep | dontAsk + allow `WebSearch`, `WebFetch`, `Edit(./**)` | $5.00 | 40 |
+| `reviewer` | worker | Sonnet 5.5 | high | Read, Glob, Grep, Bash | dontAsk + allow `Bash(git diff *)`, `Bash(npm test *)` | $5.00 | 40 |
+| `writer` | both | Sonnet 5.5 | medium | Read, Write, Edit, Glob, Grep | acceptEdits | $5.00 | 40 |
+| `local-helper` | worker | `ollama:<model>` | – | Read, Write, Glob, Grep | dontAsk + allow `Edit(./**)` | $5.00 | 15 |
 
 **ขอบเขตไฟล์**: AGENT.md ที่มี `Read`, `Write`, `Edit`, `NotebookEdit`, `Glob` หรือ `Grep` เปล่าๆ ใน `allow` ไม่ผ่าน validate เพราะ rule ที่ไม่มี path อนุญาตทุกไฟล์ที่ runner เข้าถึงได้ รวม workspace อื่นและ transcript ของ session อื่น โดยที่ app ไม่ถูกถามเลย path ที่เริ่มจาก root (`//**`, `//*`) หรืออยู่ใน `//sessions` ก็ไม่ผ่าน เพราะให้ผลเหมือนกัน contract test วัดกับ CLI จริงใน `dontAsk` แล้วว่า rule เหล่านี้เปิดไฟล์ของ session อื่นได้จริง ใช้ `Edit(./**)` ซึ่งครอบ `Write` ด้วย ส่วน `Write(./**)` ไม่มีผล และการอ่านใน workspace ไม่ต้องมี rule กฎนี้ใช้กับ `allow` เท่านั้น `deny` ใส่ชื่อเปล่าได้
 
@@ -193,7 +193,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 ### รัน
 
 1. app สร้าง main session แล้วส่ง config ให้ runner ซึ่งเปิด `query()` แบบ [streaming input](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode) และส่ง prompt ที่อนุมัติเป็นข้อความแรก
-2. system prompt ของ main = AGENT.md → `CLAUDE.md` ของ workspace → Harness protocol (main) ที่บอก worker ที่อนุมัติแล้ว
+2. system prompt ของ main = AGENT.md → `CLAUDE.md` ของ workspace → Harness (ทุก session) → Harness protocol (main) ที่บอก worker ที่อนุมัติแล้ว
 3. main เรียก `spawn_worker(key, brief?)`
    - key อยู่ในแผน → app สร้าง worker ตอบ `started` หรือ `queued`
    - key ไม่อยู่ในแผน → Plan delta card ให้ user อนุมัติ tool ตอบ `pending_approval` ทันที ผลการอนุมัติมาเป็นข้อความใหม่
@@ -339,7 +339,7 @@ UI ออกแบบเป็นแผงควบคุม: ไฟสถาน
 
 | หน้า | มีอะไร |
 | --- | --- |
-| Task view | rail ซ้าย (งานและไฟสถานะ), session line ด้านบน, transcript ตรงกลาง, แผงรายละเอียดขวาซ่อนได้ |
+| Task view | rail ซ้าย (งานและไฟสถานะ), session line ด้านบน, transcript เต็มความกว้าง, แถบสถานะเหนือช่องพิมพ์ ไม่มีแผงขวา |
 | New task | ช่องพิมพ์งาน, workspace, budget ของงาน, Planner effort (xhigh หรือ high), แนบไฟล์, ติ๊ก "ข้าม Planner" แล้วเลือก agent |
 | Agents | รายการ agent, แก้ AGENT.md ใน Monaco พร้อม validate |
 | Workspaces | สร้าง/ลบ, ดู summary, แก้ `CLAUDE.md` |
@@ -354,14 +354,15 @@ UI ออกแบบเป็นแผงควบคุม: ไฟสถาน
 Task view:
 
 - **Rail ซ้าย**: ปุ่มงานใหม่ งานล่าสุดอยู่บน แต่ละงานมีไฟสถานะและบรรทัดสถานะ ล่างสุดคือ Agents, Usage, Settings, meter ตามโหมด auth (โหมด subscription: การใช้ limit 5 ชั่วโมงและรายสัปดาห์ · โหมด API key: ค่าใช้จ่ายวันนี้เทียบ budget ต่อวัน) และสถานะ Claude กับ Ollama
-- **หัวงาน**: ชื่องาน คำขอแบบย่อ workspace ค่าใช้จ่ายของงานเทียบ budget ปุ่มหยุดงาน และปุ่มซ่อนแผงรายละเอียด
+- **หัวงาน**: ชื่องาน คำขอแบบย่อ workspace ค่าใช้จ่ายของงานเทียบ budget และปุ่มหยุดงาน
 - **Session line**: แถวบนสุดวาด Planner → main → workers แต่ละ node มีไฟสถานะและบรรทัดสถานะ เส้นประคือยังไม่เริ่ม กด node เพื่อเปิด transcript และรายละเอียดของ session นั้น
 - **Transcript**: ข้อความ stream แบบ real-time, tool call เป็นแถวบรรทัดเดียว (`Read src/auth.ts`, `Bash npm test`) กดเพื่อดู input และ output, จุดสีขึ้นเฉพาะแถวที่รอคุณหรือ error, mailbox (prompt จาก parent, progress, report) เป็นแถวตามเวลา
 - **การ์ด**: Plan, Plan delta, Approval, Question, Budget และ Error ใช้ component เดียวกัน การ์ดที่รอคุณเกาะเหนือช่องพิมพ์จึงเห็นได้จากทุก session ส่วน Plan อยู่กลางหน้าระหว่างวางแผน และ Worker report อยู่ใน transcript ของ parent
-- **ช่องพิมพ์**: ส่งถึง session ที่เลือกใน session line ค่าเริ่มต้นคือ main ส่งถึง session ที่จบแล้วจะ resume session นั้น ระหว่างมีแผนรอยืนยันจะส่งถึง Planner
-- **แผงรายละเอียด**: model, effort, permission mode, tools, context meter (compact ที่ 200K), ค่าใช้จ่ายเทียบ budget แยก input, cache write, cache read, output, ไฟล์ที่แก้ (diff จาก input ของ Edit/Write) และปุ่มหยุด session ระหว่างวางแผนแสดงข้อมูล Planner และประวัติแผน
+- **ช่องพิมพ์**: ส่งถึง session ที่เลือกใน session line ค่าเริ่มต้นคือ main ส่งถึง session ที่จบแล้วจะ resume session นั้น ระหว่างมีแผนรอยืนยันจะส่งถึง Planner `Enter` ส่ง `Shift+Enter` ขึ้นบรรทัดใหม่ และ `Enter` ระหว่างที่ IME กำลังประกอบคำไม่ส่ง
+- **แถบสถานะ**: หนึ่งบรรทัดชิดขวาเหนือช่องพิมพ์ "● session · model · effort · context N%" พร้อมปุ่ม ⋯ (context เป็น "—" จนถึง P4)
+- **รายละเอียด session**: ปุ่ม ⋯ เปิด popover ขึ้นด้านบน ปิดด้วย `Esc` หรือกดข้างนอก มี model กับ effort ในบรรทัดเดียว, context meter (compact ที่ 200K ว่างไว้จนถึง P4), ไฟล์ที่แก้ (diff จาก input ของ Edit/Write ซ่อนเมื่อไม่มี), permission mode, tools (พับเป็น "Tools N ▾") และปุ่มหยุดหรือทำต่อ แถบ budget ขึ้นเมื่อ session ใช้ไปตั้งแต่ 80% ของ budget เท่านั้น ระหว่างวางแผนแถบและ popover เป็นของ Planner และมีประวัติแผน
 - **แจ้งเตือน**: badge ที่ title ของ tab และ browser notification เมื่อมีการ์ดรอ หรือ task จบ
-- **Keyboard**: `Ctrl+K` command palette, `Ctrl+Enter` = ปุ่มหลักของสิ่งที่ focus อยู่ (ยืนยันแผนในการ์ด, ส่งข้อความในช่องพิมพ์) ยกเว้นการ์ด approval ที่เป็น `defaultToNo`
+- **Keyboard**: `Ctrl+K` command palette, `Ctrl+Enter` = ปุ่มหลักของสิ่งที่ focus อยู่ (ยืนยันแผนในการ์ด, เริ่มงานในหน้า New task, ส่งข้อความในช่องพิมพ์ซึ่งใช้ `Enter` อย่างเดียวก็ได้) ยกเว้นการ์ด approval ที่เป็น `defaultToNo`
 
 ไฟสถานะใช้ความหมายสีตาม IEC 60073 และมีข้อความกำกับเสมอ:
 
@@ -388,7 +389,7 @@ Task view:
 6. สมมติฐานของ Planner หนึ่งบรรทัด
 7. ปุ่ม ยืนยันแผน (น้ำเงิน, `Ctrl+Enter`), แก้แผน, ยกเลิก
 
-การแก้ในการ์ด (model, effort, budget, การเริ่ม, prompt) บันทึกลง `edited_json` โดยไม่เรียก Planner ถ้าต้องคิดแผนใหม่ ให้กด แก้แผน แล้วพิมพ์ในช่องพิมพ์ซึ่งระหว่างนี้ส่งถึง Planner หรือเลือกคำตอบแล้วกด "ส่งคำตอบให้ Planner" ทั้งสองทางได้ version ใหม่ ร่างเก่าอยู่ในประวัติแผนที่แผงขวาพร้อมเวลาและค่าใช้จ่าย กดเพื่อเทียบ diff
+การแก้ในการ์ด (model, effort, budget, การเริ่ม, prompt) บันทึกลง `edited_json` โดยไม่เรียก Planner ถ้าต้องคิดแผนใหม่ ให้กด แก้แผน แล้วพิมพ์ในช่องพิมพ์ซึ่งระหว่างนี้ส่งถึง Planner หรือเลือกคำตอบแล้วกด "ส่งคำตอบให้ Planner" ทั้งสองทางได้ version ใหม่ ร่างเก่าอยู่ในประวัติแผนใน popover ของ ⋯ พร้อมเวลาและค่าใช้จ่าย กดเพื่อเทียบ diff
 
 ### Design tokens และ library
 
@@ -633,7 +634,8 @@ HARNESS_PORT=3000
 | Planner | `claude-opus-5-5`, effort `xhigh` | เลือก `high` ได้ทั้งใน Settings และตอนสร้างงาน |
 | ข้าม Planner | ปิด | เลือกเป็นรายครั้งตอน New task |
 | ภาษาภายใน | English | สรุปแผนและคำตอบสุดท้ายเป็นไทยเสมอ |
-| Budget ต่อ task | $2.00 | โหมด subscription นับเป็นราคาเทียบ API เกินแล้วขึ้นการ์ด |
+| Budget ต่อ session | $5.00 | `budget_usd` ใน AGENT.md ไม่ใช่ setting agent ที่ไม่ใส่ได้ค่านี้ และไม่เกิน budget ของ task |
+| Budget ต่อ task | $5.00 | ไม่ต่ำกว่า budget ต่อ session ไม่อย่างนั้น task จะหยุดก่อน โหมด subscription นับเป็นราคาเทียบ API เกินแล้วขึ้นการ์ด |
 | Budget ต่อวัน | $5.00 | เฉพาะโหมด API key นับเฉพาะ `usage.source` = `gateway` ตัดวันตาม `TZ` (Asia/Bangkok) |
 | ไม่เริ่ม worker ใหม่เมื่อ limit 5 ชั่วโมงใช้ไปเกิน | 85% | เฉพาะโหมด subscription session ที่รันอยู่ทำต่อ |
 | ทำต่อเองเมื่อ limit reset | เปิด | session ที่ `limited` กลับเข้าคิว |
@@ -723,7 +725,7 @@ Deliverables:
 2. Every table from DESIGN.md with migrations; settings seeded from "Defaults & configuration"; config/models.yaml seeded from DESIGN.md.
 3. Security: password login (HARNESS_PASSWORD, timing-safe compare, rate-limited), signed HttpOnly SameSite=Strict cookie, Host header allowlist, Origin check on every non-GET request and on the WebSocket upgrade.
 4. Model Gateway skeleton on port 3001 with the mock provider (deterministic SSE stream that includes usage). /api/health checks Claude auth through the runner (auth.status RPC runs claude auth status: authMethod oauth_token in subscription mode, shown as "token found; validity is confirmed at the first session" because the command does not validate the token; in API-key mode also GET /v1/models with the real key), and Ollama with GET /api/version (show a warning below 0.14.0, the first release with the Anthropic-compatible API).
-5. UI shell per DESIGN.md "UI/UX design" (if docs/ui/ holds the Harness UI mockups, match their layout and copy): login page, left rail (tasks with status lamps, meters by auth mode: 5-hour and weekly plan limits in subscription mode, today's spend against the daily budget in API-key mode, Anthropic and Ollama status), Task view frame (header, session line, transcript, details panel) with empty states, Settings page backed by the settings table, first-run wizard (health checks, Ollama models from /api/tags, first workspace created by the runner).
+5. UI shell per DESIGN.md "UI/UX design" (if docs/ui/ holds the Harness UI mockups, match their layout and copy): login page, left rail (tasks with status lamps, meters by auth mode: 5-hour and weekly plan limits in subscription mode, today's spend against the daily budget in API-key mode, Anthropic and Ollama status), Task view frame (header, session line, transcript, status strip) with empty states, Settings page backed by the settings table, first-run wizard (health checks, Ollama models from /api/tags, first workspace created by the runner).
 6. Scripts: dev (hot reload outside Docker), build, lint, typecheck, test (Vitest). Tests never call the real API.
 
 Show me the file tree and plan first, then wait for approval. When done, run typecheck, lint, tests and `docker compose build`, and report the results plus anything in DESIGN.md that looked wrong.
@@ -757,7 +759,7 @@ Runner (apps/runner):
 
 App:
 - AGENT.md loader (gray-matter + Zod) with a file watcher; edits apply to new sessions only. Seed the agents from DESIGN.md.
-- Option mapping and system-prompt assembly exactly as the DESIGN.md table: preset claude_code + append, or the custom body; then the workspace CLAUDE.md (max 8,000 characters); then the harness protocol block (empty until Phase 3).
+- Option mapping and system-prompt assembly exactly as the DESIGN.md table: preset claude_code + append, or the custom body; then the workspace CLAUDE.md (max 8,000 characters); then the Harness text every session gets; then the harness protocol block (empty until Phase 3).
 - Sessions API, events table, WebSocket fan-out (session.delta from partial messages is not stored), approval and question cards, permission_rules merged into allowedTools/disallowedTools at session start.
 - Workspaces: create (runner makes the folder, runs git init, adds .harness/ to .gitignore), list, scan.
 - Startup reconciliation: sessions marked running that the runner does not list in runner.hello become interrupted.
@@ -777,7 +779,7 @@ Implement Phase 2 of docs/DESIGN.md: Planner and Plan card.
 - System prompt = prompts/planner.md, copied from DESIGN.md. First user message, in this fixed order: agent catalog (name, description, role, model, tools), models from models.yaml, limits from settings, workspace summary (the scanned file tree until Phase 4), then the task. Keep the order and wording stable so revisions hit the cache.
 - After parsing: Zod plus the rules in DESIGN.md "Plan". On failure send the errors back once; on a second failure show the plan with warnings.
 - Revise: resume the planner's SDK session and send the feedback or answers as the next user message; new plans row with version + 1; the previous one becomes superseded.
-- Plan card exactly as DESIGN.md: Thai summary, collapsible English prompt editable inline, per-session model/effort/budget selects, auto/manual toggle, depends_on hint, questions as option chips plus free text (choosing one shows "send answers to Planner", which revises), Cancel / Edit / Confirm (Ctrl+Enter), plan history in the details panel as the version switcher with diff. Inline edits go to edited_json and never call the Planner.
+- Plan card exactly as DESIGN.md: Thai summary, collapsible English prompt editable inline, per-session model/effort/budget selects, auto/manual toggle, depends_on hint, questions as option chips plus free text (choosing one shows "send answers to Planner", which revises), Cancel / Edit / Confirm (Ctrl+Enter), plan history in the details popover (⋯) as the version switcher with diff. Inline edits go to edited_json and never call the Planner.
 - Confirm -> approved snapshot -> main session with the approved prompt. "Skip planner" builds a single-mode plan from the chosen agent.
 Done when: every new task gets a Plan card, I can revise it by chatting or answering its questions, and Confirm runs it.
 ```
@@ -791,7 +793,7 @@ Implement Phase 3 of docs/DESIGN.md: orchestrator / worker sessions.
 - Append the harness protocol blocks for main and worker from DESIGN.md, filled with the task title, approved workers and limits.
 - Mailbox: push into the live session (the SDK delivers after in-flight tool calls) or resume it if closed. Wrap reports as <worker_report key="..." status="...">...</worker_report>.
 - Fallbacks from the DESIGN.md table: missing submit_report (one reminder, then a partial report from the last message), worker error or max turns (blocked report), stop task.
-- UI: session line (Planner -> main -> workers with the status lamps from DESIGN.md); selecting a node opens that session's transcript and details panel and points the composer at it; worker report cards (summary, status, cost, time, open issues, full report on demand); Plan delta card.
+- UI: session line (Planner -> main -> workers with the status lamps from DESIGN.md); selecting a node opens that session's transcript, status strip and details popover and points the composer at it; worker report cards (summary, status, cost, time, open issues, full report on demand); Plan delta card.
 - Open item: how worker failures affect the task lamp. In Phase 1 the lamp of a task with nothing at work follows the main session only (DESIGN.md "UI/UX design", the lamp table), so a worker in error, interrupted or limited does not show in the rail. Show me the options before building it.
 - Integration tests with a fake runner: spawn -> report -> main continues; depends_on order; write-lock serialization; unplanned spawn -> approval; missing-report fallback.
 ```
@@ -800,7 +802,7 @@ Implement Phase 3 of docs/DESIGN.md: orchestrator / worker sessions.
 
 ```text
 Implement Phase 4 of docs/DESIGN.md: usage and local jobs.
-- Usage page per DESIGN.md (plan usage for the 5-hour and weekly windows in subscription mode, month total, 14-day spend, cost by model or agent, cost by task, cache reads with estimated savings, Ollama tokens; in subscription mode label every $ figure as API-equivalent) and meters in the rail and the details panel (context from Query.getContextUsage()).
+- Usage page per DESIGN.md (plan usage for the 5-hour and weekly windows in subscription mode, month total, 14-day spend, cost by model or agent, cost by task, cache reads with estimated savings, Ollama tokens; in subscription mode label every $ figure as API-equivalent) and meters in the rail, plus context in the status strip and the details popover (from Query.getContextUsage(); both are placeholders until then).
 - Ollama jobs through the gateway's ollama provider, using the job prompts in DESIGN.md: session titles, workspace summary (recompute when the tree hash changes), report compression above 2,500 characters, handoff summary for "Continue in fresh session". When Ollama is down and the fallback setting is on, run the job as a one-shot Agent SDK query on claude-haiku-5-5 at effort low with the same auth as other Claude sessions; otherwise truncate the title, send the raw tree, keep the report as is.
 - Pass CLAUDE_CODE_AUTO_COMPACT_WINDOW from settings to Claude sessions.
 - Cache hygiene: hash the system prompt and tool list per session, warn in the UI if either changes mid-session, log cache_read vs input per turn.
@@ -842,6 +844,13 @@ Rules:
 - questions: at most 3, only when the answer changes the plan, with 2-4 options each. Otherwise make a reasonable assumption and list it in assumptions.
 - Write prompt and briefs in English. Write summary_th in Thai for the user (2-4 sentences). Tell the main session to give its final answer to the user in Thai.
 - On revision: apply the user's feedback, keep everything else unchanged, and start summary_th with what changed.
+```
+
+### Harness (ทุก session)
+
+```text
+## Harness
+You run inside Harness, a web app where the user starts each task with an agent. Every agent has its own fixed set of tools. When a request needs a tool you do not have, say which tool is missing and suggest starting the task with an agent that has it; the Agents page shows the tools of each agent. Do not send the user to Claude Code or another app for it.
 ```
 
 ### Harness protocol (main)

@@ -33,7 +33,8 @@ export const SETTINGS_DEFAULTS: Settings = {
   'planner.model': 'claude-opus-5-5',
   'planner.effort': 'xhigh',
   'planner.skip_by_default': false,
-  'budget.task_usd': 2,
+  // Not below DEFAULT_SESSION_BUDGET_USD: a lower cap would stop a session before its own budget does.
+  'budget.task_usd': 5,
   'budget.daily_usd': 5,
   'limits.five_hour_pause_pct': 85,
   'limits.auto_resume': true,
