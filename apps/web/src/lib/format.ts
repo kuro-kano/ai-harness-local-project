@@ -21,6 +21,12 @@ export function formatReset(ms: number, now = Date.now()): string {
 
 export const formatTime = (ms: number) => time.format(new Date(ms));
 
+/** "18:30" today, "3 ธ.ค. 18:30" before. */
+export function formatUpdated(ms: number, now = Date.now()): string {
+  const sameDay = new Date(now).toDateString() === new Date(ms).toDateString();
+  return sameDay ? formatTime(ms) : `${formatDay(ms)} ${formatTime(ms)}`;
+}
+
 export function formatDay(ms: number): string {
   return dayMonth.format(new Date(ms));
 }

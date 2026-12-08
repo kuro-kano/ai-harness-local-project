@@ -127,6 +127,17 @@ export function useRefreshHealth() {
 export const useUsage = () =>
   useQuery({ queryKey: queryKeys.usage, queryFn: () => api('/usage', { schema: UsageSummary }), refetchInterval: 60_000 });
 
+/** Costs one small request on the plan, so only a click starts it. */
+export function useRefreshLimits() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api('/usage/refresh', { method: 'POST', schema: UsageSummary }),
+    onSuccess: (usage) => qc.setQueryData(queryKeys.usage, usage),
+    // The request also shows whether Claude takes the token.
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.health }),
+  });
+}
+
 export const useSettings = () =>
   useQuery({ queryKey: queryKeys.settings, queryFn: () => api('/settings', { schema: SettingsResponse }) });
 

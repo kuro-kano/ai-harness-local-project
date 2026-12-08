@@ -34,6 +34,7 @@ async function setup(options: Parameters<typeof fakeApp>[0] & { exec?: ExecFn; i
         exec,
         claudeExecutable: () => '/fake/claude',
         env: {},
+        checkLimits: vi.fn(),
         sessions: { start: vi.fn(), send: vi.fn(), interrupt: vi.fn(), close: vi.fn() },
       }),
   });

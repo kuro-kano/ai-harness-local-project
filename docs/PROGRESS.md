@@ -37,6 +37,7 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
   - [x] Pass `CLAUDE_CODE_OAUTH_TOKEN` and `RUNNER_SECRET` by file descriptor: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` through the SDK's `spawnClaudeCodeProcess`, plus a start wrapper for the runner. Never through `CLAUDE_BG_AUTH_SNAPSHOT_PATH`.
   - [x] Run the `/proc` contract tests a second time, to show that the change worked. The first run was in step 3; its results are in that step's log and show both secrets.
   - [x] Review the reviewer's `Bash(npm test *)`: it runs repository code without approval, and step 3 showed that such code can read the tokens. Propose options to the user before changing it. The user chose to ask for approval on every run.
+- [x] After step 10, asked for by the user before P2: age and refresh button of the plan limits in the rail
 
 After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file is updated, and the step is committed on `phase-1` (only its files, never `.env`, nothing pushed).
 
@@ -396,3 +397,18 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - New contract test with the reviewer's real options: `git diff` and Read do not ask, `npm test` asks and does not run when denied.
 - Seeding does not change existing files; the user edits `agents/reviewer/AGENT.md` on this machine.
 - Tests: typecheck and lint pass; 719 tests pass, 34 of them contract tests.
+
+### After step 10: age and refresh of the plan limits
+- Asked for by the user: usage outside the harness did not show in the rail until the next `rate_limit_event`.
+- Files, shared: `src/rpc/methods.ts` (`limits.check`). Runner: `src/limits.ts` (new), `src/handlers.ts`, `src/index.ts`; tests `limits` (new), `contract`, `connection`.
+- Files, app: `src/services/limit-refresh.ts` (new), `src/routes/api.ts` (`POST /api/usage/refresh`), `src/context.ts`, `src/harness.ts`; tests `limit-refresh` (new), `helpers.ts`.
+- Files, web: `src/components/rail-meters.tsx`, `meter.tsx`, `src/lib/use-now.ts` (new), `queries.ts`, `format.ts`, `error-text.ts`; test `status`. Docs: `docs/DESIGN.md` ("ความสดของ limit", the API and RPC tables, the P4 prompt, known limits).
+- No migration: `plan_limits.updated_at` was stored and sent already.
+- Contract test with the real CLI and the fake API: a refresh is exactly one `/v1/messages` call of about 2 KB on Haiku at effort low with the plan token and no tools; it leaves no files; a call refused with 429 still gives the limits.
+- Decisions made on the way:
+  - Dimmed means `--muted` instead of `--ink`, not opacity, so it stays readable. Calculated from the tokens, dark / light: text on `--rail` 7.36 / 5.57, bar on its track 4.60 / 4.23.
+  - The time has a date when it is not from today.
+  - The request is in the ledger without a task, and its login result counts for Claude health.
+  - The runner gives up after 45 s.
+- Not done: no look at it in a real browser (the script for that was refused by the permission check), and nothing has run against the real Anthropic API.
+- Tests: typecheck, lint, build and `docker compose build` pass; 735 tests pass, 35 of them contract tests.

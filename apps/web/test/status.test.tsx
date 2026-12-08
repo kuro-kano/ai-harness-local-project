@@ -1,12 +1,14 @@
-import { render, screen, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { taskLamp } from '@harness/shared';
 import type { TaskListItem } from '@harness/shared';
 import { claudeHealthText, healthLamp, ollamaHealthText } from '@/components/health-text.ts';
 import { LAMP_LABEL, Lamp } from '@/components/lamp.tsx';
 import { RailMeters } from '@/components/rail-meters.tsx';
 import { taskStatusText } from '@/components/rail.tsx';
-import { healthResponse, mockApi, renderApp, renderWithClient, signedInApi, usageResponse } from './utils.tsx';
+import { formatUpdated } from '@/lib/format.ts';
+import { errorResponse, healthResponse, mockApi, renderApp, renderWithClient, signedInApi, usageResponse } from './utils.tsx';
 
 const task = (overrides: Partial<TaskListItem>): TaskListItem => ({
   id: 't1',
@@ -134,5 +136,85 @@ describe('rail meters by auth mode', () => {
     expect(meter).toHaveAttribute('aria-valuenow', '25');
     expect(screen.getByText('วันนี้')).toBeInTheDocument();
     expect(screen.queryByRole('meter', { name: 'Limit 5 ชั่วโมงที่ใช้ไป' })).not.toBeInTheDocument();
+  });
+});
+
+describe('age of the plan limits', () => {
+  const MINUTE = 60_000;
+  const limits = (updatedAt: number, utilization = 0.42) =>
+    usageResponse({
+      planLimits: (['five_hour', 'seven_day'] as const).map((window) => ({ window, status: 'allowed', utilization, resetsAt: null, updatedAt })),
+    });
+  const button = () => screen.findByRole('button', { name: 'ดึง limit ล่าสุด' });
+  const isStale = () => document.querySelector('[data-stale]')!.getAttribute('data-stale') === 'true';
+  afterEach(() => vi.useRealTimers());
+
+  it('writes the time, with the date when it was not today', () => {
+    const at = new Date(2026, 11, 9, 9, 5).getTime();
+    expect(formatUpdated(at, new Date(2026, 11, 9, 23, 59).getTime())).toBe('09:05');
+    expect(formatUpdated(at, new Date(2026, 11, 10, 0, 1).getTime())).toBe('9 ธ.ค. 09:05');
+  });
+
+  it('dims the meters once the numbers are older than 15 minutes, without asking app again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const start = new Date(2026, 11, 9, 12).getTime();
+    vi.setSystemTime(start);
+    mockApi({ 'GET /usage': limits(start - 14 * MINUTE) });
+    renderWithClient(<RailMeters />);
+    expect(await screen.findByText('อัปเดตล่าสุด 11:46')).toBeInTheDocument();
+    expect(isStale()).toBe(false);
+    act(() => void vi.advanceTimersByTime(2 * MINUTE));
+    expect(isStale()).toBe(true);
+    expect(screen.getByText('อัปเดตล่าสุด 11:46')).toBeInTheDocument();
+  });
+
+  it('asks only on a click, shows that it runs and then the new numbers', async () => {
+    let answer = (_: unknown) => {};
+    const calls = mockApi({ 'GET /usage': limits(Date.now() - 60 * MINUTE), 'POST /usage/refresh': () => new Promise((resolve) => (answer = resolve)) });
+    const refreshes = () => calls.filter((c) => c.path === '/usage/refresh');
+    renderWithClient(<RailMeters />);
+    const refresh = await button();
+    expect(refresh).toHaveAttribute('title', 'ดึงตัวเลขล่าสุด ใช้ limit ของ plan เล็กน้อย');
+    expect(isStale()).toBe(true);
+    expect(refreshes()).toEqual([]);
+
+    await userEvent.click(refresh);
+    await waitFor(() => expect(refresh).toHaveAttribute('aria-busy', 'true'));
+    expect(refresh.querySelector('svg')).toHaveClass('animate-spin');
+    await userEvent.click(refresh);
+    expect(refreshes()).toHaveLength(1);
+
+    answer(limits(Date.now(), 0.5));
+    await waitFor(() => expect(screen.getByRole('meter', { name: 'Limit 5 ชั่วโมงที่ใช้ไป' })).toHaveAttribute('aria-valuenow', '50'));
+    expect(isStale()).toBe(false);
+    expect(refresh).toHaveAttribute('aria-busy', 'false');
+    expect(refresh).toHaveFocus();
+  });
+
+  it('shows an error line and keeps the old numbers when it fails; a second try clears it', async () => {
+    let works = false;
+    mockApi({
+      'GET /usage': limits(Date.now() - MINUTE),
+      'POST /usage/refresh': () => (works ? limits(Date.now(), 0.5) : errorResponse(503, 'runner_offline', 'The runner is not connected')),
+    });
+    renderWithClient(<RailMeters />);
+    await userEvent.click(await button());
+    expect(await screen.findByRole('alert')).toHaveTextContent('runner ไม่ได้เชื่อมต่อ');
+    expect(screen.getByRole('meter', { name: 'Limit 5 ชั่วโมงที่ใช้ไป' })).toHaveAttribute('aria-valuenow', '42');
+    works = true;
+    await userEvent.click(await button());
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  });
+
+  it('is there before the first session, and not in API key mode', async () => {
+    mockApi({ 'GET /usage': usageResponse() });
+    const { unmount } = renderWithClient(<RailMeters />);
+    expect(await button()).toBeInTheDocument();
+    expect(screen.getByText('ยังไม่มีข้อมูล')).toBeInTheDocument();
+    unmount();
+    mockApi({ 'GET /usage': usageResponse({ authMode: 'api_key' }) });
+    renderWithClient(<RailMeters />);
+    expect(await screen.findByText('วันนี้')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 });

@@ -13,6 +13,7 @@ import { ApprovalsService } from './services/approvals.ts';
 import { BudgetService } from './services/budget.ts';
 import { EventsHub } from './services/events-hub.ts';
 import { HealthService } from './services/health.ts';
+import { LimitRefreshService } from './services/limit-refresh.ts';
 import { McpService } from './services/mcp.ts';
 import { ModelsService } from './services/models.ts';
 import { OllamaClient } from './services/ollama.ts';
@@ -100,6 +101,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     limitResumeDelayMs: options.limitResumeDelayMs,
   });
   runner.serve(sessions);
+  const limitRefresh = new LimitRefreshService({ settings, runner, planLimits, usage, health, log: log.child({ service: 'limit-refresh' }) });
   const ctx: AppContext = {
     config,
     log,
@@ -116,6 +118,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     tasks: new TasksService(db, approvals, sessionEvents),
     usage,
     planLimits,
+    limitRefresh,
     approvals,
     budget,
     sessions,

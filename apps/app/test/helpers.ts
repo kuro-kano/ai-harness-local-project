@@ -138,6 +138,8 @@ export async function login(h: Harness, host = 'localhost:3000'): Promise<string
 export type FakeRunnerOptions = {
   secret?: string;
   authStatus?: () => AuthStatusResult | Promise<AuthStatusResult>;
+  /** The SDK messages that limits.check returns; throw to refuse it. */
+  limitsCheck?: (request: { model: string; effort: string }) => unknown[] | Promise<unknown[]>;
   workspaceCreate?: (name: string) => WorkspaceCreateResult | Promise<WorkspaceCreateResult>;
   /** Send runner.hello after connecting (default true). */
   hello?: boolean;
@@ -190,6 +192,7 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
           runner.authStatusCalls++;
           return options.authStatus ? options.authStatus() : OAUTH_STATUS;
         });
+        peer.handle('limits.check', async (request) => ({ messages: (await options.limitsCheck?.(request)) ?? [] }));
         peer.handle('workspace.create', ({ name }) =>
           options.workspaceCreate
             ? options.workspaceCreate(name)

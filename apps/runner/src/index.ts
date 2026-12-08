@@ -6,6 +6,7 @@ import { ConfigError, loadConfig, scrubEnv } from './config.ts';
 import { RunnerConnection } from './connection.ts';
 import { execProcess, resolveClaudeExecutable, sdkVersion } from './claude-cli.ts';
 import { registerHandlers } from './handlers.ts';
+import { checkLimits } from './limits.ts';
 import { takeSecrets } from './secrets.ts';
 import { SessionService } from './sessions.ts';
 
@@ -67,7 +68,15 @@ const connection = new RunnerConnection({
   }),
   onReady: (peer) => channel.attach(peer),
   onClosed: () => channel.detach(),
-  register: (peer) => registerHandlers(peer, { config, exec: execProcess, claudeExecutable, env: process.env, sessions }),
+  register: (peer) =>
+    registerHandlers(peer, {
+      config,
+      exec: execProcess,
+      claudeExecutable,
+      env: process.env,
+      checkLimits: (request) => checkLimits({ query, env: process.env, executable: claudeExecutable(), oauthToken: config.oauthToken }, request),
+      sessions,
+    }),
 });
 
 connection.start();

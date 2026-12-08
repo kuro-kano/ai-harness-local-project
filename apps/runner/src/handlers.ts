@@ -2,6 +2,7 @@ import type { RunnerConfig } from './config.ts';
 import type { RunnerPeer } from './connection.ts';
 import { claudeAuthStatus } from './claude-cli.ts';
 import type { ExecFn } from './claude-cli.ts';
+import type { checkLimits } from './limits.ts';
 import type { SessionService } from './sessions.ts';
 import { createWorkspace, scanWorkspace } from './workspace.ts';
 
@@ -11,6 +12,7 @@ export type HandlerDeps = {
   /** Resolved lazily so a missing binary fails the health check, not the runner. */
   claudeExecutable: () => string;
   env: NodeJS.ProcessEnv;
+  checkLimits: (request: Parameters<typeof checkLimits>[1]) => ReturnType<typeof checkLimits>;
   sessions: Pick<SessionService, 'start' | 'send' | 'interrupt' | 'close'>;
 };
 
@@ -21,6 +23,7 @@ export function registerHandlers(peer: RunnerPeer, deps: HandlerDeps): void {
   peer.handle('auth.status', () =>
     claudeAuthStatus({ exec: deps.exec, executable: deps.claudeExecutable(), env: deps.env, oauthToken: deps.config.oauthToken }),
   );
+  peer.handle('limits.check', (request) => deps.checkLimits(request));
   peer.handle('workspace.create', ({ name }) =>
     createWorkspace(deps.config.workspacesDir, name, { exec: deps.exec, env: deps.env }),
   );

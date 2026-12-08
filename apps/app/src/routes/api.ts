@@ -86,4 +86,6 @@ export async function apiRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext
 
   // --- usage (rail meters) ---------------------------------------------------
   app.get('/usage', async () => ctx.usage.summary());
+
+  app.post('/usage/refresh', async () => ctx.limitRefresh.refresh());
 }

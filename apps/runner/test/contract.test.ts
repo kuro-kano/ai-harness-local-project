@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { release, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -547,6 +547,37 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       const again = await say('limits', 'three');
       expect(limits(again)).toEqual([]);
       expect(turnOutcome(again.at(-1)!, false)).toMatchObject({ kind: 'error', status: 429 });
+    });
+
+    it('limits.check reads both windows with a single small request, and leaves nothing on the disk', async () => {
+      const check = async () => {
+        const before = api.calls.length;
+        const { messages: seen } = await peer().request('limits.check', { model: 'claude-haiku-5-5', effort: 'low' }, { timeoutMs: SLOW });
+        // Time for a call that would come after the answer.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        return { seen: seen as SdkMessage[], calls: api.calls.slice(before).filter((c) => c.path.startsWith('/v1/messages')) };
+      };
+      const leftovers = () => readdirSync(tmpdir()).filter((name) => name.startsWith('harness-limits-'));
+      const sessionFolders = readdirSync(path.join(root, 'sessions'));
+      set('allowed', '0.4');
+      const { seen, calls } = await check();
+      console.info(`[contract] limits.check: ${calls.map((c) => `${c.body?.model} ${JSON.stringify(c.body).length} bytes`).join(', ')}; ${seen.map((m) => m.subtype ?? m.type).join(' ')}`);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ via: 'anthropic', headers: { authorization: `Bearer ${OAUTH_TOKEN}` }, body: { model: 'claude-haiku-5-5', output_config: { effort: 'low' } } });
+      expect(calls[0]!.body!.tools ?? []).toEqual([]);
+      expect(Object.fromEntries(limits(seen)[0]!.windows)).toMatchObject({ five_hour: { utilization: 0.4, resetsAt }, seven_day: { utilization: 0.31 } });
+      expect(turnOutcome(seen.at(-1)!, false)).toEqual({ kind: 'success' });
+      const tracker = new UsageTracker();
+      expect(new Set(seen.flatMap((m) => tracker.read(m) ?? [])).size).toBe(1);
+
+      // Used up: the refused call still says so.
+      set('rejected', '1');
+      api.plan.refuse = true;
+      const refused = await check();
+      expect(refused.calls).toHaveLength(1);
+      expect(limits(refused.seen)[0]!.limit).toMatchObject({ window: 'five_hour' });
+      expect(leftovers()).toEqual([]);
+      expect(readdirSync(path.join(root, 'sessions'))).toEqual(sessionFolders);
     });
 
     it('with extra usage the event says rejected although the session goes on, and an interrupt stops it', async () => {

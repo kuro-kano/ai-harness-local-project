@@ -4,6 +4,8 @@ import { ApiRequestError } from './api.ts';
 const TEXT: Record<string, string> = {
   network_error: 'ต่อ Harness ไม่ได้ ลองใหม่อีกครั้ง',
   runner_offline: 'runner ไม่ได้เชื่อมต่อ ดู log ด้วย docker compose logs runner แล้วลองใหม่',
+  limits_auth_failed: 'ดึงไม่สำเร็จ Claude ไม่รับ token แก้ใน .env แล้ว restart',
+  limits_unavailable: 'ดึงตัวเลขล่าสุดไม่สำเร็จ ลองใหม่อีกครั้ง',
   api_key_missing: 'โหมด API key ต้องมี ANTHROPIC_API_KEY ใน .env จากนั้น restart',
   approval_expired: 'การ์ดนี้หมดอายุแล้ว คำสั่งไม่ได้รัน',
   approval_already_decided: 'การ์ดนี้ตอบไปแล้ว',

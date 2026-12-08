@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Effort } from '../enums.ts';
 import { SessionConfig } from '../session-config.ts';
 import { WorkspaceName } from '../workspace.ts';
 
@@ -55,6 +56,8 @@ export type WorkspaceScanResult = z.infer<typeof WorkspaceScanResult>;
 export const runnerApi = {
   requests: {
     'auth.status': { params: z.strictObject({}), result: AuthStatusResult },
+    /** One minimal request on the plan. Its SDK messages carry the current plan limits. */
+    'limits.check': { params: z.strictObject({ model: z.string().min(1), effort: Effort }), result: z.strictObject({ messages: z.array(z.unknown()) }) },
     'workspace.create': { params: z.strictObject({ name: WorkspaceName }), result: WorkspaceCreateResult },
     'workspace.scan': { params: z.strictObject({ name: WorkspaceName }), result: WorkspaceScanResult },
     'session.start': { params: z.strictObject({ config: SessionConfig }), result: Ok },

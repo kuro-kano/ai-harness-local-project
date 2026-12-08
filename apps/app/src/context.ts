@@ -6,6 +6,7 @@ import type { ApprovalsService } from './services/approvals.ts';
 import type { BudgetService } from './services/budget.ts';
 import type { EventsHub } from './services/events-hub.ts';
 import type { HealthService } from './services/health.ts';
+import type { LimitRefreshService } from './services/limit-refresh.ts';
 import type { McpService } from './services/mcp.ts';
 import type { ModelsService } from './services/models.ts';
 import type { OllamaClient } from './services/ollama.ts';
@@ -34,6 +35,7 @@ export type AppContext = {
   tasks: TasksService;
   usage: UsageService;
   planLimits: PlanLimitsService;
+  limitRefresh: LimitRefreshService;
   approvals: ApprovalsService;
   budget: BudgetService;
   sessions: SessionManager;

@@ -333,6 +333,13 @@ Web search คิดเพิ่ม $10 ต่อ 1,000 ครั้ง
 
 **Plan limits** (ตรวจกับ SDK 0.3.337): แต่ละ `rate_limit_event` บอก window เดียวตาม `rateLimitType` และ CLI ส่ง `unifiedWindows` มาด้วย ซึ่งมี `utilization` (0 ถึง 1) และ `resetsAt` (วินาที) ของ `five_hour` และ `seven_day` app เก็บทั้งสองทาง แปลง `resetsAt` เป็นมิลลิวินาที และไม่เก็บ window ของ overage เมื่อ `rejected` และเปิดทำต่อเองไว้ session จะ resume หลัง `resetsAt` 30 วินาที
 
+**ความสดของ limit** (มิเตอร์ใน rail ตอนนี้ และหน้า Usage ของ P4 ใช้ตัวเลขชุดเดียวกัน): ตัวเลขเปลี่ยนเมื่อ session ใน harness ได้ `rate_limit_event` เท่านั้น การใช้ plan ใน claude.ai หรือ Claude Code นอก harness จึงยังไม่เห็นจนกว่าจะมี event ถัดไป
+
+- ใต้มิเตอร์มี "อัปเดตล่าสุด HH:MM" (มีวันที่ด้วยถ้าไม่ใช่วันนี้) จาก `plan_limits.updated_at` ตัวล่าสุดของสอง window ที่แสดง เก่ากว่า 15 นาทีแล้วมิเตอร์และเวลาเปลี่ยนจาก `--ink` เป็น `--muted`
+- ปุ่มรีเฟรชข้างเวลาเรียก `POST /api/usage/refresh` ซึ่งให้ runner ส่ง request เล็กที่สุดครั้งเดียว (`limits.check`: `claude-haiku-5-5`, effort `low`, token ของ plan, ไม่มี tool, ไม่เก็บ transcript) แล้วอ่าน limit จากคำตอบ ถ้า plan เต็มแล้ว call ที่ถูกปฏิเสธก็ยังบอกตัวเลข ระหว่างรอ icon หมุน ถ้าไม่สำเร็จขึ้นบรรทัด error และตัวเลขเดิมยังอยู่
+- request นี้ใช้ limit ของ plan เล็กน้อย จึง**ไม่มีการดึงเอง**ตามเวลา กดเท่านั้น กดซ้อนกันได้ request เดียว และอยู่ใน ledger เป็นแถวที่ไม่มี task กับ session (`source` = `sdk`)
+- มีเฉพาะโหมด subscription ผลของ request นับเป็นผล login ของ health เหมือน session จริง
+
 - CLI ส่ง event เฉพาะเมื่อค่าเปลี่ยน app จึงจำ limit ของ session ที่เปิดอยู่ไว้ ถ้ากด Resume ก่อน reset แล้วถูกปฏิเสธอีก session กลับเป็น `limited` แม้ไม่มี event ใหม่
 - **extra usage**: ถ้าเปิดไว้ในบัญชี claude.ai event เป็น `rejected` เหมือนกันแต่มี `isUsingOverage: true` และ session ทำต่อโดยใช้เงินจริง app จึง interrupt หลัง message แรกที่ใช้ extra usage แล้วตั้งเป็น `limited` ถ้า turn จบพอดี session เป็น `idle` ส่วนข้อความที่ส่งก่อน reset เปิด process ใหม่ และใช้ extra usage ได้ไม่เกิน 1 message ก่อนถูกหยุดอีก
 - เวลา reset ของแต่ละ session อยู่ใน event `harness.limited` app ตั้งเวลาใหม่จาก event นี้ทุกครั้งที่ได้ `runner.hello` restart จึงไม่ทำให้หาย
@@ -469,6 +476,7 @@ Task view:
 | `GET/POST/DELETE /api/workspaces` | จัดการ workspace (`DELETE` ยังไม่ทำใน P1) |
 | `GET /api/workspaces/:name/scan` | file tree และ `CLAUDE.md` จาก runner ตอบ 503 เมื่อ runner offline และ 404 เมื่อไม่มี workspace (`workspace_not_found`) หรือโฟลเดอร์หายไป (`workspace_folder_missing`) |
 | `GET /api/usage`, `GET/PUT /api/settings`, `GET /api/health` | อื่นๆ |
+| `POST /api/usage/refresh` | ดึง limit ของ plan ตอนนี้ด้วย request เล็ก 1 ครั้ง ตอบเหมือน `GET /api/usage` (ดู "ความสดของ limit") ไม่สำเร็จตอบ 502, 503 เมื่อ runner offline และ 409 นอกโหมด subscription |
 | `GET /api/ollama/models` | รายการ model จาก `GET /api/tags` ของ Ollama ให้ first-run และ Settings เลือก |
 | `WS /ws` | `task.updated`, `session.updated`, `session.event`, `session.delta`, `plan.updated`, `approval.created`, `approval.resolved`, `usage.updated` |
 
@@ -478,7 +486,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 
 | ทิศทาง | Method |
 | --- | --- |
-| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.close(id)`, `workspace.create(name)`, `workspace.scan(name)`, `auth.status()` (รัน `claude auth status` ให้ `/api/health`) |
+| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.close(id)`, `workspace.create(name)`, `workspace.scan(name)`, `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
 | runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir, sessionsDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ |
 | runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath, suppressAlwaysAllowRule, defaultToNo ให้การ์ด), `harness.call(id, tool, args)` จาก harness tools |
 
@@ -841,7 +849,7 @@ Implement Phase 3 of docs/DESIGN.md: orchestrator / worker sessions.
 
 ```text
 Implement Phase 4 of docs/DESIGN.md: usage and local jobs.
-- Usage page per DESIGN.md (plan usage for the 5-hour and weekly windows in subscription mode, month total, 14-day spend, cost by model or agent, cost by task, cache reads with estimated savings, Ollama tokens; in subscription mode label every $ figure as API-equivalent) and meters in the rail, plus context in the status strip and the details popover (from Query.getContextUsage(); both are placeholders until then).
+- Usage page per DESIGN.md (plan usage for the 5-hour and weekly windows in subscription mode, month total, 14-day spend, cost by model or agent, cost by task, cache reads with estimated savings, Ollama tokens; in subscription mode label every $ figure as API-equivalent) and meters in the rail (the plan limits there already show their age and have a refresh button, DESIGN.md "ความสดของ limit"; the Usage page uses the same numbers, time and button, and nothing polls), plus context in the status strip and the details popover (from Query.getContextUsage(); both are placeholders until then).
 - Ollama jobs through the gateway's ollama provider, using the job prompts in DESIGN.md: session titles, workspace summary (recompute when the tree hash changes), report compression above 2,500 characters, handoff summary for "Continue in fresh session". When Ollama is down and the fallback setting is on, run the job as a one-shot Agent SDK query on claude-haiku-5-5 at effort low with the same auth as other Claude sessions; otherwise truncate the title, send the raw tree, keep the report as is.
 - Pass CLAUDE_CODE_AUTO_COMPACT_WINDOW from settings to Claude sessions.
 - Cache hygiene: hash the system prompt and tool list per session, warn in the UI if either changes mid-session, log cache_read vs input per turn.
@@ -935,7 +943,7 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
 - Worker บน local model เหมาะกับงานสั้น: Claude Code ตั้งเกณฑ์ auto-compact ได้ต่ำสุด 100,000 tokens ซึ่งมากกว่า context ของ local model ส่วนใหญ่ `local-helper` จึงตั้ง `max_turns: 15` และ Ollama ต้องตั้ง context อย่างน้อย 64K
 - Claude Code เลิกรอ local model ที่ไม่ส่งอะไรกลับเลยหลัง 10 นาที (`API_TIMEOUT_MS`) แล้วส่ง request ใหม่ local model ที่อ่าน prompt นานกว่านั้นจึงอาจไม่ได้ตอบ และ Ollama ที่ค้างก็ใช้เวลาเท่านี้กว่าจะรู้
 - Budget เกินได้ไม่เกิน 1 request (โหมด API key) หรือ 1 message (โหมด subscription) เพราะสิ่งที่กำลัง stream อยู่ตัดกลางทางไม่ได้
-- **extra usage ยังเสียเงินได้ 1 message** เหมือน budget ที่เกินได้ 1 message เพราะ app รู้ว่าใช้ extra usage หลัง message นั้นแล้ว และข้อความที่ส่งเองก่อน reset แต่ละครั้งเสียได้อีก 1 message ทางเดียวที่กันได้คือปิด extra usage ใน claude.ai
+- **extra usage ยังเสียเงินได้ 1 message** เหมือน budget ที่เกินได้ 1 message เพราะ app รู้ว่าใช้ extra usage หลัง message นั้นแล้ว และข้อความที่ส่งเอง หรือการกดรีเฟรช limit ก่อน reset แต่ละครั้งเสียได้อีก 1 message ทางเดียวที่กันได้คือปิด extra usage ใน claude.ai
 - ก่อนเปิด egress proxy (P5) agent ใน runner ยังส่งข้อมูลใน workspace ออกเน็ตได้ จึงไม่ควรเก็บ secret จริงใน workspace
 - ราคาใน `models.yaml` ไม่อัปเดตเอง ต้องแก้เมื่อ Anthropic เปลี่ยนราคา
 - Agent SDK pin version ไว้ที่ 0.3.337 อัปเดตเมื่อพร้อม แล้วตรวจตาราง "ความต่างของ SDK" ใหม่ทุกข้อ และรัน test (รวม contract test) ก่อนใช้งาน
