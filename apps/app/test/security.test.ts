@@ -209,11 +209,12 @@ describe('headers and static files', () => {
   it('sends a strict CSP and the usual hardening headers', async () => {
     const harness = await start();
     const res = await harness.publicServer.inject({ method: 'GET', url: '/api/auth/me', headers: browser() });
-    const csp = String(res.headers['content-security-policy']);
-    for (const directive of ["default-src 'self'", "script-src 'self'", "style-src 'self'", "frame-ancestors 'none'", "object-src 'none'"]) {
+    const csp = String(res.headers['content-security-policy']).split(';');
+    // Whole directives: anything added to script-src fails here.
+    for (const directive of ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "frame-ancestors 'none'", "object-src 'none'"]) {
       expect(csp).toContain(directive);
     }
-    expect(csp).not.toContain('unsafe-inline');
+    expect(csp.filter((d) => d.includes('unsafe') || d.startsWith('script-src'))).toEqual(["script-src 'self'", "style-src 'self' 'unsafe-inline'"]);
     expect(res.headers['x-content-type-options']).toBe('nosniff');
     expect(res.headers['strict-transport-security']).toBeUndefined();
   });

@@ -711,6 +711,19 @@ describe('auth mode changes', () => {
     expect(row(sessionId)).toMatchObject({ status: 'running', tokenHash: null, configJson: { auth: 'plan' } });
   });
 
+  it('a refused API key turns the session and Claude health red, and only in api_key mode', async () => {
+    const fetch = fakeFetch({ version: null, models: [], calls: [] }, { [ANTHROPIC_MODELS_URL_FOR_TEST]: () => Response.json({ data: [] }) });
+    await boot({ ...WITH_KEY, fetch });
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT, { type: 'assistant', error: 'authentication_failed', message: {} }, apiError(401, 'invalid x-api-key'));
+    expect(row(sessionId).status).toBe('error');
+    expect(ofType(sessionId, 'harness.error')).toMatchObject([{ code: 'auth_failed' }]);
+    expect((await h.ctx.health.check()).claude).toMatchObject({ mode: 'api_key', state: 'error', code: 'session_auth_failed' });
+    await h.ctx.settings.update({ 'claude.auth_mode': 'subscription' });
+    expect((await h.ctx.health.check()).claude.state).toBe('ok');
+  });
+
   it('changes nothing when there is no API key', async () => {
     await boot();
     const { sessionId } = await createTask();

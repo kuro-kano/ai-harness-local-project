@@ -29,15 +29,14 @@ export async function buildPublicServer(ctx: AppContext): Promise<FastifyInstanc
   app.addHook('onRequest', browserGuard);
   await app.register(fastifyCookie, { secret: ctx.config.sessionSecret });
   await app.register(fastifyHelmet, {
-    // TODO(P1): highlighted code (Shiki) writes inline style attributes. Either add
-    // "style-src-attr 'unsafe-inline'" or switch Shiki to class-based output
-    // (DESIGN.md P1 prompt). React's style props use the CSSOM and are not affected.
+    // Monaco writes <style> elements and style attributes, so styles may be inline. Scripts may
+    // not, and there is no WebAssembly either: Shiki uses its JavaScript regex engine.
     contentSecurityPolicy: {
       useDefaults: false,
       directives: {
         defaultSrc: ["'self'"],
         scriptSrc: ["'self'"],
-        styleSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
         imgSrc: ["'self'", 'data:'],
         fontSrc: ["'self'"],
         connectSrc: ["'self'"],

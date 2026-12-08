@@ -24,5 +24,12 @@ export function sendAnthropicError(
   return reply.code(status).type('application/json').send(anthropicErrorBody(type, message));
 }
 
+/**
+ * Sent with a 401 for the API key. Without it Claude Code retries for about 3 minutes (CLI 2.1.337),
+ * and the session looks busy all that time. With it the turn ends at once, and app reads the
+ * result: the session is `error` and Claude health is red.
+ */
+export const NO_RETRY = { 'x-should-retry': 'false' } as const;
+
 /** Prefix of the message when a budget blocks a request (DESIGN.md "Model Gateway"). */
 export const BUDGET_EXCEEDED_PREFIX = 'HARNESS_BUDGET_EXCEEDED';

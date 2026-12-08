@@ -26,7 +26,10 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
   - [x] Approval card: no "always" button when `alwaysRules` is null; with `defaultToNo`, Deny has the focus and Ctrl+Enter does not approve. Test both.
 - [x] Step 8 follow-up, decided by the user before step 9: the lamp of an idle task follows its main session
 - [ ] Step 9. CSP, Docker and final check
-  - [ ] api_key mode: when the gateway gets a 401 from Anthropic, mark the session `error` and Claude health red at once, instead of waiting about 3 minutes for the CLI's retries.
+  - [x] CSP, the `GATEWAY_URL` of the app image, all checks and `docker compose build`
+  - [x] api_key mode: when the gateway gets a 401 from Anthropic, mark the session `error` and Claude health red at once, instead of waiting about 3 minutes for the CLI's retries.
+  - [x] Definition of done a to i on the built images, with a fake API
+  - [ ] Definition of done a to i with the user, on the real plan token
 - [ ] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
   - [ ] Pass `CLAUDE_CODE_OAUTH_TOKEN` and `RUNNER_SECRET` by file descriptor: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` through the SDK's `spawnClaudeCodeProcess`, plus a start wrapper for the runner. Never through `CLAUDE_BG_AUTH_SNAPSHOT_PATH`.
   - [ ] Run the `/proc` contract tests a second time, to show that the change worked. The first run was in step 3; its results are in that step's log and show both secrets.
@@ -36,9 +39,9 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- In progress: none.
-- Next: step 9 (CSP, Docker and final check).
-- Waiting for the user: nothing.
+- In progress: step 9. Only the Definition of done with the user is left (the list is at the end of the approved plan).
+- Next: step 10, after the Definition of done passes.
+- Waiting for the user: start the new images with `docker compose up -d` and go through the list. The containers that run now are still the ones of Phase 0.
 
 ## Stop points
 
@@ -294,3 +297,17 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - Tests: typecheck and lint pass; 681 tests pass. In an earlier run one contract test failed ("a session opens its own long tool results and plan file"): it reads only the last API call, and another call can come in between. Fixed in step 9.
 - Decision made on the way: a `limited` main session keeps its task `running`, not `idle`, so the lamp is amber for that case too. The task's status did not change.
 - A task stopped with the Stop button is amber too, because Stop makes its session `interrupted`.
+
+### Step 9
+- Files, app: `src/servers/public.ts` (the CSP), `src/gateway/errors.ts`, `src/gateway/routes.ts`; tests `security`, `gateway-forward`, `sessions`.
+- Files, other: runner `test/contract.test.ts`, `test/fake-anthropic.ts`; web `index.html`, `src/components/ui/native-select.tsx` (comments only); `docs/DESIGN.md` ("Model Gateway" item 5, row 9 of the SDK table). The app Dockerfile has had `GATEWAY_URL` since step 5.
+- Tests: typecheck, lint, build and `docker compose build` pass; 683 tests pass, 33 of them contract tests.
+- The 401: the gateway adds `x-should-retry: false` to a 401 from Anthropic, and to its own when there is no key. Claude Code then ends the turn at once, and the existing code for a failed login marks the session and health. Measured with the real CLI: 44 ms instead of 179 s. The contract test checks it, because it depends on the CLI.
+- Definition of done, run by a script on the built images with compose.yaml, throwaway folders and secrets, and the contract test's fake API instead of Anthropic:
+  - a to h pass in subscription mode. c and e were repeated in api_key mode, and a refused key turned the session and health red in under a second.
+  - i passes in headless Chromium: highlighted TypeScript, Monaco, and no CSP violation on Login, Task view, New task, Agents, Workspaces and Settings. An inline script is still blocked, and the pages load nothing from another host.
+  - Not checked: a real token, a real API key, real rate limits, and a real model on Ollama.
+- Fixed on the way: the contract test about plan files read only the last API call, which can be a background call.
+- For the user to know:
+  - For Anthropic's message "invalid x-api-key" Claude Code writes "Not logged in · Please run /login", also in api_key mode. The error card shows that text as the detail; its Thai help and health do say to fix `.env`.
+  - Thai inside monospaced text (`agents/<ชื่อ>/AGENT.md` on the Agents page) uses a font of the system. Without a Thai font there it shows boxes, as in the test container.

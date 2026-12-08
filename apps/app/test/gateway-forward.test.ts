@@ -169,6 +169,17 @@ describe('gateway → Anthropic', () => {
     expect(usageRows(h!)).toEqual([]);
   });
 
+  it('tells Claude Code not to retry when Anthropic refuses the key', async () => {
+    const error = { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } };
+    const up = await upstream((_req, res) => json(res, 401, error, { 'x-should-retry': 'true' }));
+    const base = await gateway(up.url);
+    const s = session({ provider: 'anthropic' });
+    const res = await fetch(`${base}/v1/messages`, { method: 'POST', headers: { 'x-api-key': s.token }, body: '{}' });
+    expect(res.status).toBe(401);
+    expect(res.headers.get('x-should-retry')).toBe('false');
+    expect(await res.json()).toEqual(error);
+  });
+
   it('never follows a redirect with the key', async () => {
     const elsewhere = await upstream((_req, res) => json(res, 200, MESSAGE));
     const up = await upstream((_req, res) => res.writeHead(307, { location: `${elsewhere.url}/v1/messages` }).end());
@@ -215,6 +226,7 @@ describe('gateway → Anthropic', () => {
     h!.ctx.config.anthropicApiKey = undefined;
     const noKey = await post();
     expect(noKey.status).toBe(401);
+    expect(noKey.headers.get('x-should-retry')).toBe('false');
     expect(await noKey.json()).toMatchObject({ error: { type: 'authentication_error' } });
   });
 

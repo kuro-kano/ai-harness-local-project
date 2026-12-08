@@ -8,7 +8,7 @@ import type { AppContext } from '../context.ts';
 import { describeExceeded } from '../services/budget.ts';
 import { errorMessage } from '../services/ollama.ts';
 import { estimateInputTokens } from './count-tokens.ts';
-import { BUDGET_EXCEEDED_PREFIX, sendAnthropicError } from './errors.ts';
+import { BUDGET_EXCEEDED_PREFIX, NO_RETRY, sendAnthropicError } from './errors.ts';
 import { callUpstream, clientHeaders, ollamaDispatcher, upstreamHeaders, upstreamUrl, withOllamaModel } from './forward.ts';
 import { MOCK_USAGE, formatSse, mockMessage, mockStreamEvents } from './mock-provider.ts';
 import { extractToken, findSessionByToken } from './session-auth.ts';
@@ -100,7 +100,7 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
 
   async function anthropic(request: FastifyRequest, reply: FastifyReply, call: GatewayCall): Promise<FastifyReply> {
     const apiKey = ctx.config.anthropicApiKey;
-    if (!apiKey) return sendAnthropicError(reply, 401, 'authentication_error', 'ANTHROPIC_API_KEY is not set in .env.');
+    if (!apiKey) return sendAnthropicError(reply.headers(NO_RETRY), 401, 'authentication_error', 'ANTHROPIC_API_KEY is not set in .env.');
     const upstream = await forward(request, reply, ctx.config.anthropicApiUrl, rawBody(request), { apiKey });
     return upstream ? relay(request, reply, call, upstream) : reply;
   }
@@ -174,6 +174,10 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
   /** Streams the provider's answer back as it arrives and records its usage. */
   function relay(request: FastifyRequest, reply: FastifyReply, { session, route }: GatewayCall, upstream: Response): FastifyReply {
     reply.code(upstream.status).headers(clientHeaders(upstream.headers));
+    if (session.provider === 'anthropic' && upstream.status === 401) {
+      request.log.warn({ sessionId: session.id }, 'gateway: Anthropic refused the API key');
+      reply.headers(NO_RETRY);
+    }
     if (!upstream.body) return reply.send();
     const body = upstream.body as AsyncIterable<Uint8Array>;
     if (route !== 'messages' || !upstream.ok) return reply.send(Readable.from(body));

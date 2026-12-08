@@ -7,6 +7,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import { connect } from 'node:net';
 import type { AddressInfo, Server } from 'node:net';
 import path from 'node:path';
+import { NO_RETRY } from '../../app/src/gateway/errors.ts';
 
 type Block = Record<string, unknown> & { type: string };
 export type ApiMessage = { role: string; content: string | Block[] };
@@ -53,6 +54,8 @@ export async function fakeAnthropic(dir: string) {
         if (plan.refuse) return sendJson(res, 429, { type: 'error', error: { type: 'rate_limit_error', message: 'Over the limit' } });
       }
       const failure = body && failureOf(body);
+      // The gateway adds this to a refused API key.
+      if (failure?.status === 401 && via === 'gateway') for (const [name, value] of Object.entries(NO_RETRY)) res.setHeader(name, value);
       if (failure) return sendJson(res, failure.status, { type: 'error', error: { type: 'fake_error', message: failure.message } });
       // Without an answer Claude Code leaves out the tools an organization could forbid.
       if (path === '/api/claude_code/policy_limits') return sendJson(res, 200, { restrictions: {} });

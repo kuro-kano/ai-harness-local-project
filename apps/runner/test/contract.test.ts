@@ -439,8 +439,11 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     };
     expect(await failWith(400, 'HARNESS_BUDGET_EXCEEDED: session budget')).toEqual({ kind: 'budget' });
     expect(await failWith(403, 'not on the gateway')).toMatchObject({ kind: 'error', code: 'auth_failed', status: 403 });
-    // On the gateway Claude Code retries a 401 for about 3 minutes first (measured: 179 s).
     expect(await failWith(401, 'bad token', 'failures-plan')).toMatchObject({ kind: 'error', code: 'auth_failed', status: 401 });
+    // Without the gateway's x-should-retry Claude Code retries this for about 3 minutes (measured: 179 s).
+    const before = Date.now();
+    expect(await failWith(401, 'bad key')).toMatchObject({ kind: 'error', code: 'auth_failed', status: 401 });
+    expect(Date.now() - before).toBeLessThan(5_000);
     expect(await failWith(404, 'no such model')).toMatchObject({ kind: 'error', code: 'api_error', status: 404 });
     await turn('failures', 'WORK');
   });
@@ -682,7 +685,9 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       for (const message of reach) expect(await attempt(quiet, message), message).toEqual({ asked: false, output: expect.stringContaining('denied') });
 
       await turn(me.id, call('EnterPlanMode', {}));
-      const plan = new RegExp(`${sessionsDir()}/${me.id}/plans/[\\w-]+\\.md`).exec(JSON.stringify(api.calls.at(-1)!.body))![0];
+      // Not simply the last call: background calls come at any time.
+      const request = api.calls.findLast((c) => c.path === '/v1/messages' && c.body?.tools?.length)!;
+      const plan = new RegExp(`${sessionsDir()}/${me.id}/plans/[\\w-]+\\.md`).exec(JSON.stringify(request.body))![0];
       expect(await attempt(me.id, call('Write', { file_path: plan, content: 'THE PLAN' }))).toMatchObject({ asked: false });
       expect(readFileSync(plan, 'utf8')).toBe('THE PLAN');
     });

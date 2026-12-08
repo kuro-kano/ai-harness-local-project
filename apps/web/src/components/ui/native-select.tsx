@@ -4,8 +4,7 @@ import { cn } from '@/lib/utils.ts';
 import { controlClass } from './input.tsx';
 
 /**
- * A native <select>. Radix Select injects a <style> element, which the CSP
- * (style-src 'self') blocks, and a native control is fully keyboard accessible anyway.
+ * A native <select>: fully keyboard accessible, without the <style> element Radix Select injects.
  */
 export function NativeSelect({ className, children, ...props }: ComponentProps<'select'>) {
   return (
