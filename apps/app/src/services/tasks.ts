@@ -51,10 +51,14 @@ export class TasksService {
     const sessionRows = this.#db
       .select({
         session: sessions,
-        costUsd: sql<number>`coalesce((select sum(${usage.costUsd}) from ${usage} where ${usage.sessionId} = ${sessions.id}), 0)`,
+        // A join, not a subquery: with one table in `from`, drizzle writes plain column names, and
+        // `id` inside a subquery would be the one of `usage`.
+        costUsd: sql<number>`coalesce(sum(${usage.costUsd}), 0)`,
       })
       .from(sessions)
+      .leftJoin(usage, eq(usage.sessionId, sessions.id))
       .where(eq(sessions.taskId, id))
+      .groupBy(sessions.id)
       .orderBy(asc(sessions.createdAt))
       .all();
     const sessionDtos: SessionDto[] = sessionRows.map(({ session: s, costUsd }) => ({

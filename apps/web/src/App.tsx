@@ -7,12 +7,15 @@ import { ApiRequestError, onUnauthorized } from '@/lib/api.ts';
 import { useMe, useSettings } from '@/lib/queries.ts';
 import { applyTheme } from '@/lib/theme.ts';
 import { connectEvents } from '@/lib/ws.ts';
+import { AgentsPage } from '@/pages/agents.tsx';
 import { HomePage } from '@/pages/home.tsx';
 import { LoginPage } from '@/pages/login.tsx';
+import { NewTaskPage } from '@/pages/new-task.tsx';
 import { PlaceholderPage } from '@/pages/placeholder.tsx';
 import { SettingsPage } from '@/pages/settings.tsx';
 import { SetupPage } from '@/pages/setup.tsx';
 import { TaskViewPage } from '@/pages/task-view.tsx';
+import { WorkspacesPage } from '@/pages/workspaces.tsx';
 import { useUi } from '@/stores/ui.ts';
 
 /** Signed-in frame: rail on the left, the page on the right (docs/ui Main.dc.html). */
@@ -82,14 +85,9 @@ export const routes: RouteObject[] = [
       { path: 'tasks/:taskId', element: <TaskViewPage /> },
       { path: 'settings', element: <SettingsPage /> },
       { path: 'setup', element: <SetupPage /> },
-      {
-        path: 'new',
-        element: <PlaceholderPage title="งานใหม่">สร้างงาน เลือก workspace และข้าม Planner ได้ตั้งแต่ Phase 1</PlaceholderPage>,
-      },
-      {
-        path: 'agents',
-        element: <PlaceholderPage title="Agents">ดูและแก้ agent ใน agents/ ผ่านหน้านี้ได้ตั้งแต่ Phase 4</PlaceholderPage>,
-      },
+      { path: 'new', element: <NewTaskPage /> },
+      { path: 'agents/:name?', element: <AgentsPage /> },
+      { path: 'workspaces/:name?', element: <WorkspacesPage /> },
       {
         path: 'usage',
         element: <PlaceholderPage title="Usage">กราฟ limit ค่าใช้จ่ายราย model และรายงานมาใน Phase 4 ระหว่างนี้ดู meter ที่ rail ซ้าย</PlaceholderPage>,

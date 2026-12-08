@@ -7,11 +7,11 @@ import { Lamp } from './lamp.tsx';
 
 export const PLANNER_NODE = 'planner';
 
-const SESSION_STATUS_TEXT: Record<SessionDto['status'], string> = {
+export const SESSION_STATUS_TEXT: Record<SessionDto['status'], string> = {
   queued: 'ยังไม่เริ่ม',
   running: 'ทำงานอยู่',
   waiting: 'รอคุณ',
-  idle: 'รอ report',
+  idle: 'ว่าง คุยต่อได้',
   limited: 'รอ limit ของ plan reset',
   done: 'เสร็จแล้ว',
   error: 'ผิดพลาด',
@@ -23,7 +23,7 @@ function plannerState(detail: TaskDetail): { lamp: LampKind; text: string } {
   if (task.status === 'planning') {
     return plan?.status === 'proposed' ? { lamp: 'need', text: 'รอคุณยืนยัน' } : { lamp: 'run', text: 'กำลังร่างแผน' };
   }
-  if (plan) return { lamp: 'done', text: `แผน v${plan.version}` };
+  // Until P2 every plan is the one app writes when the Planner is skipped.
   return { lamp: 'done', text: 'ข้าม Planner' };
 }
 
@@ -103,7 +103,7 @@ export function SessionLine({
           selected={selected === PLANNER_NODE}
           onSelect={() => onSelect(PLANNER_NODE)}
         />
-        <span aria-hidden="true" className="wire-h w-10" />
+        <span aria-hidden="true" className={cn('wire-h w-10', !main && 'wire-dashed')} />
         {main ? (
           sessionNode(main, 'main')
         ) : (
@@ -122,7 +122,7 @@ export function SessionLine({
               {workers.length > 1 ? <span aria-hidden="true" className="wire-v absolute top-[26px] bottom-[26px] left-0" /> : null}
               {workers.map((w) => (
                 <div key={w.id} className="flex items-center">
-                  <span aria-hidden="true" className="wire-h w-7" />
+                  <span aria-hidden="true" className={cn('wire-h w-7', w.status === 'queued' && 'wire-dashed')} />
                   {sessionNode(w, w.key ?? 'worker')}
                 </div>
               ))}

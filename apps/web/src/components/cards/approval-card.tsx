@@ -1,0 +1,63 @@
+import type { PendingApproval } from '@harness/shared';
+import { formatTime } from '@/lib/format.ts';
+import { useDecide } from '@/lib/queries.ts';
+import { askText } from '@/lib/tools.ts';
+import { ToolInput } from '../tool-row.tsx';
+import { Button } from '../ui/button.tsx';
+import { Card, CardButtons, CardHint } from './card.tsx';
+
+type ToolCard = Extract<PendingApproval, { kind: 'tool' }>;
+
+/**
+ * Allow once, always for this agent, deny (DESIGN.md "การ์ด approval"). Without `alwaysRules`
+ * there is no "always". With `defaultToNo` Deny has the focus and Ctrl+Enter does not allow.
+ */
+export function ApprovalCard({ card, who, agent, first }: { card: ToolCard; who: string; agent: string; first: boolean }) {
+  const decide = useDecide(card.id);
+  const { toolName, input, description, decisionReason, blockedPath, alwaysRules, defaultToNo } = card.request;
+  // Until the card is gone, so that a second press cannot answer twice.
+  const busy = decide.isPending || decide.isSuccess;
+  const answer = (decision: 'allow_once' | 'allow_always' | 'deny') => {
+    if (!busy) decide.mutate({ kind: 'tool', decision });
+  };
+  const why = toolName === 'Bash' && typeof input.description === 'string' ? input.description : description;
+
+  return (
+    <Card
+      lamp="need"
+      title={`${who} ${askText(toolName)}`}
+      aside={formatTime(card.createdAt)}
+      first={first}
+      onPrimary={defaultToNo ? null : () => answer('allow_once')}
+      error={decide.error}
+    >
+      <ToolInput name={toolName} input={input} />
+      {why ? <p className="m-0 text-muted">{why}</p> : null}
+      {blockedPath ? (
+        <CardHint>
+          นอก workspace: <code className="font-mono">{blockedPath}</code>
+        </CardHint>
+      ) : null}
+      {decisionReason ? <CardHint>เหตุผลที่ถาม: {decisionReason}</CardHint> : null}
+      {defaultToNo ? <CardHint>Claude Code แนะนำให้ตรวจคำสั่งนี้ก่อน จึงไม่รับ Ctrl+Enter</CardHint> : null}
+      {alwaysRules ? (
+        <CardHint>
+          กฎที่จะเก็บถ้าอนุญาตเสมอ: <code className="font-mono">{alwaysRules.join(', ')}</code>
+        </CardHint>
+      ) : null}
+      <CardButtons>
+        <Button variant="accent" disabled={busy} onClick={() => answer('allow_once')}>
+          อนุญาตครั้งนี้
+        </Button>
+        {alwaysRules ? (
+          <Button variant="outline" disabled={busy} onClick={() => answer('allow_always')}>
+            อนุญาตเสมอสำหรับ {agent}
+          </Button>
+        ) : null}
+        <Button variant={defaultToNo ? 'outline' : 'ghost'} data-initial-focus={defaultToNo ? '' : undefined} disabled={busy} onClick={() => answer('deny')}>
+          ไม่อนุญาต
+        </Button>
+      </CardButtons>
+    </Card>
+  );
+}

@@ -1,3 +1,5 @@
+import type { SessionDto } from '@harness/shared';
+
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export function formatUsd(value: number): string {
@@ -17,6 +19,8 @@ export function formatReset(ms: number, now = Date.now()): string {
   return dayMonth.format(d);
 }
 
+export const formatTime = (ms: number) => time.format(new Date(ms));
+
 export function formatDay(ms: number): string {
   return dayMonth.format(new Date(ms));
 }
@@ -35,4 +39,14 @@ const MODEL_LABELS: Record<string, string> = {
 
 export function modelLabel(id: string): string {
   return MODEL_LABELS[id] ?? (id.startsWith('ollama:') ? id.slice('ollama:'.length) : id);
+}
+
+/** "main", or the key of a worker. */
+export const sessionName = (session: Pick<SessionDto, 'role' | 'key'>) => (session.role === 'main' ? 'main' : (session.key ?? 'worker'));
+
+/** A typed amount: above 0, at most 1,000 like the API. Null when it is not one. */
+export function parseUsd(text: string): number | null {
+  if (!/^\s*\d+(\.\d*)?\s*$|^\s*\.\d+\s*$/.test(text)) return null;
+  const value = Number(text);
+  return value > 0 && value <= 1000 ? value : null;
 }

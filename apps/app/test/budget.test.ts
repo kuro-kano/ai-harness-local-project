@@ -54,6 +54,19 @@ describe('budget at the gateway', () => {
     ]);
   });
 
+  it('shows each session its own cost and the task the sum', async () => {
+    h = await startHarness();
+    const a = insertSession(h);
+    const b = insertSession(h, { taskId: a.taskId, key: 'w1' });
+    insertSession(h, { taskId: a.taskId, key: 'w2' });
+    insertUsage(h, { ...a, costUsd: 0.25 });
+    insertUsage(h, { ...a, costUsd: 0.5 });
+    insertUsage(h, { ...b, costUsd: 0.125 });
+    const detail = h.ctx.tasks.get(a.taskId)!;
+    expect(Object.fromEntries(detail.sessions.map((s) => [s.key, s.costUsd]))).toEqual({ main: 0.75, w1: 0.125, w2: 0 });
+    expect(detail.costUsd).toBe(0.875);
+  });
+
   it('counts every session of the task towards the task cap, and names each exceeded cap', async () => {
     h = await startHarness();
     const a = insertSession(h, { taskBudgetUsd: 1, budgetUsd: 0.6 });

@@ -1,0 +1,174 @@
+import { HARNESS_EVENT, HarnessMessageEvent, HarnessNotRunEvent, SessionError, SessionLimit } from '@harness/shared';
+import type { SessionEventDto } from '@harness/shared';
+
+/**
+ * The transcript of one session, built from its stored events (`seq` grows, nothing is missing
+ * for long) and from the deltas of the message that is being written. Pure functions; fetching
+ * and live updates are in stores/transcripts.ts.
+ */
+
+type Base = { key: string; at: number };
+export type ToolItem = Base & {
+  kind: 'tool';
+  toolUseId: string;
+  name: string;
+  input: Record<string, unknown>;
+  result: { text: string; isError: boolean } | null;
+  /** Its card closed without an answer. */
+  notRun: boolean;
+};
+export type TranscriptItem =
+  | ToolItem
+  | (Base & { kind: 'message'; origin: 'user' | 'harness'; text: string })
+  | (Base & { kind: 'text'; text: string })
+  | (Base & { kind: 'error'; error: SessionError })
+  | (Base & { kind: 'limited'; limit: SessionLimit })
+  | (Base & { kind: 'note'; note: 'stopped' | 'compacted' });
+
+/** A content block that is still being written. */
+export type PartialBlock = { index: number; type: string; text: string; toolName: string | null };
+
+export type Transcript = {
+  lastSeq: number;
+  items: TranscriptItem[];
+  partial: { messageId: string; blocks: PartialBlock[] } | null;
+  /** From the newest system/init. */
+  info: { cwd: string; permissionMode: string; tools: string[] } | null;
+  /** Claude Code is trying a failed API call again. */
+  retry: { attempt: number; max: number } | null;
+};
+
+export const EMPTY_TRANSCRIPT: Transcript = { lastSeq: 0, items: [], partial: null, info: null, retry: null };
+
+type Json = Record<string, unknown>;
+const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+const blocksOf = (message: unknown): Json[] => {
+  const content = isRecord(message) ? message.content : undefined;
+  if (typeof content === 'string') return [{ type: 'text', text: content }];
+  return Array.isArray(content) ? content.filter(isRecord) : [];
+};
+
+/** Adds stored events. Those it already has only end what was being written. */
+export function applyEvents(state: Transcript, events: readonly SessionEventDto[]): Transcript {
+  const next = { ...state, items: [...state.items] };
+  for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
+    // The final block can arrive with the history before its last deltas arrive live.
+    if (event.type === 'assistant') endPartial(next, event.payload);
+    if (event.seq <= next.lastSeq) continue;
+    next.lastSeq = event.seq;
+    addEvent(next, event);
+  }
+  return next;
+}
+
+function addEvent(t: Transcript, { seq, type, payload, createdAt: at }: SessionEventDto): void {
+  const key = String(seq);
+  switch (type) {
+    case HARNESS_EVENT.message: {
+      const message = HarnessMessageEvent.safeParse(payload).data;
+      if (message) t.items.push({ kind: 'message', key, at, ...message });
+      return;
+    }
+    case HARNESS_EVENT.error: {
+      const error = SessionError.safeParse(payload).data;
+      if (error) t.items.push({ kind: 'error', key, at, error });
+      return;
+    }
+    case HARNESS_EVENT.limited: {
+      const limit = SessionLimit.safeParse(payload).data;
+      if (limit) t.items.push({ kind: 'limited', key, at, limit });
+      return;
+    }
+    case HARNESS_EVENT.notRun: {
+      const call = HarnessNotRunEvent.safeParse(payload).data;
+      if (call) updateTool(t, call.toolUseId, { notRun: true });
+      return;
+    }
+  }
+  // Messages of subagents: the Agent tool is always denied, so this is only a safeguard.
+  if (!isRecord(payload) || payload.parent_tool_use_id) return;
+
+  if (type === 'system') {
+    if (payload.subtype === 'init') {
+      const tools = Array.isArray(payload.tools) ? payload.tools.filter((x) => typeof x === 'string') : [];
+      t.info = { cwd: str(payload.cwd), permissionMode: str(payload.permissionMode), tools };
+    } else if (payload.subtype === 'compact_boundary') {
+      t.items.push({ kind: 'note', key, at, note: 'compacted' });
+    } else if (payload.subtype === 'api_retry') {
+      t.retry = { attempt: Number(payload.attempt) || 1, max: Number(payload.max_retries) || 0 };
+    }
+    return;
+  }
+  if (type === 'assistant') {
+    t.retry = null;
+    // Claude Code writes these itself when a call fails; harness.error and harness.limited say it better.
+    if (payload.error && isRecord(payload.message) && payload.message.model === '<synthetic>') return;
+    blocksOf(payload.message).forEach((block, i) => {
+      if (block.type === 'text' && str(block.text).trim()) t.items.push({ kind: 'text', key: `${seq}.${i}`, at, text: str(block.text) });
+      if (block.type === 'tool_use') {
+        const input = isRecord(block.input) ? block.input : {};
+        t.items.push({ kind: 'tool', key: `${seq}.${i}`, at, toolUseId: str(block.id), name: str(block.name), input, result: null, notRun: false });
+      }
+    });
+    return;
+  }
+  if (type === 'user') {
+    for (const block of blocksOf(payload.message)) {
+      if (block.type === 'tool_result') updateTool(t, str(block.tool_use_id), { result: { text: resultText(block.content), isError: block.is_error === true } });
+      else if (str(block.text).startsWith('[Request interrupted by user')) t.items.push({ kind: 'note', key, at, note: 'stopped' });
+    }
+    return;
+  }
+  if (type === 'result') {
+    t.partial = null;
+    t.retry = null;
+  }
+}
+
+function updateTool(t: Transcript, toolUseId: string, change: Partial<ToolItem>): void {
+  const index = t.items.findLastIndex((item) => item.kind === 'tool' && item.toolUseId === toolUseId);
+  if (index >= 0) t.items[index] = { ...(t.items[index] as ToolItem), ...change };
+}
+
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter(isRecord)
+    .map((part) => (part.type === 'text' ? str(part.text) : `[${str(part.type)}]`))
+    .join('\n');
+}
+
+/** The SDK sends one assistant message per content block, in order, all with the same message id. */
+function endPartial(t: Transcript, payload: unknown): void {
+  const message = isRecord(payload) ? payload.message : undefined;
+  if (!t.partial || !isRecord(message) || message.id !== t.partial.messageId) return;
+  let blocks = t.partial.blocks;
+  for (const { type } of blocksOf(message)) {
+    const done = blocks.find((b) => b.type === type);
+    if (done) blocks = blocks.filter((b) => b !== done);
+  }
+  t.partial = { ...t.partial, blocks };
+}
+
+/** One streaming event of the Messages API (`session.delta`). A block whose start was missed stays hidden until it is final. */
+export function applyDelta(state: Transcript, delta: unknown): Transcript {
+  if (!isRecord(delta)) return state;
+  if (delta.type === 'message_start') {
+    return { ...state, retry: null, partial: { messageId: isRecord(delta.message) ? str(delta.message.id) : '', blocks: [] } };
+  }
+  const { partial } = state;
+  if (!partial) return state;
+  if (delta.type === 'content_block_start' && isRecord(delta.content_block)) {
+    const { type, text, name } = delta.content_block;
+    const block: PartialBlock = { index: Number(delta.index), type: str(type), text: str(text), toolName: str(name) || null };
+    return { ...state, partial: { ...partial, blocks: [...partial.blocks, block] } };
+  }
+  if (delta.type === 'content_block_delta' && isRecord(delta.delta) && delta.delta.type === 'text_delta') {
+    const added = str(delta.delta.text);
+    const blocks = partial.blocks.map((b) => (b.index === delta.index ? { ...b, text: b.text + added } : b));
+    return { ...state, partial: { ...partial, blocks } };
+  }
+  return state;
+}

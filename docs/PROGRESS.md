@@ -21,9 +21,9 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 - [x] Step 6 follow-up, decided by the user: no "always" for reads, `/proc` and `/sessions` denied, tools by name
 - [x] Second step 6 follow-up, decided by the user before step 7: one folder per session instead of the `/sessions` rule
 - [x] Step 7. Workspace scan
-- [ ] Step 8. UI
-  - [ ] Plan limit card: `SessionDto.limit` has the window, the reset time and `extraUsage`.
-  - [ ] Approval card: no "always" button when `alwaysRules` is null; with `defaultToNo`, Deny has the focus and Ctrl+Enter does not approve. Test both.
+- [x] Step 8. UI
+  - [x] Plan limit card: `SessionDto.limit` has the window, the reset time and `extraUsage`.
+  - [x] Approval card: no "always" button when `alwaysRules` is null; with `defaultToNo`, Deny has the focus and Ctrl+Enter does not approve. Test both.
 - [ ] Step 9. CSP, Docker and final check
   - [ ] api_key mode: when the gateway gets a 401 from Anthropic, mark the session `error` and Claude health red at once, instead of waiting about 3 minutes for the CLI's retries.
 - [ ] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
@@ -36,8 +36,8 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 ## Now
 
 - In progress: none.
-- Next: step 8 (UI).
-- Waiting for the user: nothing.
+- Next: step 9 (CSP, Docker and final check).
+- Waiting for the user: one question, not blocking. A task whose session failed or was interrupted is `idle`, and DESIGN.md makes `idle` green, so the rail shows it green as "ว่าง คุยต่อได้". The session line and the card do show the error. Should the rail show red or amber there?
 
 ## Stop points
 
@@ -48,7 +48,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 - P5, `PreToolUse` hook: it allows only `/workspaces` and the session's own `/sessions/<session id>` (DESIGN.md, P5 prompt).
 - P5, fork: the transcript has to be copied into the new session's folder first.
-- P5, before re-enabling `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`: check whether the SDK's own `sandbox` option gives bubblewrap isolation without forcing permission mode `default`, and show the user both choices.
+- P5, Bash isolation: the SDK's `sandbox` option was checked in the runner image and works there without forcing permission mode `default`. The measurements and open points are in DESIGN.md (P5 prompt, commit 1d58c39). Show the user the choices before building it.
 
 ## Log
 
@@ -262,3 +262,27 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The hash also covers the paths beyond the first 2,000.
 - Left for step 8: the Workspaces page shows `truncated`, `claudeMdTruncated` and the two 404s.
 - Left for P4: the summary is recomputed when the tree hash changes, so compare it with the hash the summary was made from. `tree_hash` is always the latest scan.
+
+### Before step 8: P5 open item
+- Asked for by the user, committed alone (1d58c39): DESIGN.md says that a hook cannot stop a program run by Bash from reading `/sessions`, and what the SDK's `sandbox` option does inside Docker.
+
+### Step 8
+- Files, web, new: `src/lib/transcript.ts`, `tools.ts`, `highlight.ts`, `error-text.ts`, `file-tree.ts`; `src/stores/transcripts.ts`; `src/components/transcript.tsx`, `tool-row.tsx`, `change-view.tsx`, `code-block.tsx`, `markdown.tsx`, `create-workspace.tsx`, `agent-editor.tsx`, `cards/`; `src/pages/new-task.tsx`, `agents.tsx`, `workspaces.tsx`; `src/zod-config.ts`; tests `transcript`, `live`, `cards`, `pages`, `highlight`, `events.ts`.
+- Files, web, changed: `package.json`, `vite.config.ts`, `src/main.tsx`, `App.tsx`, `styles.css`, `lib/format.ts`, `lib/queries.ts`, `lib/ws.ts`, `stores/ui.ts`, `components/composer.tsx`, `details-panel.tsx`, `rail.tsx`, `session-line.tsx`, `pages/home.tsx`, `placeholder.tsx`, `setup.tsx`, `task-view.tsx`; `test/utils.tsx`.
+- Files, other: shared `src/status.ts` (`ACTIVE_STATUSES`, `RESUMABLE_STATUSES`); app `services/session-status.ts` and `sessions/manager.ts` (use them), `services/tasks.ts` (the bug below), `test/budget.test.ts`; `pnpm-lock.yaml`.
+- Tests: typecheck, lint and build pass; 677 tests pass, 84 of them web tests.
+- Looked at in headless Chrome: the production build on a throwaway app with a fake runner. Seen: Task view with the approval, question, budget and error cards, New task, Agents and Workspaces; dark and light between them, and the approval card at 500 px. Not seen in a browser, only tested in jsdom: streaming text, the plan limit and interrupted cards, and saving an agent. Nothing has run with the real runner, the real Anthropic API or in Docker.
+- Found in the browser and fixed:
+  - `SessionDto.costUsd` was always 0 (app, since before this step): the subquery compared `session_id` with the id of the usage row. Budgets were not affected, they use their own query.
+  - Vite put small fonts into the CSS as `data:` URLs, which `font-src 'self'` blocks. Fonts are always files now.
+  - Zod's test for `new Function` was reported as a `script-src` violation. `jitless` turns it off in the browser.
+- CSP, for step 9: with today's `style-src 'self'`, a task with highlighted code reports no violation and Monaco reports about 200. With `'unsafe-inline'` in `style-src`, no page that was opened reports any, so nothing else has to change.
+- Decisions made on the way:
+  - Left out of the plan's packages: `@monaco-editor/react` (its loader takes Monaco from a CDN by default) and `hast-util-to-jsx-runtime` (Shiki's tokens are rendered as React elements directly).
+  - Monaco is loaded only on the Agents page (about 1 MB compressed). Tab leaves the editor. AGENT.md is coloured as Markdown.
+  - Only the oldest card takes the focus, and only from nothing or an empty text field. A normal card focuses itself, so Enter or Space alone never approves; Ctrl+Enter does. With `defaultToNo`, Ctrl+Enter does nothing anywhere in the card.
+  - HTML from an agent is shown as text, and pictures are links, so an agent cannot make the browser call an address.
+  - Changed files in the details panel come from successful Edit, Write and NotebookEdit calls. Changes made by Bash are not in the list.
+  - Agent drafts survive a visit to another page, not a reload; the browser asks before closing the tab.
+  - Highlighting covers 26 languages; code over 50,000 characters stays plain.
+- Known limit: app stores a message before the runner has it and removes it if that fails. A browser that reads the history in exactly that moment shows the message, and can miss the next event, until the task is opened again.

@@ -6,7 +6,7 @@ export function PlaceholderPage({ title, children }: { title: string; children: 
   return (
     <div className="flex flex-1 flex-col px-8 py-6">
       <h1 className="m-0 font-condensed text-title font-semibold tracking-[-0.015em]">{title}</h1>
-      <EmptyState className="mt-6" title="ยังไม่เปิดใช้ใน Phase 0">
+      <EmptyState className="mt-6" title="ยังไม่มีอะไรที่นี่">
         <p className="m-0">{children}</p>
       </EmptyState>
     </div>

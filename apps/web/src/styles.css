@@ -170,15 +170,90 @@
     box-shadow: none;
   }
 
-  /* Dashed connectors of the session line: a session that has not started yet. */
+  /* Connectors of the session line. Dashed: a session that has not started yet. */
   .wire-h {
     height: 2px;
     flex: none;
-    background: repeating-linear-gradient(90deg, var(--line-strong) 0 6px, transparent 6px 10px);
+    background: var(--line-strong);
   }
   .wire-v {
     width: 2px;
-    background: repeating-linear-gradient(180deg, var(--line-strong) 0 6px, transparent 6px 10px);
+    background: var(--line-strong);
+  }
+  .wire-h.wire-dashed {
+    background: repeating-linear-gradient(90deg, var(--line-strong) 0 6px, transparent 6px 10px);
+  }
+
+  .code-block {
+    margin: 0;
+    padding: 10px 14px;
+    overflow-x: auto;
+    border-radius: var(--radius-control);
+    background: var(--code);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .token {
+    color: var(--shiki-dark);
+  }
+  :root[data-theme='light'] .token {
+    color: var(--shiki-light);
+  }
+
+  /* Text an agent wrote (components/markdown.tsx). */
+  .markdown {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    font-size: 16px;
+    line-height: 1.65;
+    overflow-wrap: anywhere;
+  }
+  .markdown > * {
+    margin: 0;
+  }
+  .markdown > :not(pre, div) {
+    max-width: 68ch;
+  }
+  .markdown :is(h1, h2, h3, h4, h5, h6) {
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+  .markdown :is(h1, h2) {
+    font-size: 18px;
+  }
+  .markdown ul {
+    list-style: disc;
+    padding-left: 24px;
+  }
+  .markdown ol {
+    list-style: decimal;
+    padding-left: 24px;
+  }
+  .markdown blockquote {
+    padding-left: 14px;
+    border-left: 2px solid var(--line-strong);
+    color: var(--muted);
+  }
+  .markdown :not(pre) > code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--code);
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+  }
+  .markdown table {
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  .markdown :is(th, td) {
+    padding: 6px 12px 6px 0;
+    border-bottom: 1px solid var(--hair);
+    text-align: left;
+    vertical-align: top;
   }
 }
 

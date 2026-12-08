@@ -2,18 +2,16 @@ import { RefreshCw } from 'lucide-react';
 import { useId, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useNavigate } from 'react-router';
-import { WORKSPACE_NAME_RE } from '@harness/shared';
 import type { AuthMode, HealthResponse, SettingsResponse } from '@harness/shared';
+import { CreateWorkspace } from '@/components/create-workspace.tsx';
 import { claudeHealthText, healthLamp, ollamaHealthText } from '@/components/health-text.ts';
 import { Lamp } from '@/components/lamp.tsx';
 import { Button } from '@/components/ui/button.tsx';
-import { Input } from '@/components/ui/input.tsx';
 import { Label } from '@/components/ui/label.tsx';
 import { NativeSelect } from '@/components/ui/native-select.tsx';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group.tsx';
-import { ApiRequestError } from '@/lib/api.ts';
 import { formatBytes } from '@/lib/format.ts';
-import { useCreateWorkspace, useHealth, useOllamaModels, useRefreshHealth, useSettings, useUpdateSettings, useWorkspaces } from '@/lib/queries.ts';
+import { useHealth, useOllamaModels, useRefreshHealth, useSettings, useUpdateSettings, useWorkspaces } from '@/lib/queries.ts';
 import { cn } from '@/lib/utils.ts';
 
 const STEPS = ['Claude', 'Ollama', 'Workspace', 'เสร็จ'] as const;
@@ -218,94 +216,38 @@ function OllamaStep({ settings, onBack, onNext }: { settings: SettingsResponse; 
 }
 
 function WorkspaceStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }) {
-  const workspaces = useWorkspaces();
-  const create = useCreateWorkspace();
-  const [name, setName] = useState('');
-  const [message, setMessage] = useState<string | null>(null);
-  const id = useId();
-  const valid = WORKSPACE_NAME_RE.test(name);
-  const existing = workspaces.data ?? [];
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!valid) return;
-    create.mutate(name, {
-      onSuccess: (result) => {
-        setName('');
-        setMessage(
-          result.created
-            ? `สร้าง ${result.workspace.name} แล้ว${result.gitInitialized ? ' พร้อม git init' : ''}`
-            : `ใช้โฟลเดอร์ ${result.workspace.name} ที่มีอยู่แล้ว`,
-        );
-      },
-    });
-  };
-
+  const existing = useWorkspaces().data ?? [];
   return (
-    <form onSubmit={submit} noValidate>
-      <Card
-        title="3. Workspace แรก"
-        footer={
-          <>
-            <Button onClick={onNext} disabled={existing.length === 0}>
-              ถัดไป
-            </Button>
-            <Button variant="ghost" onClick={onBack}>
-              ย้อนกลับ
-            </Button>
-          </>
-        }
-      >
-        <p className="m-0 text-muted">
-          workspace คือโฟลเดอร์ใน <code>~/harness/workspaces/</code> ถ้ามีงานอยู่แล้ว clone หรือย้ายเข้ามาก่อนแล้วใส่ชื่อโฟลเดอร์เดิม
-        </p>
-        <div className="flex flex-col gap-2">
-          <Label htmlFor={id}>ชื่อ workspace</Label>
-          <div className="flex gap-3">
-            <Input
-              id={id}
-              value={name}
-              placeholder="my-project"
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={name !== '' && !valid}
-              aria-describedby={`${id}-hint`}
-              onChange={(e) => setName(e.target.value)}
-            />
-            <Button type="submit" variant="outline" disabled={!valid || create.isPending}>
-              {create.isPending ? 'กำลังสร้าง…' : 'สร้าง'}
-            </Button>
-          </div>
-          <p id={`${id}-hint`} className="m-0 text-small text-muted">
-            ตัวพิมพ์เล็ก ตัวเลข . _ - ยาวไม่เกิน 64 ตัว
-          </p>
+    <Card
+      title="3. Workspace แรก"
+      footer={
+        <>
+          <Button onClick={onNext} disabled={existing.length === 0}>
+            ถัดไป
+          </Button>
+          <Button variant="ghost" onClick={onBack}>
+            ย้อนกลับ
+          </Button>
+        </>
+      }
+    >
+      <p className="m-0 text-muted">
+        workspace คือโฟลเดอร์ใน <code>~/harness/workspaces/</code> ถ้ามีงานอยู่แล้ว clone หรือย้ายเข้ามาก่อนแล้วใส่ชื่อโฟลเดอร์เดิม
+      </p>
+      <CreateWorkspace />
+      {existing.length > 0 ? (
+        <div>
+          <p className="m-0 mb-2 font-medium">มีแล้ว</p>
+          <ul className="m-0 flex list-none flex-col gap-1 p-0">
+            {existing.map((w) => (
+              <li key={w.id} className="font-mono text-small">
+                {w.name}
+              </li>
+            ))}
+          </ul>
         </div>
-        {create.isError ? (
-          <p role="alert" className={alertClass}>
-            {create.error instanceof ApiRequestError && create.error.status === 503
-              ? 'runner ไม่ได้เชื่อมต่อ สร้าง workspace ไม่ได้ ดู log ด้วย docker compose logs runner'
-              : `สร้างไม่ได้: ${create.error.message}`}
-          </p>
-        ) : null}
-        {message ? (
-          <p aria-live="polite" className="m-0 text-small">
-            {message}
-          </p>
-        ) : null}
-        {existing.length > 0 ? (
-          <div>
-            <p className="m-0 mb-2 font-medium">มีแล้ว</p>
-            <ul className="m-0 flex list-none flex-col gap-1 p-0">
-              {existing.map((w) => (
-                <li key={w.id} className="font-mono text-small">
-                  {w.name}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-      </Card>
-    </form>
+      ) : null}
+    </Card>
   );
 }
 

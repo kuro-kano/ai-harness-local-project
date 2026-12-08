@@ -1,7 +1,17 @@
 import { randomBytes } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import { HARNESS_EVENT, HarnessMessageEvent, HarnessNotRunEvent, PLAN_TITLE_MAX, RPC_ERROR, RpcError, SessionLimit } from '@harness/shared';
+import {
+  ACTIVE_STATUSES,
+  HARNESS_EVENT,
+  HarnessMessageEvent,
+  HarnessNotRunEvent,
+  PLAN_TITLE_MAX,
+  RESUMABLE_STATUSES,
+  RPC_ERROR,
+  RpcError,
+  SessionLimit,
+} from '@harness/shared';
 import type {
   ApprovalDecision,
   AuthMode,
@@ -37,7 +47,6 @@ import type { PermissionRulesService } from '../services/permission-rules.ts';
 import type { PlanLimitsService } from '../services/plan-limits.ts';
 import type { RunnerHub, SessionTraffic } from '../services/runner-hub.ts';
 import type { SessionEventsService } from '../services/session-events.ts';
-import { ACTIVE } from '../services/session-status.ts';
 import type { SessionStatusService } from '../services/session-status.ts';
 import type { SettingsService } from '../services/settings.ts';
 import type { UsageService } from '../services/usage.ts';
@@ -70,7 +79,6 @@ const EXPECTED: readonly SessionStatus[] = ['running', 'waiting', 'idle', 'limit
 const WORKING: readonly SessionStatus[] = ['running', 'waiting', 'idle'];
 /** Statuses in which no new turn may start by itself. */
 const STOPPED: readonly SessionStatus[] = ['interrupted', 'done', 'limited'];
-const RESUMABLE: readonly SessionStatus[] = ['interrupted', 'error', 'limited', 'waiting'];
 
 export const RESUME_MESSAGE = 'The session was interrupted. Continue where you left off.';
 export const LIMIT_RESET_MESSAGE = 'The plan usage limit has reset. Continue where you left off.';
@@ -217,7 +225,7 @@ export class SessionManager implements SessionTraffic {
     this.#row(sessionId);
     await this.#inOrder(sessionId, async () => {
       const row = this.#row(sessionId);
-      if (!RESUMABLE.includes(row.status) || this.#deps.calls.hasPending(sessionId)) {
+      if (!RESUMABLE_STATUSES.includes(row.status) || this.#deps.calls.hasPending(sessionId)) {
         throw new HttpError(409, 'nothing_to_resume', `The session is ${row.status}, so there is nothing to resume.`);
       }
       await this.#deliver(sessionId, row.sdkSessionId ? { text: this.#resumeText(sessionId), origin: 'harness' } : null);
@@ -229,7 +237,7 @@ export class SessionManager implements SessionTraffic {
     this.#row(sessionId);
     await this.#inOrder(sessionId, async () => {
       const { status } = this.#row(sessionId);
-      if (!ACTIVE.includes(status)) throw new HttpError(409, 'session_not_running', `The session is ${status}, so there is nothing to stop.`);
+      if (!ACTIVE_STATUSES.includes(status)) throw new HttpError(409, 'session_not_running', `The session is ${status}, so there is nothing to stop.`);
       await this.#halt(sessionId);
     });
   }
@@ -238,7 +246,7 @@ export class SessionManager implements SessionTraffic {
     await Promise.all(
       this.#sessionsOf(taskId).map(({ id }) =>
         this.#inOrder(id, async () => {
-          if (ACTIVE.includes(this.#row(id).status)) await this.#halt(id);
+          if (ACTIVE_STATUSES.includes(this.#row(id).status)) await this.#halt(id);
         }),
       ),
     );
@@ -247,7 +255,7 @@ export class SessionManager implements SessionTraffic {
   /** Closes the task. A later message opens it again. */
   finishTask(taskId: string): void {
     const rows = this.#sessionsOf(taskId);
-    if (rows.some((s) => ACTIVE.includes(s.status))) throw new HttpError(409, 'task_active', 'Stop the task before closing it.');
+    if (rows.some((s) => ACTIVE_STATUSES.includes(s.status))) throw new HttpError(409, 'task_active', 'Stop the task before closing it.');
     this.#deps.status.setTask(taskId, 'done');
     for (const { id } of rows) {
       this.#deps.status.set(id, 'done');

@@ -1,3 +1,4 @@
+import './zod-config.ts';
 import './fonts.ts';
 import './styles.css';
 import { QueryClientProvider } from '@tanstack/react-query';

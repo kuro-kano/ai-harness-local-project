@@ -1,9 +1,11 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { WsEvent } from '@harness/shared';
+import { HARNESS_EVENT, WsEvent } from '@harness/shared';
+import { transcripts } from '@/stores/transcripts.ts';
 import { queryKeys } from './queries.ts';
 
 /**
- * WS /ws: app pushes events; each one invalidates the queries it affects. Reconnects
+ * WS /ws: app pushes events; each one invalidates the queries it affects, and the ones of a
+ * session also go to its transcript. After a reconnect everything is read again. Reconnects
  * with backoff; the cookie authenticates the upgrade, the browser sends Origin.
  */
 export function connectEvents(qc: QueryClient, onStatus?: (connected: boolean) => void): () => void {
@@ -11,6 +13,7 @@ export function connectEvents(qc: QueryClient, onStatus?: (connected: boolean) =
   let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
+  let wasConnected = false;
 
   const handle = (event: WsEvent) => {
     switch (event.type) {
@@ -26,14 +29,20 @@ export function connectEvents(qc: QueryClient, onStatus?: (connected: boolean) =
       case 'approval.created':
       case 'approval.resolved':
         void qc.invalidateQueries({ queryKey: queryKeys.tasks });
+        // `resolved` does not name its task. Only the one on screen is fetched.
+        void qc.invalidateQueries({ queryKey: queryKeys.allTasks });
         break;
       case 'usage.updated':
         void qc.invalidateQueries({ queryKey: queryKeys.usage });
         if (event.taskId) void qc.invalidateQueries({ queryKey: queryKeys.task(event.taskId) });
         break;
       case 'session.event':
+        transcripts.event(event.sessionId, { seq: event.seq, type: event.eventType, payload: event.payload, createdAt: Date.now() });
+        // A failed login turns Claude red.
+        if (event.eventType === HARNESS_EVENT.error) void qc.invalidateQueries({ queryKey: queryKeys.health });
+        break;
       case 'session.delta':
-        // The transcript consumes these from P1 on.
+        transcripts.delta(event.sessionId, event.delta);
         break;
     }
   };
@@ -44,6 +53,11 @@ export function connectEvents(qc: QueryClient, onStatus?: (connected: boolean) =
     socket.onopen = () => {
       attempt = 0;
       onStatus?.(true);
+      if (wasConnected) {
+        void qc.invalidateQueries();
+        transcripts.reconnected();
+      }
+      wasConnected = true;
     };
     socket.onmessage = (message) => {
       if (typeof message.data !== 'string') return;

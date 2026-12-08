@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { RouterProvider, createMemoryRouter } from 'react-router';
@@ -98,6 +98,7 @@ export function signedInApi(extra: Record<string, Route> = {}): FakeRequest[] {
     'GET /settings': settingsResponse(),
     'GET /workspaces': { workspaces: [] },
     'GET /ollama/models': { models: [] },
+    'GET /agents': { agents: [] },
     ...extra,
   });
 }
@@ -110,12 +111,15 @@ export function testQueryClient(): QueryClient {
 export function renderApp(path: string) {
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   const user = userEvent.setup();
+  const client = testQueryClient();
   const view = render(
-    <QueryClientProvider client={testQueryClient()}>
+    <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return { ...view, router, user };
+  /** Reads everything again, like an event from app does. */
+  const refresh = () => act(() => client.invalidateQueries());
+  return { ...view, router, user, refresh };
 }
 
 export function renderWithClient(ui: ReactElement) {

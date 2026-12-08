@@ -1,6 +1,9 @@
 import { QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import {
+  AgentDetail,
+  AgentsResponse,
+  CreateTaskResponse,
   CreateWorkspaceResponse,
   HealthResponse,
   MeResponse,
@@ -9,19 +12,25 @@ import {
   TaskDetail,
   TaskListItem,
   UsageSummary,
+  ValidateAgentResponse,
   WorkspaceDto,
+  WorkspaceScanResponse,
 } from '@harness/shared';
-import type { SettingsPatch } from '@harness/shared';
+import type { ApprovalDecision, CreateTaskRequest, SettingsPatch } from '@harness/shared';
 import { ApiRequestError, api } from './api.ts';
 
 export const queryKeys = {
   me: ['me'] as const,
   tasks: ['tasks'] as const,
   task: (id: string) => ['task', id] as const,
+  allTasks: ['task'] as const,
   health: ['health'] as const,
   usage: ['usage'] as const,
   settings: ['settings'] as const,
   workspaces: ['workspaces'] as const,
+  workspaceScan: (name: string) => ['workspace-scan', name] as const,
+  agents: ['agents'] as const,
+  agent: (name: string) => ['agent', name] as const,
   ollamaModels: ['ollama-models'] as const,
 };
 
@@ -69,6 +78,37 @@ export const useTasks = () =>
 export const useTask = (id: string) =>
   useQuery({ queryKey: queryKeys.task(id), queryFn: () => api(`/tasks/${encodeURIComponent(id)}`, { schema: TaskDetail }) });
 
+export function useCreateTask() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (request: CreateTaskRequest) => api('/tasks', { method: 'POST', body: request, schema: CreateTaskResponse }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.tasks }),
+  });
+}
+
+/** Reads the tasks again after an action, also a failed one: the screen was probably out of date. */
+function useTaskMutation<V>(mutationFn: (variables: V) => Promise<unknown>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: queryKeys.tasks }), qc.invalidateQueries({ queryKey: queryKeys.allTasks })]),
+  });
+}
+
+const post = (path: string, body?: unknown) => api(path, { method: 'POST', body });
+
+export const useTaskAction = (taskId: string) =>
+  useTaskMutation((action: 'stop' | 'done') => post(`/tasks/${encodeURIComponent(taskId)}/${action}`));
+
+export const useSessionAction = (sessionId: string) =>
+  useTaskMutation((action: 'interrupt' | 'resume') => post(`/sessions/${encodeURIComponent(sessionId)}/${action}`));
+
+export const useSendMessage = (sessionId: string) =>
+  useTaskMutation((text: string) => post(`/sessions/${encodeURIComponent(sessionId)}/messages`, { text }));
+
+export const useDecide = (approvalId: string) =>
+  useTaskMutation((decision: ApprovalDecision) => post(`/approvals/${encodeURIComponent(approvalId)}`, decision));
+
 export const useHealth = () =>
   useQuery({
     queryKey: queryKeys.health,
@@ -113,6 +153,33 @@ export function useCreateWorkspace() {
   return useMutation({
     mutationFn: (name: string) => api('/workspaces', { method: 'POST', body: { name }, schema: CreateWorkspaceResponse }),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.workspaces }),
+  });
+}
+
+export const useWorkspaceScan = (name: string) =>
+  useQuery({
+    queryKey: queryKeys.workspaceScan(name),
+    queryFn: () => api(`/workspaces/${encodeURIComponent(name)}/scan`, { schema: WorkspaceScanResponse }),
+    retry: false,
+  });
+
+export const useAgents = () =>
+  useQuery({ queryKey: queryKeys.agents, queryFn: () => api('/agents', { schema: AgentsResponse }).then((r) => r.agents) });
+
+export const useAgent = (name: string) =>
+  useQuery({ queryKey: queryKeys.agent(name), queryFn: () => api(`/agents/${encodeURIComponent(name)}`, { schema: AgentDetail }) });
+
+export const validateAgent = (name: string, content: string, signal: AbortSignal) =>
+  api('/agents/validate', { method: 'POST', body: { name, content }, schema: ValidateAgentResponse, signal });
+
+export function useSaveAgent(name: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (content: string) => api(`/agents/${encodeURIComponent(name)}`, { method: 'PUT', body: { content }, schema: AgentDetail }),
+    onSuccess: (agent) => {
+      qc.setQueryData(queryKeys.agent(name), agent);
+      void qc.invalidateQueries({ queryKey: queryKeys.agents });
+    },
   });
 }
 

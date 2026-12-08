@@ -1,0 +1,149 @@
+import { memo, useDeferredValue, useLayoutEffect, useRef } from 'react';
+import type { ReactNode } from 'react';
+import type { SessionDto } from '@harness/shared';
+import { SESSION_ERROR_TEXT } from '@/lib/error-text.ts';
+import { formatReset, formatTime } from '@/lib/format.ts';
+import type { PartialBlock, ToolItem, TranscriptItem } from '@/lib/transcript.ts';
+import { transcripts } from '@/stores/transcripts.ts';
+import type { OpenTranscript } from '@/stores/transcripts.ts';
+import { EmptyState } from './empty-state.tsx';
+import { Lamp } from './lamp.tsx';
+import { Markdown } from './markdown.tsx';
+import { ToolRow } from './tool-row.tsx';
+import { Button } from './ui/button.tsx';
+
+type Row = { key: string; tools: ToolItem[] } | { key: string; item: Exclude<TranscriptItem, ToolItem> };
+
+/** Calls that follow each other become one list. */
+export function toRows(items: readonly TranscriptItem[]): Row[] {
+  const rows: Row[] = [];
+  for (const item of items) {
+    if (item.kind !== 'tool') rows.push({ key: item.key, item });
+    else {
+      const last = rows.at(-1);
+      if (last && 'tools' in last) last.tools.push(item);
+      else rows.push({ key: item.key, tools: [item] });
+    }
+  }
+  return rows;
+}
+
+/** `waitingCalls` are the calls whose card is pending. */
+export function TranscriptView({ open, session, name, waitingCalls }: { open: OpenTranscript; session: SessionDto; name: string; waitingCalls: ReadonlySet<string> }) {
+  const { transcript, loading, error } = open;
+  const working = session.status === 'running' || session.status === 'waiting';
+  useStickToBottom(transcript);
+
+  return (
+    <section aria-label="Transcript" className="flex flex-1 flex-col gap-5">
+      {loading && transcript.items.length === 0 ? <p className="m-0 text-muted">กำลังโหลด transcript…</p> : null}
+      {error ? (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-[8px] border border-err px-3 py-2">
+          โหลด transcript ไม่ได้: {error}
+          <Button size="sm" variant="outline" onClick={() => transcripts.retry(session.id)}>
+            ลองใหม่
+          </Button>
+        </div>
+      ) : null}
+      {!loading && !error && transcript.items.length === 0 ? <EmptyState title="ยังไม่มีข้อความ">ข้อความและ tool call ของ session นี้จะขึ้นที่นี่</EmptyState> : null}
+      {toRows(transcript.items).map((row) =>
+        'tools' in row ? (
+          <ul key={row.key} aria-label="เครื่องมือที่ใช้" className="m-0 flex list-none flex-col gap-0.5 p-0">
+            {row.tools.map((item) => (
+              <ToolRow key={item.key} item={item} waiting={waitingCalls.has(item.toolUseId)} working={working} cwd={transcript.info?.cwd ?? ''} />
+            ))}
+          </ul>
+        ) : (
+          <Entry key={row.key} item={row.item} name={name} />
+        ),
+      )}
+      {transcript.partial?.blocks.map((block) => <Writing key={`${transcript.partial!.messageId}.${block.index}`} block={block} name={name} />)}
+      {session.status === 'running' ? (
+        <p role="status" className="m-0 flex items-center gap-2 text-small text-muted">
+          <Lamp small lamp="run" />
+          {transcript.retry ? `API ไม่ตอบ กำลังลองใหม่ครั้งที่ ${transcript.retry.attempt}${transcript.retry.max ? ` จาก ${transcript.retry.max}` : ''}` : `${name} กำลังทำงาน`}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function Said({ who, at, children }: { who: string; at?: number; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="text-small text-muted">
+        <strong className="font-semibold text-ink">{who}</strong> {at ? formatTime(at) : null}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+const Note = ({ children }: { children: ReactNode }) => (
+  <p className="m-0 flex min-h-9 items-center border-y border-hair text-small text-muted">{children}</p>
+);
+
+/** What the messages that app sends by itself mean. The agent reads them in English. */
+function harnessText(text: string): string {
+  if (text.startsWith('Budget raised')) return 'เพิ่ม budget แล้ว ให้ทำต่อ';
+  if (text.startsWith('The plan usage limit has reset')) return 'limit ของ plan reset แล้ว ให้ทำต่อ';
+  if (text.endsWith('was waiting for approval and did not run.')) return 'ให้ทำต่อจากที่ค้างไว้ คำสั่งที่รออนุมัติไม่ได้รัน';
+  if (text.startsWith('The session was interrupted')) return 'ให้ทำต่อจากที่ค้างไว้';
+  return text;
+}
+
+const Entry = memo(function Entry({ item, name }: { item: Exclude<TranscriptItem, ToolItem>; name: string }) {
+  switch (item.kind) {
+    case 'message':
+      if (item.origin === 'harness') return <Note>{`${formatTime(item.at)} ${harnessText(item.text)}`}</Note>;
+      return (
+        <Said who="คุณ" at={item.at}>
+          <p className="m-0 max-w-[68ch] text-body leading-[1.65] [overflow-wrap:anywhere] whitespace-pre-wrap">{item.text}</p>
+        </Said>
+      );
+    case 'text':
+      return (
+        <Said who={name} at={item.at}>
+          <Markdown text={item.text} />
+        </Said>
+      );
+    case 'error':
+      return <Note>{`${formatTime(item.at)} ${SESSION_ERROR_TEXT[item.error.code].title}`}</Note>;
+    case 'limited':
+      return <Note>{`${formatTime(item.at)} ชน limit ของ plan${item.limit.resetsAt ? ` รีเซ็ต ${formatReset(item.limit.resetsAt)}` : ''}`}</Note>;
+    case 'note':
+      return <Note>{`${formatTime(item.at)} ${item.note === 'stopped' ? 'หยุดกลาง turn' : 'สรุป context เพื่อให้สั้นลง (compact)'}`}</Note>;
+  }
+});
+
+/** A block that is being written. It is replaced by the stored one when it is complete. */
+function Writing({ block, name }: { block: PartialBlock; name: string }) {
+  // Long answers are parsed again for every delta, so typing in the composer goes first.
+  const text = useDeferredValue(block.text);
+  if (block.type === 'text' && text) {
+    return (
+      <Said who={name}>
+        <Markdown text={text} />
+      </Said>
+    );
+  }
+  if (block.type === 'tool_use') return <p className="m-0 pl-[18px] text-small text-muted">กำลังเตรียม {block.toolName}…</p>;
+  if (block.type === 'thinking') return <p className="m-0 pl-[18px] text-small text-muted">กำลังคิด…</p>;
+  return null;
+}
+
+/** Follows new text as long as the user has not scrolled up. */
+function useStickToBottom(content: unknown): void {
+  const atBottom = useRef(true);
+  useLayoutEffect(() => {
+    const onScroll = () => {
+      const page = document.documentElement;
+      atBottom.current = page.scrollHeight - page.scrollTop - page.clientHeight < 80;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+  useLayoutEffect(() => {
+    if (atBottom.current) document.documentElement.scrollTop = document.documentElement.scrollHeight;
+  }, [content]);
+}

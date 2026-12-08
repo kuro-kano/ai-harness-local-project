@@ -9,6 +9,11 @@ export type Lamp = 'need' | 'run' | 'hold' | 'err' | 'queue' | 'done';
 
 export const LAMPS: readonly Lamp[] = ['need', 'run', 'hold', 'err', 'queue', 'done'];
 
+/** Sessions that work or wait, so their task is not idle and there is something to stop. */
+export const ACTIVE_STATUSES: readonly SessionStatus[] = ['queued', 'running', 'waiting', 'limited'];
+/** Sessions that Resume continues. `waiting` only when the card is about the budget. */
+export const RESUMABLE_STATUSES: readonly SessionStatus[] = ['interrupted', 'error', 'limited', 'waiting'];
+
 export function sessionLamp(status: SessionStatus): Lamp {
   switch (status) {
     case 'waiting':

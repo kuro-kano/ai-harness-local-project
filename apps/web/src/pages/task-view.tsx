@@ -1,13 +1,20 @@
-import { PanelRight } from 'lucide-react';
+import { PanelRight, Square } from 'lucide-react';
+import { useMemo } from 'react';
 import { useParams } from 'react-router';
+import { ACTIVE_STATUSES } from '@harness/shared';
 import type { TaskDetail } from '@harness/shared';
+import { CardTray } from '@/components/cards/card-tray.tsx';
 import { Composer } from '@/components/composer.tsx';
 import { DetailsPanel } from '@/components/details-panel.tsx';
 import { EmptyState } from '@/components/empty-state.tsx';
 import { PLANNER_NODE, SessionLine } from '@/components/session-line.tsx';
+import { TranscriptView } from '@/components/transcript.tsx';
+import { Button } from '@/components/ui/button.tsx';
 import { ApiRequestError } from '@/lib/api.ts';
-import { formatUsd } from '@/lib/format.ts';
-import { useTask } from '@/lib/queries.ts';
+import { errorText } from '@/lib/error-text.ts';
+import { formatUsd, sessionName } from '@/lib/format.ts';
+import { useTask, useTaskAction, useUsage } from '@/lib/queries.ts';
+import { useTranscript } from '@/stores/transcripts.ts';
 import { useUi } from '@/stores/ui.ts';
 
 export function TaskViewPage() {
@@ -23,7 +30,7 @@ export function TaskViewPage() {
       </div>
     );
   }
-  return <TaskView detail={task.data} />;
+  return <TaskView key={taskId} detail={task.data} />;
 }
 
 /** Default selection: main once it exists, else the Planner. */
@@ -38,8 +45,13 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
   const picked = useUi((s) => s.selectedSession[detail.task.id]);
   const selectSession = useUi((s) => s.selectSession);
   const selected = picked && (picked === PLANNER_NODE || detail.sessions.some((s) => s.id === picked)) ? picked : defaultSelection(detail);
-  const selectedSession = detail.sessions.find((s) => s.id === selected);
-  const target = selected === PLANNER_NODE ? 'Planner' : selectedSession?.role === 'main' ? 'main' : (selectedSession?.key ?? 'main');
+  const session = detail.sessions.find((s) => s.id === selected);
+  const open = useTranscript(session?.id);
+  const waitingCalls = useMemo(() => new Set(detail.pendingApprovals.flatMap((c) => (c.kind === 'budget' ? [] : [c.request.toolUseId]))), [detail.pendingApprovals]);
+  const liveConnected = useUi((s) => s.liveConnected);
+  const billed = useUsage().data?.authMode === 'api_key';
+  const action = useTaskAction(detail.task.id);
+  const active = detail.sessions.some((s) => ACTIVE_STATUSES.includes(s.status));
 
   return (
     <>
@@ -51,12 +63,22 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
         </div>
         <div className="flex items-center gap-3">
           <div className="text-right leading-[1.35]">
-            <div className="text-small text-muted">ใช้ไป เทียบราคา API</div>
+            <div className="text-small text-muted">{billed ? 'ใช้ไป' : 'ใช้ไป เทียบราคา API'}</div>
             <div className="whitespace-nowrap tabular-nums">
               <strong className="text-body">{formatUsd(detail.costUsd)}</strong>{' '}
               <span className="text-muted">จาก {formatUsd(detail.task.budgetCapUsd)}</span>
             </div>
           </div>
+          {active ? (
+            <Button variant="outline" className="border-ink" disabled={action.isPending} onClick={() => action.mutate('stop')}>
+              <Square aria-hidden="true" className="size-3.5 fill-current" />
+              หยุดงาน
+            </Button>
+          ) : detail.task.status !== 'done' ? (
+            <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('done')}>
+              ปิดงาน
+            </Button>
+          ) : null}
           <button
             type="button"
             aria-label={detailsOpen ? 'ซ่อนแผงรายละเอียด' : 'แสดงแผงรายละเอียด'}
@@ -72,15 +94,30 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
       <SessionLine detail={detail} selected={selected} onSelect={(id) => selectSession(detail.task.id, id)} />
 
       <div className="flex flex-1 flex-wrap items-stretch">
-        <div className="box-border flex max-w-[880px] min-w-0 flex-[999_1_520px] flex-col gap-5 px-8 py-6">
-          <section aria-label="Transcript" className="flex flex-1 flex-col gap-3">
-            <EmptyState title="ยังไม่มีข้อความ">
-              ข้อความ, tool call และ report ของ session ที่เลือกจะ stream ขึ้นที่นี่แบบ real-time เมื่อ session เริ่มทำงาน (Phase 1)
-            </EmptyState>
-          </section>
-          <Composer target={target} />
+        <div className="box-border flex max-w-[880px] min-w-0 flex-[999_1_520px] flex-col gap-5 px-8 pt-6">
+          {session ? (
+            <TranscriptView open={open} session={session} name={sessionName(session)} waitingCalls={waitingCalls} />
+          ) : (
+            <section aria-label="Planner" className="flex-1">
+              <EmptyState title="งานนี้ข้าม Planner">ส่งคำขอตรงถึง agent ที่เลือก กด main ในแถวด้านบนเพื่อดู transcript</EmptyState>
+            </section>
+          )}
+          <div className="sticky bottom-0 mt-auto flex flex-col gap-3 bg-surface pt-3 pb-6">
+            {liveConnected === false ? (
+              <p role="status" className="m-0 text-small text-muted">
+                การเชื่อมต่อสดหลุด กำลังต่อใหม่ ข้อความที่ขาดจะโหลดให้เอง
+              </p>
+            ) : null}
+            {action.isError ? (
+              <p role="alert" className="m-0 rounded-[8px] border border-err px-3 py-2 text-small">
+                {errorText(action.error)}
+              </p>
+            ) : null}
+            <CardTray detail={detail} />
+            {session ? <Composer key={session.id} session={session} /> : null}
+          </div>
         </div>
-        {detailsOpen ? <DetailsPanel detail={detail} selected={selected} /> : null}
+        {detailsOpen ? <DetailsPanel detail={detail} selected={selected} transcript={open.transcript} /> : null}
       </div>
     </>
   );

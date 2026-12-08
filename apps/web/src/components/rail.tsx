@@ -1,4 +1,4 @@
-import { BarChart3, Layers, LogOut, Plus, SlidersHorizontal } from 'lucide-react';
+import { BarChart3, FolderGit2, Layers, LogOut, Plus, SlidersHorizontal } from 'lucide-react';
 import { NavLink, Link } from 'react-router';
 import { taskLamp } from '@harness/shared';
 import type { TaskListItem } from '@harness/shared';
@@ -18,7 +18,7 @@ export function taskStatusText(task: TaskListItem): string {
     case 'running':
       return task.activeSessions > 0 ? `ทำงานอยู่ ${task.activeSessions} session` : 'ทำงานอยู่';
     case 'idle':
-      return 'รอ report';
+      return 'ว่าง คุยต่อได้';
     case 'cancelled':
       return 'ยกเลิกแล้ว';
     case 'done':
@@ -35,7 +35,7 @@ export function Rail() {
   const logout = useLogout();
 
   return (
-    <aside aria-label="รายการงาน" className="box-border flex flex-[1_1_240px] flex-col gap-5 px-4 py-5 md:max-w-[300px]">
+    <aside aria-label="รายการงาน" className="box-border flex flex-[1_1_240px] flex-col gap-5 px-4 py-5 min-[880px]:sticky min-[880px]:top-0 min-[880px]:h-screen min-[880px]:max-w-[300px] min-[880px]:overflow-y-auto">
       <Link to="/" className="px-2 font-condensed text-[22px] font-semibold tracking-[-0.01em] text-ink no-underline hover:text-ink">
         Harness
       </Link>
@@ -48,7 +48,7 @@ export function Rail() {
         งานใหม่
       </NavLink>
 
-      <nav aria-label="งาน" className="flex flex-col gap-0.5">
+      <nav aria-label="งาน" className="-m-1 flex flex-col gap-0.5 p-1 min-[880px]:min-h-40 min-[880px]:overflow-y-auto">
         {tasks.isPending ? <p className="px-3 text-small text-muted">กำลังโหลดงาน…</p> : null}
         {tasks.isError ? <p className="px-3 text-small text-muted">โหลดรายการงานไม่ได้</p> : null}
         {tasks.data?.length === 0 ? (
@@ -71,10 +71,14 @@ export function Rail() {
         ))}
       </nav>
 
-      <div className="mt-auto flex flex-col gap-0.5">
+      <div className="mt-auto flex flex-none flex-col gap-0.5">
         <NavLink to="/agents" className={navItem}>
           <Layers aria-hidden="true" className="size-[18px]" strokeWidth={1.75} />
           Agents
+        </NavLink>
+        <NavLink to="/workspaces" className={navItem}>
+          <FolderGit2 aria-hidden="true" className="size-[18px]" strokeWidth={1.75} />
+          Workspaces
         </NavLink>
         <NavLink to="/usage" className={navItem}>
           <BarChart3 aria-hidden="true" className="size-[18px]" strokeWidth={1.75} />
