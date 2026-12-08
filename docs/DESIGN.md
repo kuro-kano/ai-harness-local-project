@@ -356,7 +356,7 @@ Task view:
 - **Rail ซ้าย**: ปุ่มงานใหม่ งานล่าสุดอยู่บน แต่ละงานมีไฟสถานะและบรรทัดสถานะ ล่างสุดคือ Agents, Usage, Settings, meter ตามโหมด auth (โหมด subscription: การใช้ limit 5 ชั่วโมงและรายสัปดาห์ · โหมด API key: ค่าใช้จ่ายวันนี้เทียบ budget ต่อวัน) และสถานะ Claude กับ Ollama
 - **หัวงาน**: ชื่องาน คำขอแบบย่อ workspace ค่าใช้จ่ายของงานเทียบ budget และปุ่มหยุดงาน
 - **Session line**: แถวบนสุดวาด Planner → main → workers แต่ละ node มีไฟสถานะและบรรทัดสถานะ เส้นประคือยังไม่เริ่ม กด node เพื่อเปิด transcript และรายละเอียดของ session นั้น
-- **Transcript**: ข้อความ stream แบบ real-time, tool call เป็นแถวบรรทัดเดียว (`Read src/auth.ts`, `Bash npm test`) กดเพื่อดู input และ output, จุดสีขึ้นเฉพาะแถวที่รอคุณหรือ error, mailbox (prompt จาก parent, progress, report) เป็นแถวตามเวลา
+- **Transcript**: ข้อความ stream แบบ real-time, tool call เป็นแถวบรรทัดเดียว (`Read src/auth.ts`, `Bash npm test`) กดเพื่อดู input และ output, แถวมีกรอบ `--line` และชื่อ tool ตัวหนา ตอน hover หรือ focus ด้วยคีย์บอร์ดพื้นเป็น `--track` กรอบเป็น `--line-strong` (อย่างน้อย 3:1 กับ `--surface`) และกรอบนี้ค้างไว้ขณะเปิดอยู่, จุดสีขึ้นเฉพาะแถวที่รอคุณหรือ error, mailbox (prompt จาก parent, progress, report) เป็นแถวตามเวลา
 - **การ์ด**: Plan, Plan delta, Approval, Question, Budget และ Error ใช้ component เดียวกัน การ์ดที่รอคุณเกาะเหนือช่องพิมพ์จึงเห็นได้จากทุก session ส่วน Plan อยู่กลางหน้าระหว่างวางแผน และ Worker report อยู่ใน transcript ของ parent
 - **ช่องพิมพ์**: ส่งถึง session ที่เลือกใน session line ค่าเริ่มต้นคือ main ส่งถึง session ที่จบแล้วจะ resume session นั้น ระหว่างมีแผนรอยืนยันจะส่งถึง Planner `Enter` ส่ง `Shift+Enter` ขึ้นบรรทัดใหม่ และ `Enter` ระหว่างที่ IME กำลังประกอบคำไม่ส่ง
 - **แถบสถานะ**: หนึ่งบรรทัดชิดขวาเหนือช่องพิมพ์ "● session · model · effort · context N%" พร้อมปุ่ม ⋯ (context เป็น "—" จนถึง P4)
@@ -695,6 +695,21 @@ web_search_per_1000: 10
 | P5 Hardening & polish | sandbox ให้ Bash ของ agent (bubblewrap + seccomp profile เอง + เปิด `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`) เพื่อปิดการอ่าน secret ผ่าน `/proc`, `PreToolUse` hook, egress proxy, MCP UI, notification, command palette, fork/export, `docs/SECURITY.md` | contract test ของ `/proc` ไม่เห็น secret, โปรแกรมที่ Bash รันเปิดโฟลเดอร์ของ session อื่นไม่ได้, ผ่าน threat-model checklist, runner ออกเน็ตได้เฉพาะ allowlist |
 
 ไม่อยู่ใน P1: แนบไฟล์ตอน New task, ลบ workspace, แก้ `CLAUDE.md` ใน UI (P1 อ่านได้อย่างเดียว), fork และ handoff ส่วน `holdNewWorkers()` ที่เทียบ limit 5 ชั่วโมงกับเกณฑ์ใน Settings ทำและ test ใน P1 แต่คิวที่เรียกใช้มาใน P3 เพราะ P1 ยังไม่มี worker
+
+### Backlog
+
+เรื่องที่ตกลง spec แล้วแต่ยังไม่อยู่ใน phase ไหน และยังไม่ได้ทำ
+
+**Prompt history (↑/↓)**: เรียกข้อความที่เคยพิมพ์กลับมาใช้ใหม่
+
+- **แหล่งข้อมูล**: ข้อความของ user ที่อยู่ใน DB แล้ว เอา 100 รายการล่าสุดจากทุก task เรียงใหม่สุดก่อน และตัดรายการซ้ำที่อยู่ติดกัน ไม่เพิ่มที่เก็บใหม่ เว้นแต่ query นี้ช้าเกินไป
+- **ใช้กับ**: ช่องพิมพ์ของ session และช่องพิมพ์งานใน New task ไม่ใช้กับช่องแก้แผนและการ์ด approval
+- **↑** เรียกรายการก่อนหน้าเฉพาะเมื่อ caret อยู่บรรทัดแรก (หรือช่องว่างเปล่า) ไม่มีปุ่ม modifier และไม่อยู่ระหว่าง IME ประกอบคำ (`event.isComposing`)
+- **↓** เลื่อนไปรายการที่ใหม่กว่าเฉพาะเมื่อ caret อยู่บรรทัดสุดท้าย
+- **ร่างที่พิมพ์ค้าง**: กด ↑ ครั้งแรกให้เก็บร่างปัจจุบันไว้ กด ↓ เลยรายการใหม่สุดแล้วได้ร่างคืน
+- **หลังเรียกรายการ**: caret อยู่ท้ายข้อความ การแก้รายการที่เรียกมาไม่เปลี่ยน history
+- **ภายหลัง ไม่บังคับ**: ค้นหาด้วย `Ctrl+R`
+- **Test**: กติกาตำแหน่ง caret, การคืนร่าง และการกัน IME
 
 ## Build prompts
 

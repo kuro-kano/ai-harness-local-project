@@ -17,25 +17,25 @@ export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { 
   const failed = item.result?.isError === true && outcome !== 'ไม่อนุญาต' && !item.notRun;
   const status = waiting ? 'รอคุณ' : outcome || (!item.result && working ? 'กำลังรัน…' : '');
   return (
-    <li>
+    <li className="not-first:mt-1">
       <button
         type="button"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
-        className="flex min-h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] border-0 bg-transparent p-0 text-left text-small text-muted hover:bg-sunken"
+        className="group flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border border-line bg-transparent px-2.5 py-0 text-left text-small text-muted transition-colors hover:border-line-strong hover:bg-track focus-visible:border-line-strong focus-visible:bg-track aria-expanded:border-line-strong"
       >
         {waiting || failed ? <Lamp small lamp={waiting ? 'need' : 'err'} /> : <span aria-hidden="true" className="size-2 flex-none" />}
-        <span className="min-w-20 flex-none font-medium text-ink">{item.name}</span>
+        <span className="min-w-20 flex-none font-semibold text-ink">{item.name}</span>
         <code className="min-w-0 truncate font-mono text-ink">{toolArg(item.name, item.input, cwd)}</code>
         <span className="ml-auto max-w-[45%] flex-none truncate pl-3">
           {failed ? <span className="sr-only">ผิดพลาด: </span> : null}
           {status}
         </span>
-        <ChevronRight aria-hidden="true" className={cn('size-4 flex-none transition-transform', open && 'rotate-90')} />
+        <ChevronRight aria-hidden="true" className={cn('size-4 flex-none transition group-hover:text-ink group-focus-visible:text-ink', open && 'rotate-90')} />
       </button>
       {open ? (
-        <div id={id} className="flex flex-col gap-2 py-2 pl-[18px]">
+        <div id={id} className="flex flex-col gap-2 py-2 pl-[29px]">
           <ToolInput name={item.name} input={item.input} />
           {item.result ? (
             <div>

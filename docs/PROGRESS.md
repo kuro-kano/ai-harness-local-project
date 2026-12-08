@@ -25,12 +25,13 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
   - [x] Plan limit card: `SessionDto.limit` has the window, the reset time and `extraUsage`.
   - [x] Approval card: no "always" button when `alwaysRules` is null; with `defaultToNo`, Deny has the focus and Ctrl+Enter does not approve. Test both.
 - [x] Step 8 follow-up, decided by the user before step 9: the lamp of an idle task follows its main session
-- [ ] Step 9. CSP, Docker and final check
+- [x] Step 9. CSP, Docker and final check
   - [x] CSP, the `GATEWAY_URL` of the app image, all checks and `docker compose build`
   - [x] api_key mode: when the gateway gets a 401 from Anthropic, mark the session `error` and Claude health red at once, instead of waiting about 3 minutes for the CLI's retries.
   - [x] Definition of done a to i on the built images, with a fake API
   - [x] Changes from the user's UI test: $5 budgets, status strip instead of the right panel, Enter sends, Harness text in the system prompt
-  - [ ] Definition of done a to i with the user, on the real plan token
+  - [x] Definition of done a to i, run by the user: all passed (reported 2026-12-08)
+- [x] Step 9 follow-up, asked for by the user before step 10: contrast of the tool rows, and a backlog item for prompt history (docs only)
 - [ ] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
   - [ ] Pass `CLAUDE_CODE_OAUTH_TOKEN` and `RUNNER_SECRET` by file descriptor: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` through the SDK's `spawnClaudeCodeProcess`, plus a start wrapper for the runner. Never through `CLAUDE_BG_AUTH_SNAPSHOT_PATH`.
   - [ ] Run the `/proc` contract tests a second time, to show that the change worked. The first run was in step 3; its results are in that step's log and show both secrets.
@@ -40,9 +41,8 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- In progress: step 9. Only the Definition of done with the user is left (the list is at the end of the approved plan).
-- Next: step 10, after the Definition of done passes.
-- Waiting for the user: start the new build with `docker compose up -d --build` and go through the list. The containers that run now have step 9, without the changes from the UI test.
+- In progress: none. Steps 0 to 9 are done, and the Definition of done passed.
+- Next: step 10.
 
 ## Stop points
 
@@ -330,3 +330,14 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - Context is "—" in the strip and an empty meter in the popover until P4. The plan history of P2 moves from the right panel to the popover.
   - New task still starts with Ctrl+Enter only; Enter is a new line there.
 - Seeding never changes what exists, so a running installation keeps its AGENT.md files and saved caps until they are changed there. Old sessions keep their budget and system prompt.
+
+### Step 9 follow-up: tool rows
+- The user went through the Definition of done a to i, and everything passed.
+- Files: web `src/components/tool-row.tsx`; `docs/DESIGN.md` (the transcript in "UI/UX design", a new "Backlog" under "Roadmap" with "Prompt history (↑/↓)", not implemented).
+- No new token. Resting: border `--line`, tool name in weight 600. Hover and keyboard focus: background `--track`, border `--line-strong`, chevron `--ink`. Open: border `--line-strong`.
+- Measured in headless Chromium on the production build, from the computed colours, dark / light:
+  - Resting border against `--surface` 1.50 / 1.48. Hover, focus and open border against `--surface` 3.14 / 3.15; against the `--track` inside the row 2.62 / 2.68.
+  - Hover background against `--surface` 1.20 / 1.18.
+  - "ผลลัพธ์" 6.88 / 6.26, the path line 15.16 / 16.35, tool name and target on hover 12.64 / 13.89.
+  - With `prefers-reduced-motion` there is no transition. No CSP violation.
+- Tests: typecheck, lint and build pass; 690 tests pass. No test was added: jsdom does not compute these styles.
