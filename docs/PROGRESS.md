@@ -34,16 +34,16 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 - [x] Step 9 follow-up, asked for by the user before step 10: contrast of the tool rows, and a backlog item for prompt history (docs only)
 - [x] Second step 9 follow-up, asked for by the user before step 10: tool icons and names in the accent colour, and diff colours
 - [ ] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
-  - [ ] Pass `CLAUDE_CODE_OAUTH_TOKEN` and `RUNNER_SECRET` by file descriptor: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` through the SDK's `spawnClaudeCodeProcess`, plus a start wrapper for the runner. Never through `CLAUDE_BG_AUTH_SNAPSHOT_PATH`.
-  - [ ] Run the `/proc` contract tests a second time, to show that the change worked. The first run was in step 3; its results are in that step's log and show both secrets.
-  - [ ] Review the reviewer's `Bash(npm test *)`: it runs repository code without approval, and step 3 showed that such code can read the tokens. Propose options to the user before changing it.
+  - [x] Pass `CLAUDE_CODE_OAUTH_TOKEN` and `RUNNER_SECRET` by file descriptor: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` through the SDK's `spawnClaudeCodeProcess`, plus a start wrapper for the runner. Never through `CLAUDE_BG_AUTH_SNAPSHOT_PATH`.
+  - [x] Run the `/proc` contract tests a second time, to show that the change worked. The first run was in step 3; its results are in that step's log and show both secrets.
+  - [ ] Review the reviewer's `Bash(npm test *)`: it runs repository code without approval, and step 3 showed that such code can read the tokens. Propose options to the user before changing it. Options proposed on 2026-12-08 (see the log); waiting for the decision.
 
 After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file is updated, and the step is committed on `phase-1` (only its files, never `.env`, nothing pushed).
 
 ## Now
 
-- In progress: none. Steps 0 to 9 are done, and the Definition of done passed.
-- Next: step 10.
+- In progress: step 10. The secrets are done and tested. What is left is the user's decision about the reviewer's `Bash(npm test *)`, and the change that follows from it.
+- Next: nothing else in Phase 1.
 
 ## Stop points
 
@@ -363,3 +363,27 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - `ChangeView` is shared, so the approval card and the file list behind ⋯ show the same diff.
   - The name column is 136 px wide. Long names (`mcp__harness__spawn_worker`) are cut; the tooltip has the whole name.
 - Tests: typecheck, lint, build and `docker compose build` pass; 707 tests pass, 34 of them contract tests.
+
+### Step 10
+- Files, runner: `start.sh`, `src/secrets.ts`, `src/claude-process.ts` (new); `src/index.ts`, `config.ts`, `handlers.ts`, `claude-cli.ts`, `query-options.ts`, `sessions.ts`, `Dockerfile`, `package.json`; tests `secrets.test.ts` (new), `contract`, `sessions`, `claude-cli`, `query-options`, `config`, `connection`.
+- Files, docs: `docs/DESIGN.md` ("Secret ของ runner" is new; the env table, rows 2 and 17 of the SDK table, the threat table, the P1 and P5 prompts, known limits).
+- Tests: typecheck, lint, build and `docker compose build runner` pass; 718 tests pass, 33 of them contract tests. Nothing has run with a real token.
+- Second run of the `/proc` contract tests, on the host and in the runner image with the restrictions of compose.yaml:
+  - No `/proc/*/environ` has either secret, in plan and gateway sessions. A control process that holds its value the old way is found, so the search works.
+  - `npm test`, run without an approval, finds neither secret in the environment of the runner and of `claude`.
+  - These are checks now, not measurements. With the protections taken out of `start.sh` they fail.
+- Built images with compose.yaml, fake secrets and throwaway folders: the runner connects, health says `oauth_token`, `/proc/1/environ` has neither secret, and SIGTERM still ends the runner cleanly.
+- Found on the way and closed in `start.sh`, because each gave the same secrets to the same programs (both tried, with fake values):
+  - `SIGUSR1` opens Node's debugger in the runner. Now `--disable-sigusr1`.
+  - A program can raise the core dump limit of another process and then crash it; the file holds its memory. Now `ulimit -c 0`, which Claude Code inherits.
+- Decisions made on the way:
+  - The token travels over a socket, not a pipe: a pipe could be opened through `/proc/<pid>/fd` until it is read.
+  - The SDK does not read stderr of a process that it did not start, so the runner does, and session errors still end with it.
+  - `pnpm dev` is not covered: it reads `.env`, which is on the disk anyway.
+  - The old measurement of `cat` and Read on `/proc/<runner>/environ` is gone; the test that `/proc` is denied covers it.
+- Known limits, in DESIGN.md too: session tokens of gateway sessions stay in `/proc`, memory is protected only by the kernel's `ptrace_scope`, and `docker compose exec runner` starts a process that has both secrets in its environment.
+- The whole contract suite needs more than `pids_limit: 512` in the container, because it leaves its sessions open. With 512 one test fails, also on 679cbb7; with 2048 all pass.
+- For the user to decide, the reviewer's `Bash(npm test *)`. Code from the repository can no longer read the two secrets, but it still reads other sessions' transcripts and other workspaces, changes files and reaches the network, without a card:
+  - A. `permission_mode: default` without the npm rule: every `npm test` shows a card (recommended, until the P5 sandbox).
+  - B. Remove the rule and stay in `dontAsk`: the reviewer only reads, and another agent runs the tests.
+  - C. Leave it, for trusted repositories only.

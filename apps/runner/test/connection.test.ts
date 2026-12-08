@@ -30,7 +30,7 @@ async function setup(options: Parameters<typeof fakeApp>[0] & { exec?: ExecFn; i
     idleTimeoutMs: options.idleTimeoutMs,
     register: (peer) =>
       registerHandlers(peer, {
-        config: { workspacesDir: '/nonexistent' },
+        config: { workspacesDir: '/nonexistent', oauthToken: 'plan-token' },
         exec,
         claudeExecutable: () => '/fake/claude',
         env: {},
@@ -52,7 +52,7 @@ describe('RunnerConnection', () => {
 
     const status = await app.conns[0]!.peer.request('auth.status', {});
     expect(status).toEqual({ loggedIn: true, authMethod: 'oauth_token', apiProvider: null, apiKeySource: null });
-    expect(exec).toHaveBeenCalledWith('/fake/claude', ['auth', 'status', '--json'], expect.objectContaining({ env: {} }));
+    expect(exec).toHaveBeenCalledWith('/fake/claude', ['auth', 'status', '--json'], expect.objectContaining({ env: {}, oauthToken: 'plan-token' }));
   });
 
   it('reconnects with backoff after the socket drops, and says hello again', async () => {

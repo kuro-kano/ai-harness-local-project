@@ -1,37 +1,34 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { z } from 'zod';
 import type { AuthStatusResult } from '@harness/shared';
+import { spawnWithToken } from './claude-process.ts';
 
 export type ExecResult = { stdout: string; stderr: string; exitCode: number | null };
 export type ExecFn = (
   file: string,
   args: readonly string[],
-  options: { env: NodeJS.ProcessEnv; timeoutMs: number },
+  options: { env: NodeJS.ProcessEnv; timeoutMs: number; /** Only for Claude Code. */ oauthToken?: string },
 ) => Promise<ExecResult>;
 
 /** Runs a program and resolves with its output whatever the exit code; rejects only if it cannot run. */
-export const execProcess: ExecFn = (file, args, options) =>
+export const execProcess: ExecFn = (file, args, { env, timeoutMs, oauthToken }) =>
   new Promise((resolve, reject) => {
-    execFile(
-      file,
-      [...args],
-      { env: options.env, timeout: options.timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true },
-      (error, stdout, stderr) => {
-        if (error && typeof (error as NodeJS.ErrnoException).code === 'string') {
-          // ENOENT, EACCES, ...: the binary could not be started at all.
-          reject(error);
-          return;
-        }
-        if (error?.killed) {
-          reject(new Error(`${path.basename(file)} timed out after ${options.timeoutMs} ms`));
-          return;
-        }
-        resolve({ stdout, stderr, exitCode: error ? (typeof error.code === 'number' ? error.code : 1) : 0 });
-      },
-    );
+    const options = { env, timeout: timeoutMs };
+    const child = oauthToken ? spawnWithToken(oauthToken, file, args, options) : spawn(file, [...args], { ...options, windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdin.on('error', () => {}).end();
+    child.stdout.setEncoding('utf8').on('data', (text: string) => (stdout += text));
+    child.stderr.setEncoding('utf8').on('data', (text: string) => (stderr += text));
+    // ENOENT, EACCES, ...: the binary could not be started at all.
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (child.killed) reject(new Error(`${path.basename(file)} timed out after ${timeoutMs} ms`));
+      else resolve({ stdout, stderr, exitCode: code ?? 1 });
+    });
   });
 
 function isMusl(): boolean {
@@ -92,17 +89,19 @@ export function parseAuthStatus(stdout: string): AuthStatusResult | null {
 
 /**
  * `claude auth status --json`. It exits 1 when nobody is logged in but still prints
- * JSON. It does not validate the token: any CLAUDE_CODE_OAUTH_TOKEN reports oauth_token.
+ * JSON. It does not validate the token: any plan token reports oauth_token.
  */
 export async function claudeAuthStatus(deps: {
   exec: ExecFn;
   executable: string;
   env: NodeJS.ProcessEnv;
+  oauthToken?: string;
   timeoutMs?: number;
 }): Promise<AuthStatusResult> {
   const result = await deps.exec(deps.executable, ['auth', 'status', '--json'], {
     env: deps.env,
     timeoutMs: deps.timeoutMs ?? 15_000,
+    oauthToken: deps.oauthToken,
   });
   const status = parseAuthStatus(result.stdout);
   if (!status) {

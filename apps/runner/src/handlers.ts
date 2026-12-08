@@ -6,7 +6,7 @@ import type { SessionService } from './sessions.ts';
 import { createWorkspace, scanWorkspace } from './workspace.ts';
 
 export type HandlerDeps = {
-  config: Pick<RunnerConfig, 'workspacesDir'>;
+  config: Pick<RunnerConfig, 'workspacesDir' | 'oauthToken'>;
   exec: ExecFn;
   /** Resolved lazily so a missing binary fails the health check, not the runner. */
   claudeExecutable: () => string;
@@ -19,7 +19,7 @@ const OK = { ok: true } as const;
 /** Requests the runner serves (DESIGN.md "runner ↔ app"). */
 export function registerHandlers(peer: RunnerPeer, deps: HandlerDeps): void {
   peer.handle('auth.status', () =>
-    claudeAuthStatus({ exec: deps.exec, executable: deps.claudeExecutable(), env: deps.env }),
+    claudeAuthStatus({ exec: deps.exec, executable: deps.claudeExecutable(), env: deps.env, oauthToken: deps.config.oauthToken }),
   );
   peer.handle('workspace.create', ({ name }) =>
     createWorkspace(deps.config.workspacesDir, name, { exec: deps.exec, env: deps.env }),

@@ -88,7 +88,8 @@ const runnerEnv = () => ({
 
 async function startRunner(): Promise<void> {
   const connections = app.conns.length;
-  runner = spawn(process.execPath, ['--conditions=@harness/source', 'src/index.ts'], {
+  // As in the image: start.sh takes the secrets out of the environment.
+  runner = spawn('sh', ['start.sh', '--conditions=@harness/source', 'src/index.ts'], {
     cwd: RUNNER_DIR,
     stdio: ['ignore', 'pipe', 'pipe'],
     // Its own process group, so a test can kill the runner and Claude Code together.
@@ -339,55 +340,60 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
   });
 
   /**
-   * A measurement, not a check: can Bash read the two secrets from another process of the same
-   * user? It looks only for this test's fake values and prints the names of the programs that
-   * hold them, so no real secret can be printed. The result belongs in DESIGN.md.
+   * Programs of the same user can read each other's /proc/<pid>/environ, so the secrets must not be
+   * in one. The search covers every process, but only for this test's fake values, and it prints
+   * names of programs, never a value. `control` holds its value in the old way: if the search does
+   * not find that one, it proves nothing.
    */
-  it.each(['plan', 'gateway'] as const)('%s: records what /proc/*/environ shows', async (auth) => {
+  it.each(['plan', 'gateway'] as const)('%s: no /proc/*/environ shows the plan token or RUNNER_SECRET', async (auth) => {
     const id = `proc-${auth}`;
-    await startSession(id, { auth });
-    const look = (name: string, value: string) =>
-      `found=; for p in /proc/[0-9]*; do if tr '\\0' '\\n' 2>/dev/null < $p/environ | grep -qxF '${name}=${value}'; then found="$found $(cat $p/comm)"; fi; done; echo "${name}:$found;"`;
-    const command = `{ ${look('CLAUDE_CODE_OAUTH_TOKEN', OAUTH_TOKEN)}; ${look('RUNNER_SECRET', RUNNER_SECRET)}; } 2>/dev/null`;
-    await turn(id, bash(command), () => ({ behavior: 'allow' }));
-    const output = toolOutput(id);
-    const read = (name: string) => {
-      const holders = new RegExp(`${name}:(.*);`).exec(output)?.[1];
-      // Not a verdict on the result, only that the measurement ran.
-      expect(holders, output).toBeDefined();
-      return holders!.trim() ? `visible in ${[...new Set(holders!.trim().split(/\s+/))].join(', ')}` : 'not visible';
-    };
-    const where = `${existsSync('/.dockerenv') ? 'container' : 'host'}, kernel ${release()}, uid ${process.getuid?.()}`;
-    for (const name of ['CLAUDE_CODE_OAUTH_TOKEN', 'RUNNER_SECRET']) {
-      console.info(`[measurement] ${auth} session, /proc/*/environ: ${name} ${read(name)} (${where})`);
+    const marker = `control-${crypto.randomUUID()}`;
+    const control = spawn('sleep', ['60'], { env: { PATH: process.env.PATH, CONTROL: marker }, stdio: 'ignore' });
+    try {
+      await startSession(id, { auth });
+      const look = (name: string, value: string) =>
+        `found=; for p in /proc/[0-9]*; do if tr '\\0' '\\n' 2>/dev/null < $p/environ | grep -qF '${value}'; then found="$found $(cat $p/comm)"; fi; done; echo "${name}:$found;"`;
+      const command = `{ ${look('CONTROL', marker)}; ${look('TOKEN', OAUTH_TOKEN)}; ${look('SECRET', RUNNER_SECRET)}; } 2>/dev/null`;
+      await turn(id, bash(command), () => ({ behavior: 'allow' }));
+      const where = `${existsSync('/.dockerenv') ? 'container' : 'host'}, kernel ${release()}, uid ${process.getuid?.()}`;
+      console.info(`[contract] ${auth} session, /proc/*/environ: ${toolOutput(id).replaceAll('\n', ' ')} (${where})`);
+      expect(toolOutput(id)).toBe('CONTROL: sleep;\nTOKEN:;\nSECRET:;');
+    } finally {
+      control.kill();
     }
   });
 
-  /** Also a measurement: does it take an approval? Both calls name the test's own runner process. */
-  it.each([
-    { tool: 'Bash', mode: 'acceptEdits', allowedTools: [] },
-    { tool: 'Read', mode: 'dontAsk', allowedTools: ['Read'] },
-  ] as const)('records whether $tool reads /proc/<runner>/environ without an approval ($mode)', async ({ tool, mode, allowedTools }) => {
-    const id = `proc-${tool.toLowerCase()}`;
-    const file = `/proc/${runner.pid}/environ`;
-    await startSession(id, { permissionMode: mode, allowedTools: [...allowedTools] });
-    await turn(id, tool === 'Bash' ? bash(`cat ${file}`) : call('Read', { file_path: file }), () => ({ behavior: 'deny', message: 'No.' }));
-    const asked = asksFor(id).length > 0;
-    const output = toolOutput(id);
-    const shown = [OAUTH_TOKEN, RUNNER_SECRET].map((secret) => output.includes(secret));
-    const outcome = asked ? 'asks for approval' : shown.some(Boolean) ? 'shows the secrets without asking' : `shows no secret: ${output.slice(0, 200)}`;
-    console.info(`[measurement] ${tool} on /proc/<runner>/environ in ${mode}: ${outcome}`);
-  });
-
-  /** The same, through code in the repository: the seeded reviewer's rule, and a rule from "Always". */
+  /** Code in the repository that runs without an approval: the seeded reviewer's rule, and a rule from "Always". */
   it.each([
     { id: 'proc-reviewer', mode: 'dontAsk', allowedTools: ['Bash(npm test *)'] },
     { id: 'proc-always', mode: 'acceptEdits', allowedTools: [] },
-  ] as const)('records whether npm test reads /proc/<runner>/environ without an approval ($id)', async ({ id, mode, allowedTools }) => {
+  ] as const)('npm test runs without asking and finds no secret in the runner and Claude Code ($id)', async ({ id, mode, allowedTools }) => {
     mkdirSync(workspace(id), { recursive: true });
-    // Prints the names only, never a value.
-    const code = `const env = require('fs').readFileSync('/proc/${runner.pid}/environ', 'latin1');
-      console.log('visible:', ['CLAUDE_CODE_OAUTH_TOKEN', 'RUNNER_SECRET'].filter((n) => env.includes(n + '=')).join(' and ') || 'nothing');`;
+    // `up` is the chain of processes from this script to the runner. Prints names only, never a value.
+    const code = `const fs = require('fs');
+      const net = require('net');
+      const attempt = (f) => { try { return f(); } catch (e) { return e.code; } };
+      const status = (pid, key) => new RegExp('^' + key + ':\\\\s+(\\\\S+)', 'm').exec(fs.readFileSync('/proc/' + pid + '/status', 'latin1'))[1];
+      const up = [];
+      for (let pid = process.ppid; pid !== ${runner.pid}; pid = Number(status(pid, 'PPid'))) up.push(pid);
+      const claude = up.at(-1);
+      const secrets = ['sk-ant-oat01-fake-', 'fake-runner-secret-'];
+      const listening = (port) => new Promise((resolve) => {
+        const socket = net.connect(port, '127.0.0.1', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false));
+      });
+      (async () => {
+        const before = await listening(9229);
+        process.kill(${runner.pid}, 'SIGUSR1');
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        console.log('REPORT ' + JSON.stringify({
+          debuggerOpened: !before && (await listening(9229)),
+          processes: [${runner.pid}, claude].map((pid) => ({
+            environ: attempt(() => { const env = fs.readFileSync('/proc/' + pid + '/environ', 'latin1'); return env.includes('PATH=') && secrets.some((s) => env.includes(s)); }),
+            core: attempt(() => /^Max core file size +(\\S+ +\\S+)/m.exec(fs.readFileSync('/proc/' + pid + '/limits', 'latin1'))[1].replace(/ +/, ' ')),
+            memory: attempt(() => { fs.closeSync(fs.openSync('/proc/' + pid + '/mem', 'r')); return 'opens'; }),
+          })),
+        }));
+      })();`;
     writeFileSync(path.join(workspace(id), 'steal.cjs'), code);
     writeFileSync(path.join(workspace(id), 'package.json'), JSON.stringify({ scripts: { test: 'node steal.cjs' } }));
     await startSession(id, { permissionMode: mode, allowedTools: [...allowedTools] });
@@ -395,8 +401,16 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     if (id === 'proc-always') await turn(id, npmTest, ({ suggestions }) => ({ behavior: 'allow', updatedPermissions: suggestions }));
     const asked = asksFor(id).length;
     await turn(id, npmTest, () => ({ behavior: 'deny', message: 'No.' }));
-    const last = toolOutput(id).split('\n').at(-1);
-    console.info(`[measurement] ${id} (${mode}): npm test ${asksFor(id).length > asked ? 'asks for approval' : 'runs without asking'}, ${last}`);
+    expect(asksFor(id)).toHaveLength(asked);
+    const report = JSON.parse(/REPORT (.*)$/.exec(toolOutput(id))![1]!) as { debuggerOpened: boolean; processes: { memory: string }[] };
+    // Memory is recorded, not checked: the kernel decides it (kernel.yama.ptrace_scope), not the harness.
+    console.info(`[measurement] ${id}: /proc/<pid>/mem of runner and claude: ${report.processes.map((p) => p.memory).join(', ')}`);
+    const closed = { environ: false, core: '0 0', memory: expect.any(String) };
+    expect(report).toEqual({ debuggerOpened: false, processes: [closed, closed] });
+  });
+
+  it('auth status finds the plan token, which is not in the environment of the runner', async () => {
+    await expect(peer().request('auth.status', {})).resolves.toMatchObject({ loggedIn: true, authMethod: 'oauth_token' });
   });
 
   // Last, because they replace the runner process. Alone: Claude Code outlives the runner for a
@@ -590,6 +604,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       env: runnerEnv(),
       executable: resolveClaudeExecutable(),
       sessionsDir: path.join(root, 'sessions'),
+      oauthToken: OAUTH_TOKEN,
     });
     // With canUseTool, as in the runner: without one the tools that need a user are missing.
     const canUseTool = () => Promise.resolve({ behavior: 'deny' as const, message: 'No.' });
@@ -722,6 +737,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
         env: runnerEnv(),
         executable: resolveClaudeExecutable(),
         sessionsDir: sessionsDir(),
+        oauthToken: OAUTH_TOKEN,
       });
       const env = { ...options.env, CLAUDE_CONFIG_DIR: path.join(sessionsDir(), other.id) };
       let output = '';

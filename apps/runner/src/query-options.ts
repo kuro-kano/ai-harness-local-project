@@ -2,25 +2,36 @@ import path from 'node:path';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { ALWAYS_DENIED, RPC_ERROR, RpcError } from '@harness/shared';
 import type { SessionConfig } from '@harness/shared';
+import { claudeSpawner } from './claude-process.ts';
 
 /**
  * Removed from every session (DESIGN.md "runner ↔ app"): an API key would win over the plan,
  * RUNNER_SECRET with APP_INTERNAL_URL would let the agent's shell take the runner's place,
- * and the scrub variable needs bubblewrap and changes the permission mode.
+ * and the scrub variable needs bubblewrap and changes the permission mode. The plan token goes to
+ * plan sessions on a descriptor, because an environment can be read from /proc.
  */
-const NEVER = ['ANTHROPIC_API_KEY', 'RUNNER_SECRET', 'APP_INTERNAL_URL', 'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB'];
+const NEVER = [
+  'ANTHROPIC_API_KEY',
+  'RUNNER_SECRET',
+  'APP_INTERNAL_URL',
+  'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
+];
 const GATEWAY_VARS = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'];
-const PLAN_VARS = ['CLAUDE_CODE_OAUTH_TOKEN'];
 
 export type RunnerOptions = {
   env: NodeJS.ProcessEnv;
   executable: string;
   /** Holds one folder per session. */
   sessionsDir: string;
+  /** The plan token, for plan sessions only. */
+  oauthToken?: string;
+  stderr?: (data: string) => void;
 };
 
 /** The SDK's `env` replaces the subprocess environment, so this is all a session gets. */
-export function sessionEnv(config: Pick<SessionConfig, 'sessionId' | 'auth' | 'env'>, runner: Omit<RunnerOptions, 'executable'>): NodeJS.ProcessEnv {
+export function sessionEnv(config: Pick<SessionConfig, 'sessionId' | 'auth' | 'env'>, runner: Pick<RunnerOptions, 'env' | 'sessionsDir'>): NodeJS.ProcessEnv {
   const folder = path.join(runner.sessionsDir, config.sessionId);
   const env: NodeJS.ProcessEnv = {
     ...runner.env,
@@ -40,7 +51,7 @@ export function sessionEnv(config: Pick<SessionConfig, 'sessionId' | 'auth' | 'e
       throw new RpcError(RPC_ERROR.INVALID_PARAMS, `A gateway session needs ${missing.join(' and ')}`);
     }
   }
-  for (const name of [...NEVER, ...(config.auth === 'gateway' ? PLAN_VARS : GATEWAY_VARS)]) delete env[name];
+  for (const name of [...NEVER, ...(config.auth === 'gateway' ? [] : GATEWAY_VARS)]) delete env[name];
   return env;
 }
 
@@ -49,6 +60,7 @@ export function buildQueryOptions(
   config: SessionConfig,
   runner: RunnerOptions,
 ): Options {
+  const stderr = runner.stderr ?? (() => {});
   return {
     model: config.model,
     ...(config.effort && { effort: config.effort }),
@@ -68,5 +80,7 @@ export function buildQueryOptions(
     strictMcpConfig: true,
     includePartialMessages: true,
     pathToClaudeCodeExecutable: runner.executable,
+    stderr,
+    ...(config.auth === 'plan' && runner.oauthToken && { spawnClaudeCodeProcess: claudeSpawner(runner.oauthToken, stderr) }),
   };
 }

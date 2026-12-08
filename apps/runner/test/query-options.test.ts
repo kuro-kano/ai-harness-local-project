@@ -8,7 +8,9 @@ import { sessionConfig } from './fake-query.ts';
 const RUNNER_ENV = {
   PATH: '/usr/bin',
   CLAUDE_CONFIG_DIR: '/sessions',
-  CLAUDE_CODE_OAUTH_TOKEN: 'plan-token',
+  // In the environment only by mistake: plan sessions get their token from `oauthToken`.
+  CLAUDE_CODE_OAUTH_TOKEN: 'stray',
+  CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '9',
   RUNNER_SECRET: 'secret',
   APP_INTERNAL_URL: 'ws://app:3001/internal',
   ANTHROPIC_API_KEY: 'sk-ant-real',
@@ -20,7 +22,7 @@ const GATEWAY = { ANTHROPIC_BASE_URL: 'http://app:3001', ANTHROPIC_AUTH_TOKEN: '
 /** In every session: a folder of its own (the test config is for session s1), and no memory. */
 const ALWAYS = { CLAUDE_CONFIG_DIR: '/sessions/s1', CLAUDE_CODE_TMPDIR: '/sessions/s1/tmp', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
 const build = (overrides: Partial<SessionConfig>) =>
-  buildQueryOptions(sessionConfig(overrides), { env: RUNNER_ENV, executable: '/bin/claude', sessionsDir: '/sessions' });
+  buildQueryOptions(sessionConfig(overrides), { env: RUNNER_ENV, executable: '/bin/claude', sessionsDir: '/sessions', oauthToken: 'plan-token' });
 
 describe('buildQueryOptions', () => {
   it('passes the config through and adds the fixed options', () => {
@@ -57,14 +59,17 @@ describe('buildQueryOptions', () => {
     expect(disallowedTools).toContain('Read(//proc/**)');
   });
 
-  it('plan: keeps the plan token and drops everything that would replace it', () => {
+  it('plan: the environment has no token and nothing that would replace it', () => {
     // Even when app sends gateway variables by mistake.
-    expect(build({ auth: 'plan', env: GATEWAY }).env).toEqual({
-      ...ALWAYS,
-      PATH: '/usr/bin',
-      CLAUDE_CODE_OAUTH_TOKEN: 'plan-token',
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000',
-    });
+    const options = build({ auth: 'plan', env: GATEWAY });
+    expect(options.env).toEqual({ ...ALWAYS, PATH: '/usr/bin', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' });
+    expect(JSON.stringify(options)).not.toContain('plan-token');
+  });
+
+  it('only plan sessions are started with the token', () => {
+    expect(build({ auth: 'plan' })).toHaveProperty('spawnClaudeCodeProcess');
+    expect(build({ auth: 'gateway', env: GATEWAY })).not.toHaveProperty('spawnClaudeCodeProcess');
+    expect(buildQueryOptions(sessionConfig(), { env: {}, executable: '/bin/claude', sessionsDir: '/sessions' })).not.toHaveProperty('spawnClaudeCodeProcess');
   });
 
   it("gateway: uses app's URL and token, without the plan token", () => {
@@ -82,8 +87,8 @@ describe('buildQueryOptions', () => {
   });
 
   it('config.env cannot bring back a variable that is never allowed', () => {
-    const env = build({ env: { ANTHROPIC_API_KEY: 'x', RUNNER_SECRET: 'x', APP_INTERNAL_URL: 'x', CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' } }).env;
-    expect(Object.keys(env!).sort()).toEqual(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_TMPDIR', 'CLAUDE_CONFIG_DIR', 'PATH']);
+    const env = build({ env: { ANTHROPIC_API_KEY: 'x', RUNNER_SECRET: 'x', APP_INTERNAL_URL: 'x', CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', CLAUDE_CODE_OAUTH_TOKEN: 'x', CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '9' } }).env;
+    expect(Object.keys(env!).sort()).toEqual(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_TMPDIR', 'CLAUDE_CONFIG_DIR', 'PATH']);
   });
 
   it('config.env cannot move a session to another folder or turn memory on', () => {

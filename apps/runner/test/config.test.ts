@@ -28,11 +28,13 @@ describe('runner config', () => {
       APP_INTERNAL_URL: 'ws://app:3001/internal',
       WORKSPACES_DIR: '/workspaces',
       CLAUDE_CONFIG_DIR: '/sessions',
+      CLAUDE_CODE_OAUTH_TOKEN: 'plan-token',
     });
     expect(config).toMatchObject({
       env: 'production',
       appUrl: 'ws://app:3001/internal',
       secret: SECRET,
+      oauthToken: 'plan-token',
       workspacesDir: '/workspaces',
       claudeConfigDir: '/sessions',
       claudeExecutable: undefined,

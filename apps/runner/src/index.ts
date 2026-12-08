@@ -6,13 +6,16 @@ import { ConfigError, loadConfig, scrubEnv } from './config.ts';
 import { RunnerConnection } from './connection.ts';
 import { execProcess, resolveClaudeExecutable, sdkVersion } from './claude-cli.ts';
 import { registerHandlers } from './handlers.ts';
+import { takeSecrets } from './secrets.ts';
 import { SessionService } from './sessions.ts';
 
 const removed = scrubEnv(process.env);
+// Before anything else can start a process.
+const secrets = takeSecrets(process.env);
 
 let config;
 try {
-  config = loadConfig();
+  config = loadConfig({ ...process.env, ...secrets });
 } catch (error) {
   if (error instanceof ConfigError) {
     console.error(error.message);
@@ -47,6 +50,7 @@ const sessions = new SessionService({
   sessionsDir: config.claudeConfigDir,
   claudeExecutable,
   env: process.env,
+  oauthToken: config.oauthToken,
   log,
 });
 

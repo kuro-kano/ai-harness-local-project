@@ -12,6 +12,7 @@ const EnvSchema = z.object({
   CLAUDE_CONFIG_DIR: z.string().min(1).optional(),
   /** Path to the claude binary; defaults to the one bundled with the Agent SDK. */
   CLAUDE_CODE_EXECUTABLE: z.string().min(1).optional(),
+  CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 
@@ -19,6 +20,8 @@ export type RunnerConfig = {
   env: 'development' | 'production' | 'test';
   appUrl: string;
   secret: string;
+  /** The plan token of subscription mode. */
+  oauthToken: string | undefined;
   workspacesDir: string;
   claudeConfigDir: string;
   claudeExecutable: string | undefined;
@@ -29,7 +32,8 @@ export class ConfigError extends Error {
   override name = 'ConfigError';
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
+/** `env` includes the secrets, which takeSecrets() has removed from process.env. */
+export function loadConfig(env: NodeJS.ProcessEnv): RunnerConfig {
   const parsed = EnvSchema.safeParse(env);
   if (!parsed.success) {
     const lines = parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`);
@@ -40,6 +44,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     env: e.NODE_ENV,
     appUrl: e.APP_INTERNAL_URL,
     secret: e.RUNNER_SECRET,
+    oauthToken: e.CLAUDE_CODE_OAUTH_TOKEN,
     workspacesDir: path.resolve(e.WORKSPACES_DIR),
     // compose.yaml sets /sessions; outside Docker keep transcripts in the repo's sessions/
     // instead of the user's own ~/.claude.

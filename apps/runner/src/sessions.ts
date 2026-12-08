@@ -18,6 +18,8 @@ export type SessionServiceDeps = {
   /** Resolved lazily so a missing binary fails the start, not the runner. */
   claudeExecutable: () => string;
   env: NodeJS.ProcessEnv;
+  /** The plan token, for plan sessions only. */
+  oauthToken?: string;
   log: Logger;
   /** How long Claude Code may take to exit after its input closed. */
   exitGraceMs?: number;
@@ -35,8 +37,12 @@ type LiveSession = {
   /** Set once the runner closes the session; it takes no more messages. */
   closing: SessionEndReason | null;
   resultSubtype: string | null;
+  /** The end of what Claude Code wrote to stderr. */
+  stderrTail: () => string;
   done: Promise<void>;
 };
+
+const STDERR_TAIL = 2000;
 
 /** One query() per session in streaming-input mode (DESIGN.md "runner ↔ app"). */
 export class SessionService {
@@ -53,7 +59,7 @@ export class SessionService {
 
   /** Opens a session. It waits for its first message, which app sends with session.send. */
   async start(config: SessionConfig): Promise<void> {
-    const { channel, env, log, sessionsDir, workspacesDir } = this.#deps;
+    const { channel, env, log, oauthToken, sessionsDir, workspacesDir } = this.#deps;
     const id = config.sessionId;
     await assertWorkspaceDir(workspacesDir, config.cwd);
     // A process that is still closing would share the transcript with the new one.
@@ -83,12 +89,16 @@ export class SessionService {
       );
       return toSdkResult(answer, toolInput);
     };
+    let stderrTail = '';
+    const stderr = (data: string) => {
+      stderrTail = (stderrTail + data).slice(-STDERR_TAIL);
+      log.debug({ session: id, stderr: data.trimEnd() }, 'claude stderr');
+    };
     const query = this.#deps.query({
       prompt: input,
       options: {
-        ...buildQueryOptions(config, { env, sessionsDir, executable: this.#deps.claudeExecutable() }),
+        ...buildQueryOptions(config, { env, sessionsDir, executable: this.#deps.claudeExecutable(), oauthToken, stderr }),
         canUseTool,
-        stderr: (data) => log.debug({ session: id, stderr: data.trimEnd() }, 'claude stderr'),
       },
     });
     const session: LiveSession = {
@@ -101,6 +111,7 @@ export class SessionService {
       killTimer: undefined,
       closing: null,
       resultSubtype: null,
+      stderrTail: () => stderrTail.trim(),
       done: Promise.resolve(),
     };
     this.#sessions.set(id, session);
@@ -155,7 +166,7 @@ export class SessionService {
       }
     } catch (error) {
       // Killing the process can surface as an error; that is what the runner asked for.
-      if (!session.closing) failure = error instanceof Error ? error.message : String(error);
+      if (!session.closing) failure = withStderr(error instanceof Error ? error.message : String(error), session.stderrTail());
     }
     clearTimeout(session.idleTimer);
     clearTimeout(session.killTimer);
@@ -184,6 +195,12 @@ export class SessionService {
     session.input.end();
     session.query.close();
   }
+}
+
+/** The SDK adds this itself, but only for a process that it started (see claudeSpawner). */
+function withStderr(message: string, tail: string): string {
+  const exited = /^Claude Code process (exited|terminated)/.test(message) && !message.includes('stderr: ');
+  return exited && tail ? `${message}. stderr: ${tail}` : message;
 }
 
 function isTurnActivity(message: SDKMessage): boolean {

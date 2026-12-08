@@ -37,5 +37,7 @@ ENV NODE_ENV=production \
     CLAUDE_CONFIG_DIR=/sessions
 WORKDIR /app
 COPY --from=build /out ./
+COPY apps/runner/start.sh ./
 USER 1000:1000
-CMD ["node", "dist/index.js"]
+# Moves the secrets out of the environment before node starts.
+CMD ["sh", "start.sh", "dist/index.js"]

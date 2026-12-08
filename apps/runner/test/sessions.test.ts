@@ -3,11 +3,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pino } from 'pino';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { query } from '@anthropic-ai/claude-agent-sdk';
 import { JsonRpcPeer, RPC_ERROR, appApi, runnerApi } from '@harness/shared';
 import type { PermissionRequestParams, PermissionResult, SessionConfig } from '@harness/shared';
 import { AppChannel } from '../src/app-channel.ts';
 import type { RunnerPeer } from '../src/connection.ts';
 import { SessionService } from '../src/sessions.ts';
+import type { SessionServiceDeps } from '../src/sessions.ts';
 import { until } from './fake-app.ts';
 import type { AppPeer } from './fake-app.ts';
 import { fakeQuery, sessionConfig } from './fake-query.ts';
@@ -25,8 +27,8 @@ afterEach(() => {
 
 type Note = [method: string, params: Record<string, unknown>];
 
-function setup(options: Parameters<typeof fakeQuery>[0] = {}) {
-  const { query, queries } = fakeQuery(options);
+function setup({ ignoreInputEnd, ...deps }: Parameters<typeof fakeQuery>[0] & Partial<SessionServiceDeps> = {}) {
+  const { query: fake, queries } = fakeQuery({ ignoreInputEnd });
   const channel = new AppChannel({ log });
   const notes: Note[] = [];
   const asks: { params: PermissionRequestParams; answer: (r: PermissionResult) => void; fail: (e: Error) => void }[] = [];
@@ -46,7 +48,7 @@ function setup(options: Parameters<typeof fakeQuery>[0] = {}) {
   };
   const disconnect = connect();
   const sessions = new SessionService({
-    query,
+    query: fake,
     channel,
     workspacesDir: root,
     sessionsDir: '/sessions',
@@ -54,6 +56,7 @@ function setup(options: Parameters<typeof fakeQuery>[0] = {}) {
     env: { PATH: '/usr/bin' },
     log,
     exitGraceMs: 1000,
+    ...deps,
   });
   const start = (overrides: Partial<SessionConfig> = {}) => sessions.start(sessionConfig({ cwd: path.join(root, 'demo'), ...overrides }));
   const ended = () => notes.filter(([m]) => m === 'session.ended').map(([, p]) => p);
@@ -131,6 +134,38 @@ describe('SessionService', () => {
       { id: 's1', subtype: null, reason: 'error', error: 'Claude Code process exited with code 1' },
       { id: 's1', subtype: 'error_max_turns', reason: 'exited', error: null },
     ]);
+  });
+});
+
+/** The real query(), with a script in the place of Claude Code. */
+describe('a process that fails to start', () => {
+  const gateway = { auth: 'gateway', env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_AUTH_TOKEN: 'hst_fake' } } as const;
+  const run = async (script: string | null, overrides: Partial<SessionConfig>) => {
+    const executable = path.join(root, 'claude');
+    if (script) writeFileSync(executable, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const { start, ended } = setup({ query, claudeExecutable: () => executable, oauthToken: 'plan-token' });
+    await start(overrides);
+    await until(() => ended().length === 1);
+    return ended()[0]!;
+  };
+
+  // The token starts plan sessions through the runner's own spawn, so both ways must report the same.
+  it.each([{ auth: 'plan' } as const, gateway])('reports what it wrote to stderr ($auth)', async (overrides) => {
+    await expect(run('echo "cannot load" >&2; echo "libfoo" >&2; exit 3', overrides)).resolves.toEqual({
+      id: 's1',
+      subtype: null,
+      reason: 'error',
+      error: 'Claude Code process exited with code 3. stderr: cannot load\nlibfoo',
+    });
+  });
+
+  it.each([{ auth: 'plan' } as const, gateway])('does not wait for a program that keeps stderr open ($auth)', async (overrides) => {
+    const { error } = await run('echo "gone" >&2; sleep 5 >/dev/null & exit 3', overrides);
+    expect(error).toContain('exited with code 3. stderr: gone');
+  });
+
+  it.each([{ auth: 'plan' } as const, gateway])('reports a missing binary ($auth)', async (overrides) => {
+    await expect(run(null, overrides)).resolves.toMatchObject({ reason: 'error', error: expect.stringMatching(/not found|ENOENT/) });
   });
 });
 

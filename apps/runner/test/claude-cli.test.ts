@@ -1,59 +1,37 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { claudeAuthStatus, execProcess, parseAuthStatus } from '../src/claude-cli.ts';
 import type { ExecFn } from '../src/claude-cli.ts';
 
-// Never start the real claude binary (or anything else): every child_process entry
-// point is a mock, and only execFile is given behaviour per test.
-vi.mock('node:child_process', () => {
-  const refuse = () => {
-    throw new Error('tests must not spawn processes');
-  };
-  return { execFile: vi.fn(), spawn: vi.fn(refuse), exec: vi.fn(refuse), fork: vi.fn(refuse), execFileSync: vi.fn(refuse), spawnSync: vi.fn(refuse) };
-});
+/** Node stands in for Claude Code, so no test here starts the real one. */
+const run = (code: string, options: Partial<Parameters<ExecFn>[2]> = {}) =>
+  execProcess(process.execPath, ['-e', code], { env: {}, timeoutMs: 10_000, ...options });
 
-const childProcess = await import('node:child_process');
-const { claudeAuthStatus, execProcess, parseAuthStatus } = await import('../src/claude-cli.ts');
-
-type Callback = (error: (Error & { code?: unknown; killed?: boolean }) | null, stdout: string, stderr: string) => void;
-const execFileMock = vi.mocked(childProcess.execFile) as unknown as ReturnType<typeof vi.fn>;
-
-function answer(error: (Error & { code?: unknown; killed?: boolean }) | null, stdout = '', stderr = '') {
-  execFileMock.mockImplementation((_file: string, _args: string[], _opts: unknown, cb: Callback) => {
-    queueMicrotask(() => cb(error, stdout, stderr));
-    return {} as never;
-  });
-}
-
-const errorWith = (props: { code?: unknown; killed?: boolean }) => Object.assign(new Error('failed'), props);
-
-beforeEach(() => {
-  execFileMock.mockReset();
-});
-
-describe('execProcess (child_process mocked)', () => {
-  it('passes the file, args, env and timeout to execFile', async () => {
-    answer(null, 'out', '');
-    const env = { CLAUDE_CONFIG_DIR: '/sessions' };
-    await expect(execProcess('/bin/claude', ['auth', 'status'], { env, timeoutMs: 1234 })).resolves.toEqual({
-      stdout: 'out',
-      stderr: '',
+describe('execProcess', () => {
+  it('gives the program only the env it got, and returns both outputs', async () => {
+    await expect(run('console.log(process.env.A, process.env.PATH); console.error("err")', { env: { A: '1' } })).resolves.toEqual({
+      stdout: '1 undefined\n',
+      stderr: 'err\n',
       exitCode: 0,
     });
-    const [file, args, opts] = execFileMock.mock.calls[0] as [string, string[], { env: unknown; timeout: number }];
-    expect(file).toBe('/bin/claude');
-    expect(args).toEqual(['auth', 'status']);
-    expect(opts).toMatchObject({ env, timeout: 1234 });
   });
 
   it('resolves with a non-zero exit code', async () => {
-    answer(errorWith({ code: 1 }), '{"loggedIn":false}', '');
-    await expect(execProcess('claude', [], { env: {}, timeoutMs: 10 })).resolves.toMatchObject({ exitCode: 1 });
+    await expect(run('process.exitCode = 3')).resolves.toMatchObject({ exitCode: 3 });
   });
 
   it('rejects when the binary cannot start or times out', async () => {
-    answer(errorWith({ code: 'ENOENT' }));
-    await expect(execProcess('claude', [], { env: {}, timeoutMs: 10 })).rejects.toThrow('failed');
-    answer(errorWith({ killed: true, code: null }));
-    await expect(execProcess('/x/claude', [], { env: {}, timeoutMs: 10 })).rejects.toThrow('claude timed out after 10 ms');
+    for (const oauthToken of [undefined, 'plan-token']) {
+      await expect(execProcess('/nonexistent/claude', [], { env: {}, timeoutMs: 1000, oauthToken })).rejects.toThrow('ENOENT');
+    }
+    await expect(run('setInterval(() => {}, 1000)', { timeoutMs: 100 })).rejects.toThrow('node timed out after 100 ms');
+  });
+
+  it('passes the token on a descriptor that is a socket, and not in the environment', async () => {
+    const code = `const fs = require('fs');
+      const fd = Number(process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR);
+      console.log(fs.fstatSync(fd).isSocket(), fs.readFileSync('/proc/self/environ', 'utf8').includes('plan-token'), JSON.stringify(fs.readFileSync(fd, 'utf8')));`;
+    await expect(run(code, { oauthToken: 'plan-token' })).resolves.toMatchObject({ stdout: 'true false "plan-token\\n"\n' });
+    await expect(run('console.log(Object.keys(process.env).length)')).resolves.toMatchObject({ stdout: '0\n' });
   });
 });
 
@@ -77,11 +55,10 @@ describe('claudeAuthStatus (injected exec)', () => {
 
   it('runs `auth status --json` on the given binary with the given env', async () => {
     const exec = fakeExec({ stdout: '{"loggedIn":true,"authMethod":"oauth_token"}', stderr: '', exitCode: 0 });
-    const env = { CLAUDE_CODE_OAUTH_TOKEN: 'x' };
-    const status = await claudeAuthStatus({ exec, executable: '/opt/claude', env });
+    const env = { PATH: '/usr/bin' };
+    const status = await claudeAuthStatus({ exec, executable: '/opt/claude', env, oauthToken: 'plan-token' });
     expect(status).toMatchObject({ loggedIn: true, authMethod: 'oauth_token' });
-    expect(exec).toHaveBeenCalledWith('/opt/claude', ['auth', 'status', '--json'], { env, timeoutMs: 15_000 });
-    expect(execFileMock).not.toHaveBeenCalled();
+    expect(exec).toHaveBeenCalledWith('/opt/claude', ['auth', 'status', '--json'], { env, timeoutMs: 15_000, oauthToken: 'plan-token' });
   });
 
   it('accepts exit 1 with JSON (nobody logged in)', async () => {
