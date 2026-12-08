@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { pino } from 'pino';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RPC_ERROR, RpcError } from '@harness/shared';
-import type { ApprovalDecision, PendingApproval, PermissionRequestParams, PermissionResult, TaskDetail, WsEvent } from '@harness/shared';
+import type { ApprovalDecision, PendingApproval, PermissionRequestParams, PermissionResult, TaskDetail, TaskListItem, WsEvent } from '@harness/shared';
 import { approvals, events, permissionRules, plans, sessions, tasks, workspaces } from '../src/db/schema.ts';
 import { newId, sha256Hex } from '../src/ids.ts';
 import { ANTHROPIC_MODELS_URL_FOR_TEST, browser, connectRunner, fakeFetch, insertUsage, login, recordBroadcasts, startHarness, usageRows, waitUntil } from './helpers.ts';
@@ -251,6 +251,15 @@ describe('a turn', () => {
     await post(`/sessions/${ids.sessionId}/messages`, { text: 'Go on' });
     expect(row(ids.sessionId).status).toBe('running');
     expect((await get<TaskDetail>(`/tasks/${ids.taskId}`)).sessions[0]!.lastError).toBeNull();
+  });
+
+  it('gives the rail the status of each task\'s own main session', async () => {
+    const other = await createTask();
+    const list = async () => Object.fromEntries((await get<{ tasks: TaskListItem[] }>('/tasks')).tasks.map((t) => [t.id, [t.status, t.mainStatus]]));
+    await play(ids.sessionId, INIT, apiError(529, 'Overloaded'));
+    expect(await list()).toEqual({ [ids.taskId]: ['idle', 'error'], [other.taskId]: ['running', 'running'] });
+    await post(`/tasks/${other.taskId}/stop`);
+    expect(await list()).toEqual({ [ids.taskId]: ['idle', 'error'], [other.taskId]: ['idle', 'interrupted'] });
   });
 
   it('reports a crash in the middle of a turn, and not one between turns', async () => {

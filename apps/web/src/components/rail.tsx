@@ -8,8 +8,13 @@ import { claudeHealthText, healthLamp, ollamaHealthText } from './health-text.ts
 import { Lamp } from './lamp.tsx';
 import { RailMeters } from './rail-meters.tsx';
 
+const lampOf = (task: TaskListItem) => taskLamp(task.status, task.hasProposedPlan, task.mainStatus);
+
 /** The status line under a task title in the rail. */
 export function taskStatusText(task: TaskListItem): string {
+  const lamp = lampOf(task);
+  if (lamp === 'err') return 'ผิดพลาด';
+  if (lamp === 'hold') return 'ถูกขัดจังหวะ';
   switch (task.status) {
     case 'planning':
       return task.hasProposedPlan ? 'รอคุณยืนยันแผน' : 'Planner กำลังร่างแผน';
@@ -62,7 +67,7 @@ export function Rail() {
               cn('flex gap-2.5 rounded-[8px] px-3 py-2.5 text-ink no-underline hover:bg-surface hover:text-ink', isActive && 'bg-surface')
             }
           >
-            <Lamp lamp={taskLamp(task.status, task.hasProposedPlan)} className="mt-[7px]" />
+            <Lamp lamp={lampOf(task)} className="mt-[7px]" />
             <span className="flex min-w-0 flex-col">
               <span className="truncate font-medium">{task.title}</span>
               <span className="text-small text-muted">{taskStatusText(task)}</span>

@@ -1,6 +1,6 @@
 import { asc, desc, eq, sql } from 'drizzle-orm';
 import { HARNESS_EVENT, SessionError, SessionLimit } from '@harness/shared';
-import type { SessionDto, TaskDetail, TaskListItem } from '@harness/shared';
+import type { SessionDto, SessionStatus, TaskDetail, TaskListItem } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
 import type { ApprovalsService } from './approvals.ts';
@@ -28,6 +28,7 @@ export class TasksService {
         budgetCapUsd: tasks.budgetCapUsd,
         workspaceName: workspaces.name,
         hasProposedPlan: sql<number>`exists (select 1 from ${plans} where ${plans.taskId} = ${tasks.id} and ${plans.status} = 'proposed')`,
+        mainStatus: sql<SessionStatus | null>`(select ${sessions.status} from ${sessions} where ${sessions.taskId} = ${tasks.id} and ${sessions.role} = 'main' order by ${sessions.createdAt} limit 1)`,
         activeSessions: sql<number>`(select count(*) from ${sessions} where ${sessions.taskId} = ${tasks.id} and ${sessions.status} in ('running', 'waiting'))`,
         costUsd: sql<number>`coalesce((select sum(${usage.costUsd}) from ${usage} where ${usage.taskId} = ${tasks.id}), 0)`,
       })

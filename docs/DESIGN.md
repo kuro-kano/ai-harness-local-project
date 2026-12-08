@@ -368,11 +368,13 @@ Task view:
 | ไฟ | ความหมาย | status |
 | --- | --- | --- |
 | น้ำเงิน กะพริบช้า | ต้องการคุณ: แผนรอยืนยัน, approval, คำถาม, งบหมด | session `waiting`, task `waiting`, task `planning` ที่มีแผนรอยืนยัน |
-| เขียว | ทำงานอยู่ หรือว่างรอ report | session `running`, `idle`, task `running`, `idle`, `planning` ระหว่างร่าง |
-| อำพัน | ถูกขัดจังหวะ หรือรอ limit ของ plan reset (limited) | session `interrupted`, `limited` |
-| แดง | ผิดพลาด | session `error` |
+| เขียว | ทำงานอยู่ หรือว่างรอ report | session `running`, `idle`, task `running`, `idle` (นอกจากที่อยู่ในแถวอำพันและแดง), `planning` ระหว่างร่าง |
+| อำพัน | ถูกขัดจังหวะ หรือรอ limit ของ plan reset (limited) | session `interrupted`, `limited`, task `idle` ที่ main เป็น `interrupted`, task ที่ main เป็น `limited` |
+| แดง | ผิดพลาด | session `error`, task `idle` ที่ main เป็น `error` |
 | วงกลวง | ยังไม่เริ่ม | session `queued` |
 | เทา | เสร็จ | session `done`, task `done`, `cancelled` |
+
+ใน P1 ไฟของ task ที่ไม่มีอะไรทำงานอยู่ตาม main session: แดงเขียนว่า "ผิดพลาด" อำพันเขียนว่า "ถูกขัดจังหวะ" นอกนั้นเขียวเขียนว่า "ว่าง คุยต่อได้" main ที่ `limited` ทำให้ task ยังเป็น `running` เพราะจะทำต่อเอง แต่ไฟเป็นอำพันเหมือนกัน ส่วนผลของ worker ต่อไฟของ task ยังไม่ได้ตัดสินใจ (ดู "Open item" ใน prompt ของ P3)
 
 ### Plan card
 
@@ -790,6 +792,7 @@ Implement Phase 3 of docs/DESIGN.md: orchestrator / worker sessions.
 - Mailbox: push into the live session (the SDK delivers after in-flight tool calls) or resume it if closed. Wrap reports as <worker_report key="..." status="...">...</worker_report>.
 - Fallbacks from the DESIGN.md table: missing submit_report (one reminder, then a partial report from the last message), worker error or max turns (blocked report), stop task.
 - UI: session line (Planner -> main -> workers with the status lamps from DESIGN.md); selecting a node opens that session's transcript and details panel and points the composer at it; worker report cards (summary, status, cost, time, open issues, full report on demand); Plan delta card.
+- Open item: how worker failures affect the task lamp. In Phase 1 the lamp of a task with nothing at work follows the main session only (DESIGN.md "UI/UX design", the lamp table), so a worker in error, interrupted or limited does not show in the rail. Show me the options before building it.
 - Integration tests with a fake runner: spawn -> report -> main continues; depends_on order; write-lock serialization; unplanned spawn -> approval; missing-report fallback.
 ```
 

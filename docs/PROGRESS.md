@@ -24,6 +24,7 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
 - [x] Step 8. UI
   - [x] Plan limit card: `SessionDto.limit` has the window, the reset time and `extraUsage`.
   - [x] Approval card: no "always" button when `alwaysRules` is null; with `defaultToNo`, Deny has the focus and Ctrl+Enter does not approve. Test both.
+- [x] Step 8 follow-up, decided by the user before step 9: the lamp of an idle task follows its main session
 - [ ] Step 9. CSP, Docker and final check
   - [ ] api_key mode: when the gateway gets a 401 from Anthropic, mark the session `error` and Claude health red at once, instead of waiting about 3 minutes for the CLI's retries.
 - [ ] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
@@ -37,7 +38,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 - In progress: none.
 - Next: step 9 (CSP, Docker and final check).
-- Waiting for the user: one question, not blocking. A task whose session failed or was interrupted is `idle`, and DESIGN.md makes `idle` green, so the rail shows it green as "ว่าง คุยต่อได้". The session line and the card do show the error. Should the rail show red or amber there?
+- Waiting for the user: nothing.
 
 ## Stop points
 
@@ -286,3 +287,10 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - Agent drafts survive a visit to another page, not a reload; the browser asks before closing the tab.
   - Highlighting covers 26 languages; code over 50,000 characters stays plain.
 - Known limit: app stores a message before the runner has it and removes it if that fails. A browser that reads the history in exactly that moment shows the message, and can miss the next event, until the task is opened again.
+
+### Step 8 follow-up
+- Decided by the user: with nothing at work, the rail shows a task red with "ผิดพลาด" when its main session is `error`, amber with "ถูกขัดจังหวะ" when it is `interrupted` or `limited`, otherwise green as before. How worker failures affect the lamp is an open item in the P3 prompt.
+- Files: shared `src/status.ts`, `src/api.ts` (`TaskListItem.mainStatus`), `test/schemas.test.ts`; app `src/services/tasks.ts`, `test/sessions.test.ts`; web `src/components/rail.tsx`, `test/status.test.tsx`; `docs/DESIGN.md` (the lamp table, the P3 prompt).
+- Tests: typecheck and lint pass; 681 tests pass. In an earlier run one contract test failed ("a session opens its own long tool results and plan file"): it reads only the last API call, and another call can come in between. Fixed in step 9.
+- Decision made on the way: a `limited` main session keeps its task `running`, not `idle`, so the lamp is amber for that case too. The task's status did not change.
+- A task stopped with the Stop button is amber too, because Stop makes its session `interrupted`.

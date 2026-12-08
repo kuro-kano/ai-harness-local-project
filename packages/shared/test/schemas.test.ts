@@ -179,12 +179,26 @@ describe('lamps', () => {
   });
 
   it('maps task statuses, blue while a plan waits', () => {
-    expect(taskLamp('planning', true)).toBe('need');
-    expect(taskLamp('planning', false)).toBe('run');
-    expect(taskLamp('waiting', false)).toBe('need');
-    expect(taskLamp('running', false)).toBe('run');
-    expect(taskLamp('idle', false)).toBe('run');
-    expect(taskLamp('done', false)).toBe('done');
-    expect(taskLamp('cancelled', false)).toBe('done');
+    expect(taskLamp('planning', true, null)).toBe('need');
+    expect(taskLamp('planning', false, null)).toBe('run');
+    expect(taskLamp('waiting', false, null)).toBe('need');
+    expect(taskLamp('running', false, null)).toBe('run');
+    expect(taskLamp('idle', false, null)).toBe('run');
+    expect(taskLamp('done', false, null)).toBe('done');
+    expect(taskLamp('cancelled', false, null)).toBe('done');
+  });
+
+  it('shows how the main session ended when nothing is at work', () => {
+    expect(taskLamp('idle', false, 'error')).toBe('err');
+    expect(taskLamp('idle', false, 'interrupted')).toBe('hold');
+    expect(taskLamp('idle', false, 'limited')).toBe('hold');
+    expect(taskLamp('idle', false, 'idle')).toBe('run');
+    expect(taskLamp('idle', false, 'done')).toBe('run');
+    // A limited session keeps its task running.
+    expect(taskLamp('running', false, 'limited')).toBe('hold');
+    expect(taskLamp('running', false, 'running')).toBe('run');
+    // Closed by the user: how it ended no longer matters.
+    expect(taskLamp('done', false, 'error')).toBe('done');
+    expect(taskLamp('cancelled', false, 'interrupted')).toBe('done');
   });
 });

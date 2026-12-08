@@ -15,6 +15,7 @@ const task = (overrides: Partial<TaskListItem>): TaskListItem => ({
   createdAt: 0,
   workspaceName: 'demo',
   hasProposedPlan: false,
+  mainStatus: 'running',
   activeSessions: 2,
   costUsd: 0.4,
   budgetCapUsd: 2,
@@ -42,8 +43,17 @@ describe('status lamps', () => {
     expect(taskStatusText(task({ status: 'planning' }))).toBe('Planner กำลังร่างแผน');
     expect(taskStatusText(task({ status: 'running' }))).toBe('ทำงานอยู่ 2 session');
     expect(taskStatusText(task({ status: 'done' }))).toBe('เสร็จแล้ว');
-    expect(taskLamp('planning', true)).toBe('need');
-    expect(taskLamp('planning', false)).toBe('run');
+    expect(taskLamp('planning', true, null)).toBe('need');
+    expect(taskLamp('planning', false, null)).toBe('run');
+  });
+
+  it('says how the main session ended when nothing is at work', () => {
+    const idle = (mainStatus: TaskListItem['mainStatus']) => taskStatusText(task({ status: 'idle', activeSessions: 0, mainStatus }));
+    expect(idle('error')).toBe('ผิดพลาด');
+    expect(idle('interrupted')).toBe('ถูกขัดจังหวะ');
+    expect(idle('idle')).toBe('ว่าง คุยต่อได้');
+    expect(taskStatusText(task({ status: 'running', activeSessions: 0, mainStatus: 'limited' }))).toBe('ถูกขัดจังหวะ');
+    expect(taskStatusText(task({ status: 'done', mainStatus: 'error' }))).toBe('เสร็จแล้ว');
   });
 
   it('words health in Thai from the code, with the subscription caveat', () => {
@@ -71,6 +81,25 @@ describe('rail', () => {
     expect(within(rail).getByText('รอคุณ')).toBeInTheDocument();
     expect(await within(rail).findByText('Claude พบ token ใช้ limit ของ plan')).toBeInTheDocument();
     expect(within(rail).getByText('ต่อ Ollama ไม่ได้')).toBeInTheDocument();
+  });
+
+  it('shows a failed task red and an interrupted one amber', async () => {
+    signedInApi({
+      'GET /tasks': {
+        tasks: [
+          task({ id: 't1', title: 'งานที่ล้ม', status: 'idle', mainStatus: 'error' }),
+          task({ id: 't2', title: 'งานที่หยุด', status: 'idle', mainStatus: 'interrupted' }),
+        ],
+      },
+    });
+    renderApp('/');
+    const rail = await screen.findByRole('complementary', { name: 'รายการงาน' });
+    const failed = await within(rail).findByRole('link', { name: /งานที่ล้ม/ });
+    expect(failed).toHaveTextContent('ผิดพลาด');
+    expect(failed.querySelector('[data-lamp]')).toHaveAttribute('data-lamp', 'err');
+    const stopped = within(rail).getByRole('link', { name: /งานที่หยุด/ });
+    expect(stopped).toHaveTextContent('ถูกขัดจังหวะ');
+    expect(stopped.querySelector('[data-lamp]')).toHaveAttribute('data-lamp', 'hold');
   });
 });
 

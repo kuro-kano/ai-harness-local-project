@@ -273,6 +273,8 @@ export const TaskListItem = z.object({
   workspaceName: z.string().nullable(),
   /** planning with a proposed plan means the plan waits for the user (blue lamp). */
   hasProposedPlan: z.boolean(),
+  /** The lamp of a task with nothing at work follows its main session. Null before there is one. */
+  mainStatus: SessionStatus.nullable(),
   activeSessions: z.number().int(),
   costUsd: z.number(),
   budgetCapUsd: z.number(),

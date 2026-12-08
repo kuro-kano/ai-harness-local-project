@@ -33,16 +33,22 @@ export function sessionLamp(status: SessionStatus): Lamp {
   }
 }
 
-/** A planning task is blue once its plan waits for confirmation, green while the Planner drafts. */
-export function taskLamp(status: TaskStatus, hasProposedPlan: boolean): Lamp {
+/**
+ * A planning task is blue once its plan waits for confirmation, green while the Planner drafts.
+ * A task with nothing at work shows how its main session ended. A `limited` main session keeps
+ * its task `running`, because it continues by itself, but nothing works until the limit resets.
+ */
+export function taskLamp(status: TaskStatus, hasProposedPlan: boolean, mainStatus: SessionStatus | null): Lamp {
   switch (status) {
     case 'waiting':
       return 'need';
     case 'planning':
       return hasProposedPlan ? 'need' : 'run';
     case 'running':
+      return mainStatus === 'limited' ? 'hold' : 'run';
     case 'idle':
-      return 'run';
+      if (mainStatus === 'error') return 'err';
+      return mainStatus === 'interrupted' || mainStatus === 'limited' ? 'hold' : 'run';
     case 'done':
     case 'cancelled':
       return 'done';
