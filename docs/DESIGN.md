@@ -125,13 +125,18 @@ Agent เริ่มต้น:
 | `assistant` | main | Sonnet 5.5 | medium | Read, Glob, Grep, WebSearch, WebFetch, AskUserQuestion | default | $5.00 | 30 |
 | `coder` | both | Sonnet 5.5 | high | `claude_code` ยกเว้น WebSearch, WebFetch | acceptEdits (Bash ที่ไม่ใช่ read-only ขึ้น Approval) | $5.00 | 80 |
 | `researcher` | worker | Sonnet 5.5 | medium | WebSearch, WebFetch, Read, Write, Glob, Grep | dontAsk + allow `WebSearch`, `WebFetch`, `Edit(./**)` | $5.00 | 40 |
-| `reviewer` | worker | Sonnet 5.5 | high | Read, Glob, Grep, Bash | dontAsk + allow `Bash(git diff *)`, `Bash(npm test *)` | $5.00 | 40 |
+| `reviewer` | worker | Sonnet 5.5 | high | Read, Glob, Grep, Bash | default + allow `Bash(git diff *)` (`npm test` ขึ้น Approval) | $5.00 | 40 |
 | `writer` | both | Sonnet 5.5 | medium | Read, Write, Edit, Glob, Grep | acceptEdits | $5.00 | 40 |
 | `local-helper` | worker | `ollama:<model>` | – | Read, Write, Glob, Grep | dontAsk + allow `Edit(./**)` | $5.00 | 15 |
 
 **ขอบเขตไฟล์**: AGENT.md ที่มี `Read`, `Write`, `Edit`, `NotebookEdit`, `Glob` หรือ `Grep` เปล่าๆ ใน `allow` ไม่ผ่าน validate เพราะ rule ที่ไม่มี path อนุญาตทุกไฟล์ที่ runner เข้าถึงได้ รวม workspace อื่นและ transcript ของ session อื่น โดยที่ app ไม่ถูกถามเลย path ที่เริ่มจาก root (`//**`, `//*`) หรืออยู่ใน `//sessions` ก็ไม่ผ่าน เพราะให้ผลเหมือนกัน contract test วัดกับ CLI จริงใน `dontAsk` แล้วว่า rule เหล่านี้เปิดไฟล์ของ session อื่นได้จริง ใช้ `Edit(./**)` ซึ่งครอบ `Write` ด้วย ส่วน `Write(./**)` ไม่มีผล และการอ่านใน workspace ไม่ต้องมี rule กฎนี้ใช้กับ `allow` เท่านั้น `deny` ใส่ชื่อเปล่าได้
 
 เรื่องนี้สำคัญที่สุดกับ `researcher` เพราะอ่านหน้าเว็บที่ไว้ใจไม่ได้และส่งข้อมูลออกผ่าน `WebFetch` ได้ ไฟล์ที่เข้าถึงได้จึงต้องอยู่ใน workspace เท่านั้น contract test ยืนยันกับ CLI จริงด้วย option ของ `researcher`: อ่านและเขียนใน workspace ได้โดยไม่ถาม ส่วน transcript, workspace อื่น, symlink ที่ชี้ออกนอก และ `/proc` ถูกปฏิเสธ
+
+**`npm test` ของ `reviewer`**: `npm test` รันโค้ดจาก repo ซึ่งอ่าน transcript ของ session อื่นและ workspace อื่น แก้ไฟล์ และออกเน็ตได้ `reviewer` จึงอยู่ใน `default` และอนุญาตล่วงหน้าแค่ `git diff` ทุกครั้งที่รัน `npm test` ต้องกดอนุมัติ ถ้ากด Always บนการ์ดนั้นจะไม่ถามอีกในทุก workspace (ตัดสินใจ 2026-12-08) ต้องทบทวน 2 ครั้ง:
+
+- **P3** เมื่อ worker เริ่มทำงานจริง: ถ้าการ์ดทำให้ review เบื้องหลังค้างรอ ให้พิจารณากลับเป็น `dontAsk` โดยไม่มี rule ของ `npm test` คือ `reviewer` อ่านอย่างเดียว แล้วให้ agent อื่นรัน test
+- **P5** เมื่อ sandbox ของ Bash ใช้ได้แล้ว: พิจารณาอนุญาต `npm test` ล่วงหน้าอีกครั้ง
 
 **โฟลเดอร์ของ session**: runner ตั้ง `CLAUDE_CONFIG_DIR` เป็น `/sessions/<session id>` และ `CLAUDE_CODE_TMPDIR` เป็น `/sessions/<session id>/tmp` ให้แต่ละ session เพราะ CLI ให้ agent อ่านทุกอย่างที่มันเก็บไว้ของ workspace นั้นโดยไม่ถาม แม้ใน `dontAsk` (วัดกับ SDK 0.3.337) ถ้าทุก session ใช้โฟลเดอร์เดียวกัน session ใน workspace เดียวกันจะอ่าน transcript และ output ของคำสั่งพื้นหลังของกันได้ และ app ไม่มีโอกาสปฏิเสธ
 
@@ -828,6 +833,7 @@ Implement Phase 3 of docs/DESIGN.md: orchestrator / worker sessions.
 - Fallbacks from the DESIGN.md table: missing submit_report (one reminder, then a partial report from the last message), worker error or max turns (blocked report), stop task.
 - UI: session line (Planner -> main -> workers with the status lamps from DESIGN.md); selecting a node opens that session's transcript, status strip and details popover and points the composer at it; worker report cards (summary, status, cost, time, open issues, full report on demand); Plan delta card.
 - Open item: how worker failures affect the task lamp. In Phase 1 the lamp of a task with nothing at work follows the main session only (DESIGN.md "UI/UX design", the lamp table), so a worker in error, interrupted or limited does not show in the rail. Show me the options before building it.
+- Open item: the reviewer's npm test. It asks for approval on every run (DESIGN.md "`npm test` ของ `reviewer`"). If those cards stall background reviews, consider dontAsk without an npm test rule, so that the reviewer only reads and another agent runs the tests. Show me the choice before changing it.
 - Integration tests with a fake runner: spawn -> report -> main continues; depends_on order; write-lock serialization; unplanned spawn -> approval; missing-report fallback.
 ```
 
@@ -845,7 +851,7 @@ Implement Phase 4 of docs/DESIGN.md: usage and local jobs.
 
 ```text
 Implement Phase 5 of docs/DESIGN.md: hardening and polish.
-- First: sandbox the agent's Bash. Since Phase 1 CLAUDE_CODE_OAUTH_TOKEN and RUNNER_SECRET are in no /proc/*/environ, but programs that Bash runs still see the runner's other processes and files: the session tokens of gateway sessions and the env of stdio MCP servers in /proc, and other sessions' transcripts, also through pre-allowed rules such as the reviewer's Bash(npm test *) (DESIGN.md "ข้อจำกัดที่รู้แล้ว").
+- First: sandbox the agent's Bash. Since Phase 1 CLAUDE_CODE_OAUTH_TOKEN and RUNNER_SECRET are in no /proc/*/environ, but programs that Bash runs still see the runner's other processes and files: the session tokens of gateway sessions and the env of stdio MCP servers in /proc, and other sessions' transcripts, also through pre-allowed rules such as Bash(npm test *) (DESIGN.md "ข้อจำกัดที่รู้แล้ว").
   1. Add bubblewrap to the runner image and a custom seccomp profile that allows the user namespaces it needs. Keep cap_drop: ALL and no-new-privileges. Checked in Phase 1 with bubblewrap 0.8.0 in the runner image: Docker's default seccomp profile blocks it; with seccomp open and the other restrictions kept, no process in the sandbox shows the secret. A trial profile also works (see the open item below); the real one is not written yet.
   2. Turn CLAUDE_CODE_SUBPROCESS_ENV_SCRUB back on: set it for sessions and stop removing it in the runner. In SDK 0.3.337 it also forces the permission mode to default, so acceptEdits and dontAsk need a replacement first (for example explicit allow rules for edits, and canUseTool denying instead of asking). Show me the choice before building it.
   3. Extend the /proc contract tests (apps/runner/test/contract.test.ts) and run them inside the runner container: no process outside the sandbox is visible in any case, including npm test.
@@ -854,6 +860,7 @@ Implement Phase 5 of docs/DESIGN.md: hardening and polish.
   - With it, a script run by npm test does not see the other session's folder, reads its own, and finds no RUNNER_SECRET or CLAUDE_CODE_OAUTH_TOKEN of the runner in /proc/*/environ. acceptEdits and dontAsk stay as they are, unlike with CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, so compare the two before step 2 above.
   - To decide or solve: other workspaces stay readable (not writable) unless denyRead covers them too. Each new host a command reaches asks through canUseTool as SandboxNetworkAccess (refused in dontAsk). The sandbox puts device files such as .bashrc, .gitconfig and .mcp.json in the workspace while a command runs, so git status lists them and git add -A fails, and .git/config is read-only.
   - Only Bash is covered. Check stdio MCP servers separately. Add a contract test inside the runner container that tries to read another session's folder from node and from npm test.
+- When the sandbox works: revisit the reviewer's npm test, which asks for approval on every run (DESIGN.md "`npm test` ของ `reviewer`"). Show me whether it can be allowed in advance again.
 - PreToolUse hook in the runner: allow file paths only in /workspaces and in the session's own /sessions/<session id> (its long tool results, plan files and background output are there); deny every other path, including other sessions' folders, and the command patterns from settings; log every tool call to app.
 - Egress proxy container with a domain allowlist from settings, seeded with the hosts Claude Code needs for API calls and plan login (see its network configuration docs). The runner leaves the public network, uses HTTPS_PROXY and HTTP_PROXY, and sets NODE_USE_ENV_PROXY=1 for Node processes.
 - MCP: editor for config/mcp.json and per-agent mcp lists.
@@ -936,9 +943,9 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
   - session token ของ session ที่ผ่าน Gateway อยู่ใน env ของ `claude` และ Bash ของ session นั้น (วัดแล้ว) ใช้ได้เฉพาะกับ Gateway และถูก budget ครอบ ส่วน env ของ MCP server แบบ stdio ก็อ่านได้แบบเดียวกัน
   - memory ของ runner และ `claude` อ่านไม่ได้เพราะ kernel ห้าม (`kernel.yama.ptrace_scope` เป็น 1 ทั้งบน host และใน container วัดแล้ว) ไม่ใช่เพราะ harness ถ้าค่านี้เป็น 0 จะอ่าน secret ได้
   - `docker compose exec runner …` เปิด process ที่มี env เดิมของ container ครบ secret จึงอ่านได้ระหว่างที่ process นั้นยังอยู่ อย่าเปิดทิ้งไว้ขณะ agent ทำงาน
-  - **ไม่ได้จำกัดแค่คำสั่งที่กดอนุมัติเอง** rule ที่อนุญาตไว้ล่วงหน้ารันโค้ดจาก repo โดยไม่ถาม (วัดแล้วทั้งสองแบบ): `reviewer` ที่มากับระบบมี `Bash(npm test *)` ใน mode `dontAsk` และ rule ของ Bash ทุกข้อที่เกิดจากปุ่ม Always ถ้าคำสั่งนั้นรันโค้ดจาก repo
+  - **ไม่ได้จำกัดแค่คำสั่งที่กดอนุมัติเอง** rule ที่อนุญาตไว้ล่วงหน้ารันโค้ดจาก repo โดยไม่ถาม (วัดแล้วทั้งสองแบบ): rule เช่น `Bash(npm test *)` ใน `allow` ของ AGENT.md และ rule ของ Bash ที่เกิดจากปุ่ม Always ถ้าคำสั่งนั้นรันโค้ดจาก repo agent ที่มากับระบบไม่มี rule แบบนี้แล้ว (ดู "`npm test` ของ `reviewer`")
   - `Read`, `Glob` และ `Grep` ถูกปฏิเสธใน `/proc` เสมอ (ดูตาราง AGENT.md)
-  - ก่อน P5: อย่าใช้ `reviewer` อย่ากด Always และอย่าอนุมัติคำสั่งที่รันโค้ดจาก repo กับ repo ที่ไม่ไว้ใจ เพราะโค้ดนั้นยังอ่าน transcript ของ session อื่นและ workspace อื่น และส่งออกเน็ตได้
+  - ก่อน P5: อย่ากด Always และอย่าอนุมัติคำสั่งที่รันโค้ดจาก repo กับ repo ที่ไม่ไว้ใจ เพราะโค้ดนั้นยังอ่าน transcript ของ session อื่นและ workspace อื่น และส่งออกเน็ตได้
   - ทางแก้จริงคือ sandbox ให้ Bash ของ agent ซึ่งเป็นงานแรกของ P5
 - **การกัน `/proc` และโฟลเดอร์ของ session อื่นไม่ครอบโปรแกรมที่ Bash รัน**: CLI และ app เห็นแค่ path ที่อยู่ในคำสั่ง โปรแกรม (`node`, `python3`, `npm test`) และคำสั่งที่ path อยู่ในตัวแปรยังอ่านได้เมื่อคำสั่งนั้นได้รับอนุญาต (วัดแล้ว) และ `grep -r` จาก `/` ขึ้นการ์ดตามปกติ ไม่ถูกปฏิเสธเอง transcript ใน `/sessions` ต้องรอ sandbox ระดับ OS ใน P5 เพราะ `PreToolUse` hook เห็นแค่คำสั่งเหมือนกัน (ดู "Open item" ใน prompt ของ P5 ซึ่งลองใน Docker แล้วว่าทำได้)
 - โหมด subscription เช็ค cap หลังแต่ละ message เท่านั้น ข้อความที่ส่งโดยไม่เพิ่ม budget จึงใช้ได้อีก 1 message ก่อนการ์ดใบใหม่

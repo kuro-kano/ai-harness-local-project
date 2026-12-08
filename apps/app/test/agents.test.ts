@@ -151,7 +151,7 @@ describe('seedAgents', () => {
       ['local-helper', 'worker', 'ollama:qwen3:4b', undefined, 'dontAsk', 5, 15],
       ['orchestrator', 'main', 'claude-opus-5-5', 'high', 'default', 5, 40],
       ['researcher', 'worker', 'claude-sonnet-5-5', 'medium', 'dontAsk', 5, 40],
-      ['reviewer', 'worker', 'claude-sonnet-5-5', 'high', 'dontAsk', 5, 40],
+      ['reviewer', 'worker', 'claude-sonnet-5-5', 'high', 'default', 5, 40],
       ['writer', 'both', 'claude-sonnet-5-5', 'medium', 'acceptEdits', 5, 40],
     ]);
   });

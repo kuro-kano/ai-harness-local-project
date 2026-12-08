@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -309,6 +309,22 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     expect(asksFor(id)).toEqual([]);
   });
 
+  it('the seeded reviewer reads the change without asking, and asks before npm test', async () => {
+    const id = 'reviewer';
+    await startSession(id, seededConfig('reviewer', id, 'worker', 'plan').config);
+    execFileSync('git', ['init', '-q', workspace(id)]);
+    writeFileSync(path.join(workspace(id), 'package.json'), JSON.stringify({ scripts: { test: 'touch ran.txt' } }));
+    await turn(id, bash('git diff'));
+    await turn(id, call('Read', { file_path: path.join(workspace(id), 'package.json') }));
+    expect(asksFor(id)).toEqual([]);
+    await turn(id, bash('npm test'), (params) => {
+      expect(params).toMatchObject({ toolName: 'Bash', input: { command: 'npm test' } });
+      return { behavior: 'deny', message: 'Not now.' };
+    });
+    expect(asksFor(id)).toHaveLength(1);
+    expect(existsSync(path.join(workspace(id), 'ran.txt'))).toBe(false);
+  });
+
   it('gateway sessions only call paths on the gateway allowlist', async () => {
     await startSession('gateway', { auth: 'gateway' });
     await turn('gateway', bash('node -e 1'), () => ({ behavior: 'allow' }));
@@ -363,9 +379,9 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     }
   });
 
-  /** Code in the repository that runs without an approval: the seeded reviewer's rule, and a rule from "Always". */
+  /** Code in the repository that runs without an approval: a rule in AGENT.md, and a rule from "Always". */
   it.each([
-    { id: 'proc-reviewer', mode: 'dontAsk', allowedTools: ['Bash(npm test *)'] },
+    { id: 'proc-allowed', mode: 'dontAsk', allowedTools: ['Bash(npm test *)'] },
     { id: 'proc-always', mode: 'acceptEdits', allowedTools: [] },
   ] as const)('npm test runs without asking and finds no secret in the runner and Claude Code ($id)', async ({ id, mode, allowedTools }) => {
     mkdirSync(workspace(id), { recursive: true });

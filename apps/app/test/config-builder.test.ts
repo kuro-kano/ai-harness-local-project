@@ -37,7 +37,7 @@ describe('the seeded agents as SDK options', () => {
     ['coder', 'main', CLAUDE_CODE_TOOLS.filter((t) => !['WebSearch', 'WebFetch'].includes(t)), [], ['WebSearch', 'WebFetch']],
     ['coder', 'worker', CLAUDE_CODE_TOOLS.filter((t) => !['WebSearch', 'WebFetch', ASK].includes(t)), [], ['WebSearch', 'WebFetch', ASK]],
     ['researcher', 'worker', ['WebSearch', 'WebFetch', 'Read', 'Write', 'Glob', 'Grep'], ['WebSearch', 'WebFetch', 'Edit(./**)'], [ASK]],
-    ['reviewer', 'worker', ['Read', 'Glob', 'Grep', 'Bash'], ['Bash(git diff *)', 'Bash(npm test *)'], [ASK]],
+    ['reviewer', 'worker', ['Read', 'Glob', 'Grep', 'Bash'], ['Bash(git diff *)'], [ASK]],
     ['writer', 'main', ['Read', 'Write', 'Edit', 'Glob', 'Grep', ASK], [], []],
     ['writer', 'worker', ['Read', 'Write', 'Edit', 'Glob', 'Grep'], [], [ASK]],
     ['local-helper', 'worker', ['Read', 'Write', 'Glob', 'Grep'], ['Edit(./**)'], ['WebSearch', ASK]],

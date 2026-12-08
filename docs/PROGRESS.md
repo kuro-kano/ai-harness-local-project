@@ -33,17 +33,17 @@ Approved plan: `/home/kaano/.claude/plans/p1-gateway-robust-torvalds-of-fd19d3b6
   - [x] Definition of done a to i, run by the user: all passed (reported 2026-12-08)
 - [x] Step 9 follow-up, asked for by the user before step 10: contrast of the tool rows, and a backlog item for prompt history (docs only)
 - [x] Second step 9 follow-up, asked for by the user before step 10: tool icons and names in the accent colour, and diff colours
-- [ ] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
+- [x] Step 10. Secrets by file descriptor. Only after the P1 Definition of done passes, and before P3.
   - [x] Pass `CLAUDE_CODE_OAUTH_TOKEN` and `RUNNER_SECRET` by file descriptor: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` through the SDK's `spawnClaudeCodeProcess`, plus a start wrapper for the runner. Never through `CLAUDE_BG_AUTH_SNAPSHOT_PATH`.
   - [x] Run the `/proc` contract tests a second time, to show that the change worked. The first run was in step 3; its results are in that step's log and show both secrets.
-  - [ ] Review the reviewer's `Bash(npm test *)`: it runs repository code without approval, and step 3 showed that such code can read the tokens. Propose options to the user before changing it. Options proposed on 2026-12-08 (see the log); waiting for the decision.
+  - [x] Review the reviewer's `Bash(npm test *)`: it runs repository code without approval, and step 3 showed that such code can read the tokens. Propose options to the user before changing it. The user chose to ask for approval on every run.
 
 After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file is updated, and the step is committed on `phase-1` (only its files, never `.env`, nothing pushed).
 
 ## Now
 
-- In progress: step 10. The secrets are done and tested. What is left is the user's decision about the reviewer's `Bash(npm test *)`, and the change that follows from it.
-- Next: nothing else in Phase 1.
+- In progress: none. All steps of Phase 1 are done.
+- Next: Phase 2, when the user starts it.
 
 ## Stop points
 
@@ -52,6 +52,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Notes for later phases
 
+- P3 and again P5, the reviewer's `npm test`: revisit the approval on every run (DESIGN.md "`npm test` ของ `reviewer`" and both prompts).
 - P5, `PreToolUse` hook: it allows only `/workspaces` and the session's own `/sessions/<session id>` (DESIGN.md, P5 prompt).
 - P5, fork: the transcript has to be copied into the new session's folder first.
 - P5, Bash isolation: the SDK's `sandbox` option was checked in the runner image and works there without forcing permission mode `default`. The measurements and open points are in DESIGN.md (P5 prompt, commit 1d58c39). Show the user the choices before building it.
@@ -383,7 +384,15 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The old measurement of `cat` and Read on `/proc/<runner>/environ` is gone; the test that `/proc` is denied covers it.
 - Known limits, in DESIGN.md too: session tokens of gateway sessions stay in `/proc`, memory is protected only by the kernel's `ptrace_scope`, and `docker compose exec runner` starts a process that has both secrets in its environment.
 - The whole contract suite needs more than `pids_limit: 512` in the container, because it leaves its sessions open. With 512 one test fails, also on 679cbb7; with 2048 all pass.
-- For the user to decide, the reviewer's `Bash(npm test *)`. Code from the repository can no longer read the two secrets, but it still reads other sessions' transcripts and other workspaces, changes files and reaches the network, without a card:
+- Options shown to the user for the reviewer's `Bash(npm test *)`. Code from the repository can no longer read the two secrets, but it still reads other sessions' transcripts and other workspaces, changes files and reaches the network, without a card:
   - A. `permission_mode: default` without the npm rule: every `npm test` shows a card (recommended, until the P5 sandbox).
   - B. Remove the rule and stay in `dontAsk`: the reviewer only reads, and another agent runs the tests.
   - C. Leave it, for trusted repositories only.
+
+### Step 10, the reviewer's `npm test`
+- Decided by the user: option A. The seeded reviewer is in `default` with only `Bash(git diff *)` allowed, so each `npm test` shows a card. To revisit at P3 (option B if the cards stall background reviews) and when the P5 sandbox works.
+- Files: app `assets/agents/reviewer/AGENT.md`, `test/agents.test.ts`, `test/config-builder.test.ts`; runner `test/contract.test.ts`; `docs/DESIGN.md` (the agent table, "`npm test` ของ `reviewer`", the P3 and P5 prompts, known limits).
+- The instructions of the reviewer changed too: they said that other commands are refused. Now it runs the tests once, and goes on without them if the run is denied.
+- New contract test with the reviewer's real options: `git diff` and Read do not ask, `npm test` asks and does not run when denied.
+- Seeding does not change existing files; the user edits `agents/reviewer/AGENT.md` on this machine.
+- Tests: typecheck and lint pass; 719 tests pass, 34 of them contract tests.
