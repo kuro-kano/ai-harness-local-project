@@ -41,6 +41,7 @@ describe('buildQueryOptions', () => {
       systemPrompt,
       mcpServers,
       resume: 'sdk-1',
+      title: 's1',
       settingSources: [],
       strictMcpConfig: true,
       includePartialMessages: true,

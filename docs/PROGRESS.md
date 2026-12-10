@@ -53,12 +53,12 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
     - [x] The gateway accepts a session token only while its process is open and its status is `running`, `waiting` or `idle`; otherwise 403 `permission_error`. An unknown token stays 401. Both with `x-should-retry: false`.
     - [x] Every path that opens a session's process again issues a fresh token and stores its hash before `session.start`: first start, a message after the idle timeout, Resume, the automatic resume after a limit reset, reopening after an auth mode change. A test for each, so that the first call after a resume is not refused.
     - [x] A warning in the log for every 403 the gateway gives a known token (also the subscription-mode 403), with the session or task and the reason.
-  - [ ] **Claude Code's session-naming call, its own commit** (separate from the session-token fix; decided by the user 2026-12-10; DESIGN.md "ความต่างของ SDK" row 19 and "ข้อจำกัดที่รู้แล้ว"):
-    - [ ] First check the bundled CLI 2.1.337 for a setting or env var that turns the naming call off entirely. The harness names tasks itself, so if one exists, use it instead of redirecting the call.
-    - [ ] Otherwise set `ANTHROPIC_DEFAULT_HAIKU_MODEL` only for sessions whose provider is Anthropic. Check where the background call goes for Ollama sessions today and keep it local: an Ollama session's messages never go to Anthropic.
-    - [ ] Take the small model's id from `models.yaml`, not a hard-coded string.
-    - [ ] The gateway accepts that model for a session's token and for the Planner's token, and records its usage against the task. A test for it.
-    - [ ] DESIGN.md: row 19 and the known limit say what was done.
+  - [x] **Claude Code's session-naming call, its own commit** (separate from the session-token fix; decided by the user 2026-12-10; DESIGN.md "ความต่างของ SDK" row 19 and "ข้อจำกัดที่รู้แล้ว"):
+    - [x] First check the bundled CLI 2.1.337 for a setting or env var that turns the naming call off entirely. The harness names tasks itself, so if one exists, use it instead of redirecting the call. Found: no env var, but the SDK's `query()` option `title` makes Claude Code skip the call. The runner sets it on every session.
+    - [x] Otherwise set `ANTHROPIC_DEFAULT_HAIKU_MODEL` … : not needed, the call is off. Ollama sessions already set that variable to their own model, and now make no naming call either.
+    - [x] Take the small model's id from `models.yaml`: not needed (no redirect).
+    - [x] The gateway accepts that model … with a test: not needed (no call). The contract test checks there is no naming call, in both auth modes, also for the Planner.
+    - [x] DESIGN.md: row 19 and the known limit say what was done.
 - [ ] Step 5. Revise, approve, cancel, retry
   - [ ] `apps/app/src/routes/plans.ts` and the task routes; `SessionManager.startMain(task, plan)` for Confirm and the skip path; `buildSnapshot()` overrides
   - [ ] Confirm and Cancel clear `tasks.planner_token_hash`
@@ -80,8 +80,8 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- In progress: step 4. The Phase 1 session-token fix is done and committed on its own.
-- Next: the session-naming fix (its own commit), then the scan and the PlannerService.
+- In progress: step 4. The Phase 1 session-token fix and the session-naming fix are done, each in its own commit.
+- Next: the scan with `.gitignore`, then the PlannerService.
 - Decided by the user 2026-12-10, after step 1: fix Claude Code's session-naming call in step 4, as its own commit (see step 4 above and step 1 in the log).
 
 ## Stop points
@@ -178,4 +178,9 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
     - "The process is open" is "the token has not been cleared": the gateway checks only the hash and the status in the database. `session.ended` clears the token only of a session app holds as open, because the runner reports the end of an old process before it answers `session.start` of the new one; a test plays that order.
     - The automatic resume after a limit reset runs only on the plan, so its process gets no token; the test checks that nothing is stored then.
     - The subscription-mode 403 gets `x-should-retry: false` too, like every other refusal of a token.
+- **Claude Code's session-naming call** (its own commit):
+  - Found in CLI 2.1.337 (read from the bundled binary): the call is made for every new user message of a session that has no title yet, gated only by a server feature flag (`tengu_hazy_treehouse`, on by default). No env var or setting turns it off. The SDK's `query()` option `title` gives the session its title first ("skips automatic title generation"), and the CLI then skips the call.
+  - Files: `apps/runner/src/query-options.ts` (`title: config.sessionId` for every session), tests `apps/runner/test/query-options.test.ts`, `apps/runner/test/contract.test.ts` (new block "Claude Code's session-naming call": none on the first and second message with a title, in `plan` and `gateway`; a control without the title makes it; the Planner tests now assert no naming call on the first draft and on every revision); `docs/DESIGN.md` (row 19, the "ทุก agent" row, the Planner's config and API key notes, the known limit).
+  - Tests: typecheck and lint pass; 841 tests pass. The contract test measured with the real CLI: 2 calls for 2 turns in each mode and no naming call; the control's naming call carries the user's message; the Planner's cache prefix is unchanged.
+  - Decisions made on the way (in DESIGN.md): the title is the harness session id, set by the runner like `settingSources: []`; nothing of the user's request is in it. The user's steps 2 to 4 (redirect to Haiku) were only for the case without a setting, so they were not done. Left as a known limit: other background calls that Claude Code makes on Haiku in `auth: plan` would run on the session's model through the gateway; the contract test sees none in ordinary turns.
 

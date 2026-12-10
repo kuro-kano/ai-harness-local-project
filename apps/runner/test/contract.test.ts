@@ -884,6 +884,39 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
   });
 });
 
+/** Claude Code's call that names a new session asks for JSON with a title (DESIGN.md "ความต่างของ SDK" row 19). */
+const isTitleCall = (c: ApiCall) => c.path === '/v1/messages' && c.body?.output_config?.format !== undefined;
+
+describe("Claude Code's session-naming call", { timeout: 3 * SLOW }, () => {
+  it.each(['plan', 'gateway'] as const)('%s: a session that has a title makes none, on its first message or its second', async (auth) => {
+    const id = `titled-${auth}`;
+    const before = api.calls.length;
+    await startSession(id, { auth });
+    await turn(id, 'Say hello.');
+    await turn(id, 'Say it again.');
+    // Time for a call that would come after the result.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const calls = api.calls.slice(before).filter((c) => c.path === '/v1/messages');
+    console.info(`[contract] session with a title, ${auth}: ${calls.length} call(s), ${calls.filter(isTitleCall).length} naming call(s)`);
+    expect(calls.filter(isTitleCall)).toEqual([]);
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a control without the title makes it, so the check above can see it', async () => {
+    const before = api.calls.length;
+    const { title, ...untitled } = buildQueryOptions(sessionConfig('untitled'), {
+      env: runnerEnv(),
+      executable: resolveClaudeExecutable(),
+      sessionsDir: path.join(root, 'sessions'),
+      oauthToken: OAUTH_TOKEN,
+    });
+    expect(title).toBe('untitled');
+    for await (const message of query({ prompt: 'Say hello.', options: untitled })) if (message.type === 'result') break;
+    await until(() => api.calls.slice(before).some(isTitleCall), SLOW, 'no naming call without a title');
+    expect(api.calls.slice(before).filter(isTitleCall)[0]!.body!.messages!.map((m) => JSON.stringify(m.content))).toEqual([expect.stringContaining('Say hello.')]);
+  });
+});
+
 /** A plan as the Planner returns it in Phase 2: single, without workers. */
 const singlePlan = (title = 'Add a README') => ({
   title,
@@ -945,6 +978,8 @@ describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
 
     const background = api.calls.slice(before).filter((c) => c.path === '/v1/messages' && !calls.includes(c));
     console.info(`[contract] planner ${auth}: background calls ${background.map((c) => `${c.body?.model} format=${JSON.stringify(c.body?.output_config?.format ?? null)}`).join('; ')}`);
+    // The Planner's whole input is not sent again to name the session.
+    expect(background.filter(isTitleCall)).toEqual([]);
     if (auth === 'gateway') {
       expect(calls[0]!.via).toBe('gateway');
       for (const c of api.calls.slice(before).filter((c) => c.via === 'gateway')) expect(matchGatewayRoute(c.method, c.path), `${c.method} ${c.path}`).not.toBeNull();
@@ -1023,7 +1058,7 @@ describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
     await turn(id, `TASK: add a README.\n${answer(singlePlan('v1'))}`);
     await new Promise((resolve) => setTimeout(resolve, 1000));
     const first = plannerCalls(from)[0]!;
-    const background: Record<string, number> = { first: api.calls.slice(from).filter((c) => c.path === '/v1/messages' && c !== first).length };
+    const background: Record<string, number> = { first: api.calls.slice(from).filter(isTitleCall).length };
     const revise = async (label: string) => {
       from = api.calls.length;
       await turn(id, `REVISE: ${label}.\n${answer(singlePlan(label))}`);
@@ -1031,8 +1066,8 @@ describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
       // Time for a background call that would come after the result.
       await new Promise((resolve) => setTimeout(resolve, 1000));
       const calls = plannerCalls(from);
-      // Claude Code's title call: it carries the newest user message.
-      background[label] = api.calls.slice(from).filter((c) => c.path === '/v1/messages' && !calls.includes(c)).length;
+      // A naming call would carry the newest user message.
+      background[label] = api.calls.slice(from).filter(isTitleCall).length;
       expect(calls).toHaveLength(1);
       return calls[0]!;
     };
@@ -1055,7 +1090,8 @@ describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
       // differs: Claude Code writes a new prompt id into it for every request.
       expect(prefix, how).toEqual({ tools: true, system: true, billing: false, blocks: expect.stringMatching(/^(\d+) of \1$/), firstDifferent: null });
     }
-    console.info(`[contract] planner revision: background calls ${JSON.stringify(background)}`);
+    console.info(`[contract] planner revision: naming calls ${JSON.stringify(background)}`);
+    expect(background).toEqual({ first: 0, 'same process': 0, resumed: 0, 'after a kill': 0 });
   });
 
   it('a resume whose transcript is gone ends at the first message with "No conversation found"', async () => {

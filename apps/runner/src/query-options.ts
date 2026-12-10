@@ -77,6 +77,10 @@ export function buildQueryOptions(
     // The Planner: Claude Code adds a StructuredOutput tool with this schema and checks the answer.
     ...(config.outputFormat && { outputFormat: config.outputFormat }),
     env: sessionEnv(config, runner),
+    // Claude Code names a new session with a model call of its own, which sends the user's message
+    // again (DESIGN.md "ความต่างของ SDK" row 19). The harness names its tasks itself: with a title
+    // the session never makes that call. A resumed session keeps the title of its first start.
+    title: config.sessionId,
     // Nothing that comes with a repository or an account is loaded: no settings, hooks or MCP servers.
     settingSources: [],
     strictMcpConfig: true,
