@@ -310,4 +310,34 @@ describe('agents in the app', () => {
     h.ctx.agents.reload();
     expect(start('tester', 'main')).toThrow('Line 4: role');
   });
+
+  it('offers the Planner exactly the agents that a session can start with', () => {
+    const startable = () =>
+      h.ctx.agents
+        .list()
+        .filter(({ name, frontmatter }) => {
+          try {
+            h.ctx.agents.forSession(name, frontmatter?.role === 'worker' ? 'worker' : 'main');
+            return true;
+          } catch {
+            return false;
+          }
+        })
+        .map((a) => a.name)
+        .sort();
+    const ready = () => h.ctx.agents.ready().map((a) => a.name);
+
+    expect(ready()).toEqual(startable());
+    expect(ready()).not.toContain('local-helper');
+    h.ctx.agents.save('tester', agentMd({ mcp: '[files]' }));
+    expect(state('tester')).toBe('warning');
+    expect(ready()).toEqual(startable());
+    expect(ready()).not.toContain('tester');
+
+    writeFileSync(h.ctx.mcp.file, JSON.stringify({ mcpServers: { files: { command: 'mcp-files' } } }));
+    h.ctx.models.addOllamaModels(['choose-a-model']);
+    expect(ready()).toEqual(startable());
+    expect(ready()).toEqual(expect.arrayContaining(['local-helper', 'tester']));
+    expect(h.ctx.agents.ready().find((a) => a.name === 'tester')?.frontmatter).toMatchObject({ role: 'both', mcp: ['files'] });
+  });
 });

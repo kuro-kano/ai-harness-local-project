@@ -159,7 +159,7 @@ Schema มาจาก `planJsonSchema()`: `z.toJSONSchema()` แบบ draft-07
 ```ts
 type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 type Plan = {
-  title: string;                      // ≤ 60 ตัวอักษร
+  title: string;                      // ภาษาไทย ≤ 60 ตัวอักษร
   summary_th: string;                 // สรุปแผนภาษาไทย 2-4 ประโยค
   mode: "single" | "orchestrated";
   main: { agent: string; model: string; effort: Effort; budget_usd: number; prompt: string };
@@ -175,6 +175,8 @@ type Plan = {
   assumptions: string[];
 };
 ```
+
+**ภาษาของแผน** (ตัดสินใจ 2026-12-11): สิ่งที่ user อ่านในการ์ดเป็นภาษาไทย คือ `title`, `summary_th`, `assumptions` และคำถามทั้งหมด (`header`, `question`, `label` และ `description` ของตัวเลือก `assumed` จึงเป็นไทยด้วยเพราะต้องตรงกับ label) ส่วน `main.prompt` และ `brief` ของ worker เป็นภาษาอังกฤษ เพราะ agent อ่าน (ดู "ภาษาภายใน" ใน Token management)
 
 **จนถึง P3 มีแต่แผน single** (ตัดสินใจ 2026-12-10): input ของ Planner บอกว่ายังไม่มี orchestration และ Planner ตอบด้วย schema รุ่น P2 (`SinglePlan`) ที่มี `maxItems: 0` ที่ `workers` กติกานี้จึงไม่พึ่งการส่ง error กลับ:
 
@@ -424,7 +426,7 @@ Web search คิดเพิ่ม $10 ต่อ 1,000 ครั้ง
 | Compact เร็วขึ้น | `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` ให้ session บน Claude (context 1M) สรุปตัวเองก่อน context จะใหญ่จนแพงทุก turn |
 | Tool search | MCP tool ภายนอกโหลด schema เฉพาะตอนใช้ ส่วน harness tools ตั้ง `alwaysLoad` |
 | Minimal system prompt | agent ที่ไม่แก้โค้ดใช้ `custom` แทน preset `claude_code` และได้ tools เท่าที่ใช้ |
-| ภาษาภายใน | prompt, brief, report เป็นอังกฤษ (ภาษาไทยมักใช้ token มากกว่าสำหรับเนื้อหาเดียวกัน) ส่วนสรุปแผนและคำตอบสุดท้ายเป็นไทย |
+| ภาษาภายใน | prompt, brief, report เป็นอังกฤษ (ภาษาไทยมักใช้ token มากกว่าสำหรับเนื้อหาเดียวกัน) ส่วนสิ่งที่ user อ่านในการ์ดแผน (ชื่องาน, สรุป, คำถามและตัวเลือก, สมมติฐาน) และคำตอบสุดท้ายเป็นไทย |
 | Budget ที่ Gateway | นับจาก usage จริงของทุก request เกินแล้วปฏิเสธ request ถัดไปทันที |
 | Handoff | ปุ่ม "Continue in fresh session" ให้ local model เขียนสรุปแล้วเปิด session ใหม่ที่ context เล็ก |
 
@@ -796,7 +798,7 @@ HARNESS_PORT=3000
 | Claude auth | subscription (`CLAUDE_CODE_OAUTH_TOKEN`) | เปลี่ยนเป็น API key ได้ |
 | Planner | `claude-opus-5-5`, effort `xhigh` | เลือก `high` ได้ทั้งใน Settings และตอนสร้างงาน task เก็บ model และ effort ไว้ตอนสร้าง ทุก revise จึงใช้ค่าเดิม |
 | ข้าม Planner | ปิด | เลือกเป็นรายครั้งตอน New task |
-| ภาษาภายใน | English | สรุปแผนและคำตอบสุดท้ายเป็นไทยเสมอ |
+| ภาษาภายใน | English | ชื่องาน, สรุปแผน, คำถามและตัวเลือก, สมมติฐาน และคำตอบสุดท้ายเป็นไทยเสมอ (ดู "ภาษาของแผน") |
 | Budget ต่อ session | $5.00 | `budget_usd` ใน AGENT.md ไม่ใช่ setting agent ที่ไม่ใส่ได้ค่านี้ และไม่เกิน budget ของ task |
 | Budget ต่อ task | $5.00 | ไม่ต่ำกว่า budget ต่อ session ไม่อย่างนั้น task จะหยุดก่อน โหมด subscription นับเป็นราคาเทียบ API เกินแล้วขึ้นการ์ด |
 | Budget ต่อวัน | $5.00 | เฉพาะโหมด API key นับเฉพาะ `usage.source` = `gateway` ตัดวันตาม `TZ` (Asia/Bangkok) |
@@ -1032,7 +1034,7 @@ Rules:
 - budget_usd per session must fit the limits you are given. Keep the total low.
 - questions: at most 3, only when the answer changes the plan, with 2-4 options each. Otherwise make a reasonable assumption and list it in assumptions.
 - Every question has assumed: the exact label of the option this plan already uses if the user does not answer.
-- Write prompt and briefs in English. Write summary_th in Thai for the user (2-4 sentences). Tell the main session to give its final answer to the user in Thai.
+- Language: the user reads the plan card in Thai. Write title (at most 60 characters), summary_th (2-4 sentences), assumptions and every question in Thai: header, question, and each option's label and description, so assumed is Thai too. Write main.prompt and worker briefs in English. Tell the main session to give its final answer to the user in Thai.
 - On revision: apply the user's feedback, keep everything else unchanged, and start summary_th with what changed.
 ```
 

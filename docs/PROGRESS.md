@@ -28,9 +28,13 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] App: migration `0002` (drizzle-kit) and `db/schema.ts`
   - [x] Callers updated; New task sends `skipPlanner: true`; until step 4, `skipPlanner: false` gets 400 `planner_not_ready`
   - [x] Decided by the user 2026-12-10: one shared helper makes the title from the request's first line, cut at 80 characters, for both paths (the skip path was 60). DESIGN.md "วางแผน" item 7 changes with it.
+- [x] Before step 3, asked by the user 2026-12-11 (its own commit)
+  - [x] One rule for whether an agent can start: `AgentsService.#refusal()` is used by `forSession()` and by `ready()` (the Planner's catalog and plan checks), and the shared `canRunAs()` by `forSession()` and `validatePlan()`. Phase 1 refuses an agent with warnings, so the Planner leaves it out too.
+  - [x] Language of the plan in DESIGN.md ("ภาษาของแผน", both "ภาษาภายใน" rows, the Planner system prompt): title, summary, assumptions and questions in Thai; main's prompt and the briefs in English
 - [ ] Step 3. Planner input
   - [ ] `apps/app/assets/prompts/planner.md`, loaded at start-up
   - [ ] `apps/app/src/planner/input.ts`: `buildPlannerInput()` and the revision messages, as pure functions, with tests
+  - [ ] Asked by the user 2026-12-11: the first message is byte-stable (catalog, models and file tree in a fixed order, nothing time- or id-based before the task), and the request and the file tree are in clearly marked data blocks that the Planner treats as content, not instructions
 - [ ] Step 4. PlannerService
   - [ ] `apps/app/src/planner/service.ts` and the traffic router for `planner-` ids, wired in `harness.ts` and `context.ts`
   - [ ] New task with the Planner (the title is the request's first line cut at 80 characters, then the latest plan's `title` while planning); events (ledger, plan limits, health, unexpected tools); parse, validate, store or retry once; failures
@@ -73,8 +77,8 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- In progress: none. Step 2 is done and committed.
-- Next: step 3, Planner input (`apps/app/assets/prompts/planner.md` and `apps/app/src/planner/input.ts`).
+- In progress: step 3, Planner input. The two changes the user asked for before it are done and committed.
+- Next: step 4, PlannerService.
 - Decided by the user 2026-12-10, after step 1: fix Claude Code's session-naming call in step 4, as its own commit (see step 4 above and step 1 in the log).
 
 ## Stop points
@@ -143,4 +147,11 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - `planner_status` `ready` with no proposed plan while planning should not happen; it shows as `stopped`, so Retry and Cancel are offered.
   - The agents a plan is checked against are those with state `valid` (`AgentsService.ready()`), because `forSession()` refuses an agent with warnings. Step 3's catalog can use the same list.
   - `TaskDetail.task.plannerEffort` moved to `planner.effort`.
+
+### Before step 3
+- Asked by the user 2026-12-11 after reviewing step 2.
+- Files: `apps/app/src/agents/service.ts` (`#refusal()`, used by `forSession()` and `ready()`), `packages/shared/src/agent.ts` (`canRunAs()`), `packages/shared/src/plan.ts` (`validatePlan()` uses it), `docs/DESIGN.md` (language); tests `apps/app/test/agents.test.ts` (the Planner's list is exactly what `forSession()` accepts, as warnings come and go), `packages/shared/test/plan.test.ts`.
+- Tests: typecheck and lint pass; 807 tests pass.
+- Found: Phase 1 does not let an agent with warnings start (`forSession()` answers 400 `agent_not_ready`), so the Planner leaves it out as well. Both now go through the same function.
+- Decision made on the way: the user named questions, option labels, title and summary. Read as everything the card shows: question headers, option descriptions and `assumptions` are Thai too, and `assumed` follows the labels. Briefs stay English with main's prompt.
 

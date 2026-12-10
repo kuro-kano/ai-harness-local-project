@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Logger } from 'pino';
-import { agentState } from '@harness/shared';
+import { agentState, canRunAs } from '@harness/shared';
 import type { AgentDefinition, AgentDetail, AgentDto, AgentFrontmatter, AgentIssue, SessionRole, ValidateAgentResponse } from '@harness/shared';
 import { HttpError } from '../http-error.ts';
 import type { McpService } from '../services/mcp.ts';
@@ -69,12 +69,12 @@ export class AgentsService {
   }
 
   /**
-   * The agents that can start a session now (no errors, no warnings), sorted by name: what the
-   * Planner may choose from and what its plans are checked against.
+   * The agents that can start a session now, by the rule forSession() applies (the role aside),
+   * sorted by name: the Planner's catalog and what its plans are checked against.
    */
   ready(): { name: string; frontmatter: AgentFrontmatter }[] {
-    return this.list()
-      .flatMap(({ name, state, frontmatter }) => (state === 'valid' && frontmatter ? [{ name, frontmatter }] : []))
+    return [...this.#agents]
+      .flatMap(([name, { parsed }]) => (parsed.frontmatter && this.#refusal(name, parsed) === null ? [{ name, frontmatter: parsed.frontmatter }] : []))
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
 
@@ -111,17 +111,28 @@ export class AgentsService {
   forSession(name: string, role: SessionRole): AgentDefinition {
     const agent = this.#agents.get(name);
     if (!agent) throw new HttpError(404, 'agent_not_found', `There is no agent "${name}".`);
-    const { frontmatter, body, errors } = agent.parsed;
+    const refusal = this.#refusal(name, agent.parsed, role);
+    if (refusal) throw refusal;
+    // #refusal() refuses an AGENT.md without front matter.
+    return { ...agent.parsed.frontmatter!, body: agent.parsed.body };
+  }
+
+  /**
+   * Why the agent cannot start a session, or null when it can: the one rule for sessions and the
+   * Planner. Without `role` it is not checked; validatePlan() checks it with canRunAs().
+   */
+  #refusal(name: string, parsed: ParsedAgent, role?: SessionRole): HttpError | null {
+    const { frontmatter, errors } = parsed;
     if (!frontmatter || errors.length > 0) {
-      throw new HttpError(400, 'invalid_agent', `The AGENT.md of "${name}" has errors. ${describe(errors)}`);
+      return new HttpError(400, 'invalid_agent', `The AGENT.md of "${name}" has errors. ${describe(errors)}`);
     }
-    if (frontmatter.role !== 'both' && frontmatter.role !== role) {
-      throw new HttpError(400, 'agent_role_mismatch', `"${name}" is a ${frontmatter.role} agent and cannot run as ${role}.`);
+    if (role && !canRunAs(frontmatter.role, role)) {
+      return new HttpError(400, 'agent_role_mismatch', `"${name}" is a ${frontmatter.role} agent and cannot run as ${role}.`);
     }
     // What is a warning on the Agents page stops a session.
-    const warnings = this.#warnings(agent.parsed);
-    if (warnings.length > 0) throw new HttpError(400, 'agent_not_ready', `"${name}" cannot start. ${describe(warnings)}`);
-    return { ...frontmatter, body };
+    const warnings = this.#warnings(parsed);
+    if (warnings.length > 0) return new HttpError(400, 'agent_not_ready', `"${name}" cannot start. ${describe(warnings)}`);
+    return null;
   }
 
   #folders(): string[] {

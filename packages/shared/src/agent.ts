@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AgentRole, Effort, PermissionMode, SystemPromptKind } from './enums.ts';
+import type { SessionRole } from './enums.ts';
 import { OLLAMA_PREFIX } from './models.ts';
 import { AllowRule, PermissionRule, ToolName } from './permission-rule.ts';
 
@@ -43,6 +44,11 @@ export const AgentFrontmatter = z
     }
   });
 export type AgentFrontmatter = z.infer<typeof AgentFrontmatter>;
+
+/** Whether an agent with this role may run a session of that role. Sessions and plans use this one rule. */
+export function canRunAs(agentRole: AgentRole, sessionRole: SessionRole): boolean {
+  return agentRole === 'both' || agentRole === sessionRole;
+}
 
 /** A loaded agent: front-matter plus the Markdown body (the instructions). */
 export type AgentDefinition = AgentFrontmatter & { body: string };

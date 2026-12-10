@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Plan, PlanValidationContext, Report, SinglePlan, assumedOption, countWords, findDependencyCycle, planJsonSchema, validatePlan } from '../src/index.ts';
+import { Plan, PlanValidationContext, Report, SinglePlan, assumedOption, canRunAs, countWords, findDependencyCycle, planJsonSchema, validatePlan } from '../src/index.ts';
 import type { PlanQuestion } from '../src/index.ts';
 
 const basePlan = (): Plan => ({
@@ -135,6 +135,20 @@ describe('the Planner\'s JSON schema', () => {
     expect(SinglePlan.parse(single)).toEqual(single);
     expect(SinglePlan.safeParse(basePlan()).success).toBe(false);
     expect(SinglePlan.safeParse({ ...single, extra: 1 }).success).toBe(false);
+  });
+});
+
+describe('canRunAs', () => {
+  it('lets a "both" agent run either session, the others only their own', () => {
+    const cases = [
+      ['main', 'main', true],
+      ['main', 'worker', false],
+      ['worker', 'main', false],
+      ['worker', 'worker', true],
+      ['both', 'main', true],
+      ['both', 'worker', true],
+    ] as const;
+    for (const [agent, session, expected] of cases) expect(canRunAs(agent, session), `${agent} as ${session}`).toBe(expected);
   });
 });
 

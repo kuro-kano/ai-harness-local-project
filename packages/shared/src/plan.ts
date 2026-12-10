@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { canRunAs } from './agent.ts';
 import { AgentRole, Effort } from './enums.ts';
 
 /**
@@ -119,7 +120,7 @@ export function validatePlan(plan: Plan, ctx: PlanValidationContext): string[] {
 
   const mainRole = agents.get(plan.main.agent);
   if (mainRole === undefined) errors.push(`main: agent "${plan.main.agent}" does not exist`);
-  else if (mainRole === 'worker') errors.push(`main: agent "${plan.main.agent}" cannot run as main`);
+  else if (!canRunAs(mainRole, 'main')) errors.push(`main: agent "${plan.main.agent}" cannot run as main`);
   if (!models.has(plan.main.model)) errors.push(`main: model "${plan.main.model}" is not in models.yaml`);
   if (!(plan.main.budget_usd > 0)) errors.push('main: budget_usd must be greater than 0');
 
@@ -130,7 +131,7 @@ export function validatePlan(plan: Plan, ctx: PlanValidationContext): string[] {
     keys.add(w.key);
     const role = agents.get(w.agent);
     if (role === undefined) errors.push(`${w.key}: agent "${w.agent}" does not exist`);
-    else if (role === 'main') errors.push(`${w.key}: agent "${w.agent}" cannot run as a worker`);
+    else if (!canRunAs(role, 'worker')) errors.push(`${w.key}: agent "${w.agent}" cannot run as a worker`);
     if (!models.has(w.model)) errors.push(`${w.key}: model "${w.model}" is not in models.yaml`);
     if (!(w.budget_usd > 0)) errors.push(`${w.key}: budget_usd must be greater than 0`);
   }
