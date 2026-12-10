@@ -11,6 +11,8 @@ import {
   RPC_ERROR,
   RpcError,
   SessionLimit,
+  clipText,
+  titleFromRequest,
 } from '@harness/shared';
 import type {
   ApprovalDecision,
@@ -137,6 +139,9 @@ export class SessionManager implements SessionTraffic {
   /** The skip-Planner path: an approved single-mode plan, and its main session started at once. */
   async createTask(request: CreateTaskRequest): Promise<CreateTaskResponse> {
     const { db, settings, models, agents, events, hub } = this.#deps;
+    if (request.skipPlanner !== true || request.agent === undefined) {
+      throw new HttpError(400, 'planner_not_ready', 'The Planner is not available yet: send skipPlanner with an agent.');
+    }
     const workspace = db.select().from(workspaces).where(eq(workspaces.id, request.workspaceId)).get();
     if (!workspace) throw new HttpError(404, 'workspace_not_found', 'No such workspace.');
     const agent = agents.forSession(request.agent, 'main');
@@ -161,9 +166,9 @@ export class SessionManager implements SessionTraffic {
 
     const budgetCapUsd = request.budgetUsd ?? settings.get('budget.task_usd');
     const budgetUsd = Math.min(agent.budget_usd, budgetCapUsd);
-    const title = [...request.request.split('\n', 1)[0]!.trim()].slice(0, PLAN_TITLE_MAX).join('');
+    const title = titleFromRequest(request.request);
     const plan: Plan = {
-      title,
+      title: clipText(title, PLAN_TITLE_MAX),
       summary_th: '',
       mode: 'single',
       // A plan always names an effort; sessions on Ollama ignore it.
@@ -174,7 +179,15 @@ export class SessionManager implements SessionTraffic {
     };
     db.transaction(() => {
       db.insert(tasks)
-        .values({ id: taskId, title, request: request.request, workspaceId: workspace.id, status: 'running', budgetCapUsd, plannerEffort: settings.get('planner.effort') })
+        .values({
+          id: taskId,
+          title,
+          request: request.request,
+          workspaceId: workspace.id,
+          status: 'running',
+          budgetCapUsd,
+          plannerEffort: request.plannerEffort ?? settings.get('planner.effort'),
+        })
         .run();
       db.insert(plans).values({ id: newId(), taskId, version: 1, json: plan, status: 'approved' }).run();
       db.insert(sessions)
@@ -708,7 +721,7 @@ export class SessionManager implements SessionTraffic {
     return this.#deps.events
       .ofType(id, HARNESS_EVENT.message)
       .map((e) => HarnessMessageEvent.parse(e.payload))
-      .filter((m) => m.origin === 'user')
+      .filter((m) => m.origin === 'user' || m.origin === 'plan')
       .map((m) => m.text)
       .join('\n\n');
   }

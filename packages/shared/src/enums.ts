@@ -34,6 +34,10 @@ export type SessionStatus = z.infer<typeof SessionStatus>;
 export const PlanStatus = z.enum(['proposed', 'approved', 'superseded', 'cancelled']);
 export type PlanStatus = z.infer<typeof PlanStatus>;
 
+/** `tasks.planner_status`: how the latest draft went. Null when the Planner was skipped. */
+export const PlannerStatus = z.enum(['drafting', 'ready', 'stopped', 'failed']);
+export type PlannerStatus = z.infer<typeof PlannerStatus>;
+
 export const PlannerTurnRole = z.enum(['user', 'assistant']);
 export type PlannerTurnRole = z.infer<typeof PlannerTurnRole>;
 

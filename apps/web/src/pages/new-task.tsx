@@ -74,7 +74,8 @@ function NewTaskForm({ agents, workspaces, defaultBudget, billed }: { agents: Ag
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
     if (!ready) return;
-    create.mutate({ request, workspaceId, agent: agentName, budgetUsd }, { onSuccess: ({ taskId }) => void navigate(`/tasks/${taskId}`) });
+    // The Planner comes to New task in P2 step 6; until then every task skips it.
+    create.mutate({ request, workspaceId, skipPlanner: true, agent: agentName, budgetUsd }, { onSuccess: ({ taskId }) => void navigate(`/tasks/${taskId}`) });
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;

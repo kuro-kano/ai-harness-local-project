@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { sessionLamp } from '@harness/shared';
-import type { Lamp as LampKind, SessionDto, TaskDetail } from '@harness/shared';
+import { plannerLamp, sessionLamp } from '@harness/shared';
+import type { Lamp as LampKind, PlannerState, SessionDto, TaskDetail } from '@harness/shared';
 import { modelLabel } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
 import { Lamp } from './lamp.tsx';
@@ -18,13 +18,18 @@ export const SESSION_STATUS_TEXT: Record<SessionDto['status'], string> = {
   interrupted: 'ถูกขัดจังหวะ',
 };
 
-function plannerState(detail: TaskDetail): { lamp: LampKind; text: string } {
-  const { task, plan } = detail;
-  if (task.status === 'planning') {
-    return plan?.status === 'proposed' ? { lamp: 'need', text: 'รอคุณยืนยัน' } : { lamp: 'run', text: 'กำลังร่างแผน' };
-  }
-  // Until P2 every plan is the one app writes when the Planner is skipped.
-  return { lamp: 'done', text: 'ข้าม Planner' };
+export const PLANNER_STATE_TEXT: Record<PlannerState, string> = {
+  drafting: 'กำลังร่างแผน',
+  waiting: 'รอคุณยืนยัน',
+  stopped: 'หยุดแล้ว',
+  failed: 'ผิดพลาด',
+  approved: 'ยืนยันแล้ว',
+  cancelled: 'ยกเลิกแล้ว',
+  skipped: 'ข้าม Planner',
+};
+
+function plannerState({ planner }: TaskDetail): { lamp: LampKind; text: string } {
+  return { lamp: plannerLamp(planner.state), text: PLANNER_STATE_TEXT[planner.state] };
 }
 
 function Node({

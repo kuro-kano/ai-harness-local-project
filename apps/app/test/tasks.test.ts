@@ -1,0 +1,140 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Plan, PlannerError, TaskDetail, TaskListItem } from '@harness/shared';
+import { plannerTurns, plans, tasks, usage, workspaces } from '../src/db/schema.ts';
+import { newId } from '../src/ids.ts';
+import { browser, login, startHarness } from './helpers.ts';
+import type { TestHarness } from './helpers.ts';
+
+let h: TestHarness;
+let cookie: string;
+
+beforeEach(async () => {
+  h = await startHarness();
+  cookie = await login(h);
+});
+
+afterEach(() => h.dispose());
+
+async function get<T>(url: string): Promise<T> {
+  const res = await h.publicServer.inject({ method: 'GET', url: `/api${url}`, headers: { ...browser(), cookie } });
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json() as T;
+}
+
+const detail = (id: string) => get<TaskDetail>(`/tasks/${id}`);
+const listed = async (id: string) => (await get<{ tasks: TaskListItem[] }>('/tasks')).tasks.find((t) => t.id === id)!;
+
+/** A task the Planner works on, written the way PlannerService will (P2 step 4). */
+function planningTask(patch: Partial<typeof tasks.$inferInsert> = {}): string {
+  const workspaceId = newId();
+  h.ctx.db.insert(workspaces).values({ id: workspaceId, name: `ws-${workspaceId.slice(-8)}` }).run();
+  const id = newId();
+  h.ctx.db
+    .insert(tasks)
+    .values({
+      id,
+      title: 'Add a README',
+      request: 'Add a README with install steps',
+      workspaceId,
+      status: 'planning',
+      budgetCapUsd: 2,
+      plannerEffort: 'high',
+      plannerModel: 'claude-opus-5-5',
+      plannerStatus: 'drafting',
+      ...patch,
+    })
+    .run();
+  return id;
+}
+
+const plan = (patch: Partial<Plan['main']> = {}): Plan => ({
+  title: 'Add a README',
+  summary_th: 'writer เขียน README',
+  mode: 'single',
+  main: { agent: 'writer', model: 'claude-sonnet-5-5', effort: 'medium', budget_usd: 1, prompt: 'Write a README.', ...patch },
+  workers: [],
+  questions: [],
+  assumptions: [],
+});
+
+const addPlan = (taskId: string, version: number, status: 'proposed' | 'superseded', json: Plan) =>
+  h.ctx.db.insert(plans).values({ id: newId(), taskId, version, json, status, createdAt: 2000 + version }).run();
+
+describe('a planning task', () => {
+  it('is drafting before its first plan, with no versions yet', async () => {
+    const id = planningTask();
+    expect((await detail(id)).planner).toEqual({ state: 'drafting', model: 'claude-opus-5-5', effort: 'high', startedAt: null, error: null, costUsd: 0 });
+    expect((await detail(id)).plans).toEqual([]);
+    expect(await listed(id)).toMatchObject({ status: 'planning', plannerState: 'drafting' });
+  });
+
+  it('waits with its plans newest first, and warns only about the proposed one', async () => {
+    const id = planningTask({ plannerStatus: 'ready' });
+    h.ctx.db.insert(plannerTurns).values({ id: newId(), taskId: id, role: 'user', content: 'catalog… task', createdAt: 1000 }).run();
+    h.ctx.db.insert(plannerTurns).values({ id: newId(), taskId: id, role: 'user', content: 'shorter please', createdAt: 1500 }).run();
+    h.ctx.db.insert(plannerTurns).values({ id: newId(), taskId: id, role: 'assistant', content: '{}', createdAt: 1600 }).run();
+    addPlan(id, 1, 'superseded', plan({ model: 'gpt-9' }));
+    addPlan(id, 2, 'proposed', plan({ model: 'gpt-9', budget_usd: 3 }));
+
+    const d = await detail(id);
+    expect(d.planner).toMatchObject({ state: 'waiting', startedAt: 1500 });
+    expect(d.plans.map((p) => [p.version, p.status, p.warnings])).toEqual([
+      [2, 'proposed', ['main: model "gpt-9" is not in models.yaml', 'total budget $3.00 exceeds the task cap $2.00']],
+      [1, 'superseded', []],
+    ]);
+    expect(d.plans[0]).toMatchObject({ plan: { main: { budget_usd: 3 } }, edited: null, message: null, costUsd: null, durationMs: null, cacheHitRate: null });
+    expect(await listed(id)).toMatchObject({ plannerState: 'waiting' });
+  });
+
+  it('keeps the reason a draft failed, also while an earlier plan waits', async () => {
+    const error: PlannerError = { code: 'limited', message: 'plan limit reached', resetsAt: 1_900_000_000_000 };
+    const id = planningTask({ plannerStatus: 'failed', plannerErrorJson: error });
+    expect((await detail(id)).planner).toMatchObject({ state: 'failed', error });
+    expect(await listed(id)).toMatchObject({ plannerState: 'failed' });
+
+    addPlan(id, 1, 'proposed', plan());
+    expect((await detail(id)).planner).toMatchObject({ state: 'waiting', error });
+  });
+
+  it('shows no error for a corrupt record of one', async () => {
+    const id = planningTask({ plannerStatus: 'failed', plannerErrorJson: { code: 'teleported' } as unknown as PlannerError });
+    expect((await detail(id)).planner).toMatchObject({ state: 'failed', error: null });
+  });
+
+  it('charges the usage without a session to the Planner', async () => {
+    const id = planningTask();
+    h.ctx.db.insert(usage).values({ taskId: id, sessionId: null, source: 'sdk', provider: 'anthropic', model: 'claude-opus-5-5', costUsd: 0.25 }).run();
+    h.ctx.db.insert(usage).values({ taskId: id, sessionId: null, source: 'sdk', provider: 'anthropic', model: 'claude-opus-5-5', costUsd: 0.5 }).run();
+    const d = await detail(id);
+    expect(d.planner.costUsd).toBeCloseTo(0.75, 10);
+    expect(d.costUsd).toBeCloseTo(0.75, 10);
+  });
+
+  it('is stopped, cancelled or approved as the task moves on', async () => {
+    expect((await detail(planningTask({ plannerStatus: 'stopped' }))).planner.state).toBe('stopped');
+    expect((await detail(planningTask({ status: 'cancelled', plannerStatus: 'stopped' }))).planner.state).toBe('cancelled');
+    expect((await detail(planningTask({ status: 'running', plannerStatus: 'ready' }))).planner.state).toBe('approved');
+  });
+});
+
+describe('plan validation for the card', () => {
+  it('names the agents that can start, the models, no workers until P3, and the cap', async () => {
+    const id = planningTask();
+    const { planValidation } = await detail(id);
+    // local-helper has no Ollama model in a fresh harness, so it cannot start and is left out.
+    expect(planValidation).toEqual({
+      agents: [
+        { name: 'assistant', role: 'main' },
+        { name: 'coder', role: 'both' },
+        { name: 'orchestrator', role: 'main' },
+        { name: 'researcher', role: 'worker' },
+        { name: 'reviewer', role: 'worker' },
+        { name: 'writer', role: 'both' },
+      ],
+      modelIds: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+      maxWorkers: 0,
+      taskBudgetCapUsd: 2,
+    });
+    expect(h.ctx.agents.list().find((a) => a.name === 'local-helper')?.state).not.toBe('valid');
+  });
+});

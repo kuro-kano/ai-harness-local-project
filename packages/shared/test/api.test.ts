@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   ApprovalDecision,
+  ApprovePlanRequest,
   CreateTaskRequest,
+  HarnessMessageEvent,
   PendingApproval,
+  RevisePlanRequest,
   SessionEventsQuery,
   ValidateAgentRequest,
   agentState,
@@ -12,14 +15,61 @@ import {
 } from '../src/index.ts';
 
 describe('CreateTaskRequest', () => {
-  const body = { request: '  create hello.txt  ', workspaceId: 'w1', agent: 'coder' };
+  const body = { request: '  create hello.txt  ', workspaceId: 'w1' };
 
-  it('trims the request and leaves the budget to Settings when it is omitted', () => {
+  it('trims the request and leaves the budget, the effort and skipping to Settings and the Planner', () => {
     expect(CreateTaskRequest.parse(body)).toEqual({ ...body, request: 'create hello.txt' });
+    expect(CreateTaskRequest.parse({ ...body, plannerEffort: 'high', budgetUsd: 2 })).toMatchObject({ plannerEffort: 'high', budgetUsd: 2 });
   });
 
-  it.each([{ request: '   ' }, { agent: '../coder' }, { budgetUsd: 0 }, { model: 'claude-opus-5-5' }])('rejects %j', (patch) => {
+  it('takes an agent with skipPlanner, and only then', () => {
+    expect(CreateTaskRequest.parse({ ...body, skipPlanner: true, agent: 'coder' })).toMatchObject({ skipPlanner: true, agent: 'coder' });
+    expect(CreateTaskRequest.safeParse({ ...body, skipPlanner: true }).error?.issues).toMatchObject([{ path: ['agent'], message: 'agent is required with skipPlanner' }]);
+    expect(CreateTaskRequest.safeParse({ ...body, agent: 'coder' }).success).toBe(false);
+    expect(CreateTaskRequest.safeParse({ ...body, skipPlanner: false, agent: 'coder' }).success).toBe(false);
+  });
+
+  it.each([{ request: '   ' }, { skipPlanner: true, agent: '../coder' }, { budgetUsd: 0 }, { plannerEffort: 'max' }, { model: 'claude-opus-5-5' }])('rejects %j', (patch) => {
     expect(CreateTaskRequest.safeParse({ ...body, ...patch }).success).toBe(false);
+  });
+});
+
+describe('plan requests', () => {
+  const plan = {
+    title: 'Add a README',
+    summary_th: 'เขียน README',
+    mode: 'single',
+    main: { agent: 'writer', model: 'claude-sonnet-5-5', effort: 'medium', budget_usd: 1, prompt: 'Write it.' },
+    workers: [],
+    questions: [],
+    assumptions: [],
+  };
+
+  it('revises with feedback or answers, plus the edits made first', () => {
+    expect(RevisePlanRequest.parse({ feedback: ' shorter ' })).toEqual({ feedback: 'shorter' });
+    expect(RevisePlanRequest.parse({ answers: { 'Which?': ['A'] }, edited: plan })).toEqual({ answers: { 'Which?': ['A'] }, edited: plan });
+  });
+
+  it.each([{}, { edited: plan }, { answers: {} }, { answers: { 'Which?': [] } }, { feedback: '  ' }, { feedback: 'x', edited: { ...plan, extra: 1 } }])(
+    'refuses the revision %j',
+    (body) => {
+      expect(RevisePlanRequest.safeParse(body).success).toBe(false);
+    },
+  );
+
+  it('approves with or without edits', () => {
+    expect(ApprovePlanRequest.parse({})).toEqual({});
+    expect(ApprovePlanRequest.parse({ edited: plan })).toEqual({ edited: plan });
+    expect(ApprovePlanRequest.safeParse({ edited: { ...plan, title: undefined } }).success).toBe(false);
+  });
+});
+
+describe('harness.message', () => {
+  it('has the plan version when the message is the approved prompt', () => {
+    expect(HarnessMessageEvent.parse({ origin: 'plan', text: 'Do it.', planVersion: 2 })).toEqual({ origin: 'plan', text: 'Do it.', planVersion: 2 });
+    expect(HarnessMessageEvent.safeParse({ origin: 'plan', text: 'Do it.' }).success).toBe(false);
+    expect(HarnessMessageEvent.parse({ origin: 'user', text: 'hi' })).toEqual({ origin: 'user', text: 'hi' });
+    expect(HarnessMessageEvent.safeParse({ origin: 'agent', text: 'hi' }).success).toBe(false);
   });
 });
 

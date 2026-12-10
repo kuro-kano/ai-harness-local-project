@@ -20,7 +20,7 @@ export type ToolItem = Base & {
 };
 export type TranscriptItem =
   | ToolItem
-  | (Base & { kind: 'message'; origin: 'user' | 'harness'; text: string })
+  | (Base & { kind: 'message' } & HarnessMessageEvent)
   | (Base & { kind: 'text'; text: string })
   | (Base & { kind: 'error'; error: SessionError })
   | (Base & { kind: 'limited'; limit: SessionLimit })

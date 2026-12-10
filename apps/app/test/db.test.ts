@@ -5,7 +5,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SETTINGS_DEFAULTS, SETTING_KEYS } from '@harness/shared';
 import { MIGRATIONS_DIR, openDatabase } from '../src/db/client.ts';
-import { sessions, usage } from '../src/db/schema.ts';
+import { sessions, tasks, usage } from '../src/db/schema.ts';
 import { seedSettings } from '../src/db/seed.ts';
 import { DEFAULT_MODELS_FILE, ModelsService } from '../src/services/models.ts';
 import { SettingsService } from '../src/services/settings.ts';
@@ -14,7 +14,7 @@ import { silentLogger, tempDir } from './helpers.ts';
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** Entries in drizzle/meta/_journal.json. */
-const MIGRATIONS = 2;
+const MIGRATIONS = 3;
 
 const TABLES = [
   'approvals',
@@ -87,6 +87,34 @@ describe('database', () => {
     cleanups.push(() => sqlite.close());
     expect(db.select().from(usage).all()).toMatchObject([{ source: 'gateway', costUsd: 1 }]);
     expect(db.select({ config: sessions.configJson }).from(sessions).all()).toEqual([]);
+  });
+
+  it('migrates a Phase 1 database: its tasks skipped the Planner, and a Planner token is unique', () => {
+    const { dir, cleanup } = tempDir();
+    cleanups.push(cleanup);
+    const file = path.join(dir, 'harness.db');
+    const old = new Database(file);
+    const journal = JSON.parse(readFileSync(path.join(MIGRATIONS_DIR, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string; when: number }[] };
+    old.exec('create table __drizzle_migrations (id integer primary key, hash text not null, created_at numeric)');
+    for (const entry of journal.entries.slice(0, 2)) {
+      old.exec(readFileSync(path.join(MIGRATIONS_DIR, `${entry.tag}.sql`), 'utf8'));
+      old.prepare('insert into __drizzle_migrations (hash, created_at) values (?, ?)').run(entry.tag, entry.when);
+    }
+    old.exec("insert into workspaces (id, name) values ('w', 'shop')");
+    old.exec("insert into tasks (id, title, request, workspace_id, status, budget_cap_usd, planner_effort) values ('t1', 'Fix', 'Fix it', 'w', 'idle', 5, 'xhigh')");
+    old.close();
+
+    const { db, sqlite } = openDatabase(file);
+    cleanups.push(() => sqlite.close());
+    expect(db.select().from(tasks).all()).toMatchObject([
+      { id: 't1', plannerModel: null, plannerSdkSessionId: null, plannerTokenHash: null, plannerStatus: null, plannerErrorJson: null },
+    ]);
+    const insert = (id: string) =>
+      sqlite.exec(
+        `insert into tasks (id, title, request, workspace_id, status, budget_cap_usd, planner_effort, planner_token_hash) values ('${id}', 't', 'r', 'w', 'planning', 5, 'high', 'abc')`,
+      );
+    insert('t2');
+    expect(() => insert('t3')).toThrow(/UNIQUE constraint failed: tasks.planner_token_hash/);
   });
 
   it('seeds every default setting once and never overwrites', () => {

@@ -10,6 +10,8 @@ import {
   SessionStatus,
   TaskStatus,
 } from './enums.ts';
+import { Plan, PlanValidationContext } from './plan.ts';
+import { PlannerError, PlannerState } from './planner.ts';
 import { WorkspaceScanResult } from './rpc/methods.ts';
 import { SettingsSchema } from './settings.ts';
 import { WorkspaceName } from './workspace.ts';
@@ -186,18 +188,53 @@ export type ValidateAgentResponse = z.infer<typeof ValidateAgentResponse>;
 
 const MessageText = z.string().trim().min(1).max(100_000);
 
-/** Until P2 every task takes the skip-Planner path, so the agent is always chosen here. */
-export const CreateTaskRequest = z.strictObject({
-  request: MessageText,
-  workspaceId: z.string().min(1),
-  agent: AgentName,
-  /** Omitted: `budget.task_usd` from Settings. */
-  budgetUsd: z.number().positive().max(1000).optional(),
-});
+/**
+ * POST /api/tasks. Without `skipPlanner` the Planner drafts a plan first. With it the task starts
+ * at once on `agent`, which only the skip path takes.
+ */
+export const CreateTaskRequest = z
+  .strictObject({
+    request: MessageText,
+    workspaceId: z.string().min(1),
+    /** Omitted: `budget.task_usd` from Settings. */
+    budgetUsd: z.number().positive().max(1000).optional(),
+    skipPlanner: z.boolean().optional(),
+    /** Omitted: `planner.effort` from Settings. */
+    plannerEffort: PlannerEffort.optional(),
+    agent: AgentName.optional(),
+  })
+  .superRefine((body, ctx) => {
+    if (body.skipPlanner === true && body.agent === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['agent'], message: 'agent is required with skipPlanner' });
+    }
+    if (body.skipPlanner !== true && body.agent !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['agent'], message: 'agent is only used with skipPlanner; the Planner picks the agents' });
+    }
+  });
 export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
 
-export const CreateTaskResponse = z.object({ taskId: z.string(), sessionId: z.string() });
+/** `sessionId` is the main session on the skip path, null while the Planner drafts. */
+export const CreateTaskResponse = z.object({ taskId: z.string(), sessionId: z.string().nullable() });
 export type CreateTaskResponse = z.infer<typeof CreateTaskResponse>;
+
+/** Question text to the chosen labels or typed text; more than one only for multi-select. */
+export const PlanAnswers = z.record(z.string(), z.array(z.string().trim().min(1).max(4000)).min(1));
+export type PlanAnswers = z.infer<typeof PlanAnswers>;
+
+/** POST /api/plans/:id/revise: feedback, answers or both, plus the edits made in the card first. */
+export const RevisePlanRequest = z
+  .strictObject({ feedback: MessageText.optional(), answers: PlanAnswers.optional(), edited: Plan.optional() })
+  .refine((body) => body.feedback !== undefined || Object.keys(body.answers ?? {}).length > 0, {
+    message: 'feedback or answers is required',
+  });
+export type RevisePlanRequest = z.infer<typeof RevisePlanRequest>;
+
+/** POST /api/plans/:id/approve. `edited`: the plan as changed in the card. */
+export const ApprovePlanRequest = z.strictObject({ edited: Plan.optional() });
+export type ApprovePlanRequest = z.infer<typeof ApprovePlanRequest>;
+
+export const ApprovePlanResponse = z.object({ sessionId: z.string() });
+export type ApprovePlanResponse = z.infer<typeof ApprovePlanResponse>;
 
 export const SendMessageRequest = z.strictObject({ text: MessageText });
 export type SendMessageRequest = z.infer<typeof SendMessageRequest>;
@@ -225,7 +262,15 @@ export const HARNESS_EVENT = {
   /** The session went to `limited`. */
   limited: 'harness.limited',
 } as const;
-export const HarnessMessageEvent = z.object({ text: z.string(), origin: z.enum(['user', 'harness']) });
+/**
+ * `plan`: the approved prompt of plan v`planVersion`, main's first message. It counts as the
+ * user's, so Resume after a failed start sends it again.
+ */
+export const HarnessMessageEvent = z.discriminatedUnion('origin', [
+  z.object({ origin: z.literal('user'), text: z.string() }),
+  z.object({ origin: z.literal('harness'), text: z.string() }),
+  z.object({ origin: z.literal('plan'), text: z.string(), planVersion: z.number().int().positive() }),
+]);
 export type HarnessMessageEvent = z.infer<typeof HarnessMessageEvent>;
 export const HarnessNotRunEvent = z.object({ toolUseId: z.string(), toolName: z.string() });
 export type HarnessNotRunEvent = z.infer<typeof HarnessNotRunEvent>;
@@ -271,8 +316,8 @@ export const TaskListItem = z.object({
   status: TaskStatus,
   createdAt: z.number(),
   workspaceName: z.string().nullable(),
-  /** planning with a proposed plan means the plan waits for the user (blue lamp). */
-  hasProposedPlan: z.boolean(),
+  /** The lamp of a planning task follows its Planner. */
+  plannerState: PlannerState,
   /** The lamp of a task with nothing at work follows its main session. Null before there is one. */
   mainStatus: SessionStatus.nullable(),
   activeSessions: z.number().int(),
@@ -301,6 +346,40 @@ export const SessionDto = z.object({
 });
 export type SessionDto = z.infer<typeof SessionDto>;
 
+export const PlannerDto = z.object({
+  state: PlannerState,
+  /** Null when the Planner was skipped. */
+  model: z.string().nullable(),
+  effort: PlannerEffort,
+  /** When the latest message to the Planner was sent. Null before the first. */
+  startedAt: z.number().nullable(),
+  /** Why the latest draft failed; null unless `planner_status` is `failed`. */
+  error: PlannerError.nullable(),
+  /** Usage of the task without a session: the Planner's drafts. */
+  costUsd: z.number(),
+});
+export type PlannerDto = z.infer<typeof PlannerDto>;
+
+export const PlanVersionDto = z.object({
+  id: z.string(),
+  version: z.number().int(),
+  status: PlanStatus,
+  createdAt: z.number(),
+  plan: Plan,
+  /** The plan as approved with the card's edits; null when nothing was changed. */
+  edited: Plan.nullable(),
+  /** validatePlan against the agents, models and cap of now. Only for the proposed plan; empty for others. */
+  warnings: z.array(z.string()),
+  /** What was sent that led to this version: the request for the first draft, then the revise message. */
+  message: z.string().nullable(),
+  /** From the usage rows of its draft. Null without a draft (the skip path). */
+  costUsd: z.number().nullable(),
+  durationMs: z.number().nullable(),
+  /** cache read ÷ (input + cache read + cache write), null without tokens. */
+  cacheHitRate: z.number().nullable(),
+});
+export type PlanVersionDto = z.infer<typeof PlanVersionDto>;
+
 export const TaskDetail = z.object({
   task: z.object({
     id: z.string(),
@@ -308,16 +387,17 @@ export const TaskDetail = z.object({
     request: z.string(),
     status: TaskStatus,
     budgetCapUsd: z.number(),
-    plannerEffort: PlannerEffort,
     createdAt: z.number(),
     workspace: z.object({ id: z.string(), name: z.string() }).nullable(),
   }),
   sessions: z.array(SessionDto),
   /** Oldest first. */
   pendingApprovals: z.array(PendingApproval),
-  plan: z
-    .object({ id: z.string(), version: z.number().int(), status: PlanStatus, createdAt: z.number() })
-    .nullable(),
+  planner: PlannerDto,
+  /** Every version, newest first. */
+  plans: z.array(PlanVersionDto),
+  /** What the Plan card checks its inline edits against, with validatePlan. */
+  planValidation: PlanValidationContext,
   costUsd: z.number(),
 });
 export type TaskDetail = z.infer<typeof TaskDetail>;

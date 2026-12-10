@@ -1,21 +1,45 @@
-import { asc, desc, eq, sql } from 'drizzle-orm';
-import { HARNESS_EVENT, SessionError, SessionLimit } from '@harness/shared';
-import type { SessionDto, SessionStatus, TaskDetail, TaskListItem } from '@harness/shared';
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
+import { HARNESS_EVENT, PLANNER_MAX_WORKERS, PlannerError, SessionError, SessionLimit, plannerStateOf, validatePlan } from '@harness/shared';
+import type { PlanValidationContext, PlanVersionDto, PlannerDto, SessionDto, SessionStatus, TaskDetail, TaskListItem } from '@harness/shared';
+import type { AgentsService } from '../agents/service.ts';
 import type { Db } from '../db/client.ts';
-import { plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
+import { plannerTurns, plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
 import type { ApprovalsService } from './approvals.ts';
+import type { ModelsService } from './models.ts';
 import type { SessionEventsService } from './session-events.ts';
+
+export type TasksServiceDeps = {
+  db: Db;
+  approvals: Pick<ApprovalsService, 'pendingForTask'>;
+  events: Pick<SessionEventsService, 'last'>;
+  agents: Pick<AgentsService, 'ready'>;
+  models: Pick<ModelsService, 'load'>;
+};
 
 /** Read side of tasks for the rail and the Task view. SessionManager creates and changes them. */
 export class TasksService {
   readonly #db: Db;
-  readonly #approvals: Pick<ApprovalsService, 'pendingForTask'>;
-  readonly #events: Pick<SessionEventsService, 'last'>;
+  readonly #deps: TasksServiceDeps;
 
-  constructor(db: Db, approvals: Pick<ApprovalsService, 'pendingForTask'>, events: Pick<SessionEventsService, 'last'>) {
-    this.#db = db;
-    this.#approvals = approvals;
-    this.#events = events;
+  constructor(deps: TasksServiceDeps) {
+    this.#db = deps.db;
+    this.#deps = deps;
+  }
+
+  /** What a plan of a task with this cap is checked against now (DESIGN.md "Plan"). */
+  planValidation(taskBudgetCapUsd: number): PlanValidationContext {
+    let modelIds: string[] = [];
+    try {
+      modelIds = this.#deps.models.load().models.map((m) => m.id);
+    } catch {
+      // A broken models.yaml: every model is unknown, as the Agents page says too.
+    }
+    return {
+      agents: this.#deps.agents.ready().map(({ name, frontmatter }) => ({ name, role: frontmatter.role })),
+      modelIds,
+      maxWorkers: PLANNER_MAX_WORKERS,
+      taskBudgetCapUsd,
+    };
   }
 
   list(limit = 100): TaskListItem[] {
@@ -27,6 +51,7 @@ export class TasksService {
         createdAt: tasks.createdAt,
         budgetCapUsd: tasks.budgetCapUsd,
         workspaceName: workspaces.name,
+        plannerStatus: tasks.plannerStatus,
         hasProposedPlan: sql<number>`exists (select 1 from ${plans} where ${plans.taskId} = ${tasks.id} and ${plans.status} = 'proposed')`,
         mainStatus: sql<SessionStatus | null>`(select ${sessions.status} from ${sessions} where ${sessions.taskId} = ${tasks.id} and ${sessions.role} = 'main' order by ${sessions.createdAt} limit 1)`,
         activeSessions: sql<number>`(select count(*) from ${sessions} where ${sessions.taskId} = ${tasks.id} and ${sessions.status} in ('running', 'waiting'))`,
@@ -37,7 +62,11 @@ export class TasksService {
       .orderBy(desc(tasks.createdAt))
       .limit(limit)
       .all();
-    return rows.map((r) => ({ ...r, hasProposedPlan: Boolean(r.hasProposedPlan), activeSessions: Number(r.activeSessions) }));
+    return rows.map(({ plannerStatus, hasProposedPlan, ...r }) => ({
+      ...r,
+      plannerState: plannerStateOf(r.status, plannerStatus, Boolean(hasProposedPlan)),
+      activeSessions: Number(r.activeSessions),
+    }));
   }
 
   get(id: string): TaskDetail | null {
@@ -79,13 +108,26 @@ export class TasksService {
       limit: s.status === 'limited' ? this.#limit(s.id) : null,
     }));
 
-    const plan = this.#db
-      .select({ id: plans.id, version: plans.version, status: plans.status, createdAt: plans.createdAt })
-      .from(plans)
-      .where(eq(plans.taskId, id))
-      .orderBy(desc(plans.version))
-      .limit(1)
-      .get();
+    const t = task.task;
+    const planValidation = this.planValidation(t.budgetCapUsd);
+    const planRows = this.#db.select().from(plans).where(eq(plans.taskId, id)).orderBy(desc(plans.version)).all();
+    const planDtos = planRows.map(
+      (p): PlanVersionDto => ({
+        id: p.id,
+        version: p.version,
+        status: p.status,
+        createdAt: p.createdAt,
+        plan: p.json,
+        edited: p.editedJson,
+        // Worked out on every read, against the agents and models of now. Only a proposed plan can still change.
+        warnings: p.status === 'proposed' ? validatePlan(p.json, planValidation) : [],
+        // Filled from planner_turns and usage once the Planner writes them (P2 step 4).
+        message: null,
+        costUsd: null,
+        durationMs: null,
+        cacheHitRate: null,
+      }),
+    );
 
     const total = this.#db
       .select({ cost: sql<number>`coalesce(sum(${usage.costUsd}), 0)` })
@@ -93,7 +135,6 @@ export class TasksService {
       .where(eq(usage.taskId, id))
       .get();
 
-    const t = task.task;
     return {
       task: {
         id: t.id,
@@ -101,22 +142,45 @@ export class TasksService {
         request: t.request,
         status: t.status,
         budgetCapUsd: t.budgetCapUsd,
-        plannerEffort: t.plannerEffort,
         createdAt: t.createdAt,
         workspace: task.workspace?.id ? { id: task.workspace.id, name: task.workspace.name } : null,
       },
       sessions: sessionDtos,
-      pendingApprovals: this.#approvals.pendingForTask(id),
-      plan: plan ?? null,
+      pendingApprovals: this.#deps.approvals.pendingForTask(id),
+      planner: this.#planner(t, planRows.some((p) => p.status === 'proposed')),
+      plans: planDtos,
+      planValidation,
       costUsd: total?.cost ?? 0,
     };
   }
 
+  #planner(t: typeof tasks.$inferSelect, hasProposedPlan: boolean): PlannerDto {
+    const startedAt = this.#db
+      .select({ at: sql<number | null>`max(${plannerTurns.createdAt})` })
+      .from(plannerTurns)
+      .where(and(eq(plannerTurns.taskId, t.id), eq(plannerTurns.role, 'user')))
+      .get();
+    // Usage without a session belongs to the Planner (local jobs that name a task come in P4).
+    const cost = this.#db
+      .select({ cost: sql<number>`coalesce(sum(${usage.costUsd}), 0)` })
+      .from(usage)
+      .where(and(eq(usage.taskId, t.id), isNull(usage.sessionId)))
+      .get();
+    return {
+      state: plannerStateOf(t.status, t.plannerStatus, hasProposedPlan),
+      model: t.plannerModel,
+      effort: t.plannerEffort,
+      startedAt: startedAt?.at ?? null,
+      error: t.plannerStatus === 'failed' ? (PlannerError.safeParse(t.plannerErrorJson).data ?? null) : null,
+      costUsd: cost?.cost ?? 0,
+    };
+  }
+
   #lastError(sessionId: string): SessionError | null {
-    return SessionError.safeParse(this.#events.last(sessionId, HARNESS_EVENT.error)?.payload).data ?? null;
+    return SessionError.safeParse(this.#deps.events.last(sessionId, HARNESS_EVENT.error)?.payload).data ?? null;
   }
 
   #limit(sessionId: string): SessionLimit | null {
-    return SessionLimit.safeParse(this.#events.last(sessionId, HARNESS_EVENT.limited)?.payload).data ?? null;
+    return SessionLimit.safeParse(this.#deps.events.last(sessionId, HARNESS_EVENT.limited)?.payload).data ?? null;
   }
 }

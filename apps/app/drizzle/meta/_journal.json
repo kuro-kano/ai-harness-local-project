@@ -15,6 +15,13 @@
       "when": 1796617582968,
       "tag": "0001_usage_source_config_json",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796922295198,
+      "tag": "0002_planner",
+      "breakpoints": true
     }
   ]
 }

@@ -50,6 +50,27 @@ beforeEach(() => {
 });
 
 describe('live transcript', () => {
+  it('labels the approved prompt with the version of its plan', async () => {
+    const { transcript } = await openTask([event(1, 'harness.message', { text: 'Write the README.', origin: 'plan', planVersion: 2 })]);
+    expect(await transcript.findByText('Write the README.')).toBeInTheDocument();
+    expect(transcript.getByText('prompt จากแผน v2')).toBeInTheDocument();
+    expect(transcript.queryByText('คุณ')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['drafting', 'กำลังร่างแผน', 'run'],
+    ['waiting', 'รอคุณยืนยัน', 'need'],
+    ['stopped', 'หยุดแล้ว', 'hold'],
+    ['failed', 'ผิดพลาด', 'err'],
+    ['skipped', 'ข้าม Planner', 'done'],
+  ] as const)('shows a %s Planner in the session line', async (state, text, lamp) => {
+    const detail = taskDetail();
+    await openTask([], { 'GET /tasks/t1': () => ({ ...detail, planner: { ...detail.planner, state } }) });
+    const node = screen.getByRole('button', { name: /Planner/ });
+    expect(node).toHaveTextContent(text);
+    expect(node.querySelector('[data-lamp]')).toHaveAttribute('data-lamp', lamp);
+  });
+
   it('reads all pages of the history, then shows streamed text once', async () => {
     const { transcript, fetches } = await openTask([event(1, 'harness.message', { text: 'hi there', origin: 'user' }), said(2, 'two'), said(3, 'three')]);
     expect(await transcript.findByText('three')).toBeInTheDocument();

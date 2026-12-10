@@ -1,6 +1,5 @@
 import { z } from 'zod';
-import { Effort } from './enums.ts';
-import type { AgentRole } from './enums.ts';
+import { AgentRole, Effort } from './enums.ts';
 
 /**
  * Plan, as the Planner returns it through structured outputs.
@@ -41,8 +40,19 @@ export const PlanQuestion = z.strictObject({
   question: z.string(),
   multi_select: z.boolean(),
   options: z.array(PlanQuestionOption),
+  /** The label of the option this plan already uses if the user does not answer. */
+  assumed: z.string(),
 });
 export type PlanQuestion = z.infer<typeof PlanQuestion>;
+
+/**
+ * The option `assumed` names, or null when it matches no label exactly. A soft check (DESIGN.md
+ * "Plan"): the card then has no "ถ้าไม่ตอบ แผนนี้ใช้ …" line for the question, and it is not a
+ * validation error.
+ */
+export function assumedOption(question: PlanQuestion): z.infer<typeof PlanQuestionOption> | null {
+  return question.options.find((o) => o.label === question.assumed) ?? null;
+}
 
 export const Plan = z.strictObject({
   title: z.string(),
@@ -73,12 +83,17 @@ export function planJsonSchema(schema: typeof Plan | typeof SinglePlan = SingleP
 
 export const PLAN_TITLE_MAX = 60;
 
-export type PlanValidationContext = {
-  agents: ReadonlyArray<{ name: string; role: AgentRole }>;
-  modelIds: ReadonlyArray<string>;
-  maxWorkers: number;
-  taskBudgetCapUsd: number;
-};
+/** Workers a plan may have until Phase 3, where `workers.max_per_plan` takes over. */
+export const PLANNER_MAX_WORKERS = 0;
+
+/** What validatePlan checks a plan against. The Task view gets it too, to check inline edits. */
+export const PlanValidationContext = z.object({
+  agents: z.array(z.object({ name: z.string(), role: AgentRole })),
+  modelIds: z.array(z.string()),
+  maxWorkers: z.number().int().nonnegative(),
+  taskBudgetCapUsd: z.number(),
+});
+export type PlanValidationContext = z.infer<typeof PlanValidationContext>;
 
 /**
  * The checks DESIGN.md "Plan" lists for after the Planner answers. Returns readable

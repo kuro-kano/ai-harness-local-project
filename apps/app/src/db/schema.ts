@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
-import type { Plan, SessionConfigSnapshot } from '@harness/shared';
+import type { Plan, PlannerError, SessionConfigSnapshot } from '@harness/shared';
 
 /**
  * Every table in DESIGN.md "Data model & interfaces". Times are epoch milliseconds.
@@ -32,6 +32,16 @@ export const tasks = sqliteTable(
     status: text('status', { enum: ['planning', 'running', 'waiting', 'idle', 'done', 'cancelled'] }).notNull(),
     budgetCapUsd: real('budget_cap_usd').notNull(),
     plannerEffort: text('planner_effort', { enum: ['xhigh', 'high'] }).notNull(),
+    /** A copy of `planner.model` taken when the task was created, so revisions keep one model and cache. Null when skipped. */
+    plannerModel: text('planner_model'),
+    /** The Planner's SDK session, which revisions resume. */
+    plannerSdkSessionId: text('planner_sdk_session_id'),
+    /** SHA-256 (hex) of the Planner's gateway token while its process is open (DESIGN.md "อายุของ token"). */
+    plannerTokenHash: text('planner_token_hash').unique(),
+    /** How the latest draft went. Null = the Planner was skipped. */
+    plannerStatus: text('planner_status', { enum: ['drafting', 'ready', 'stopped', 'failed'] }),
+    /** Why the latest draft failed (PlannerError). */
+    plannerErrorJson: text('planner_error_json', { mode: 'json' }).$type<PlannerError>(),
     createdAt: integer('created_at').notNull().default(now),
   },
   (t) => [index('tasks_created_at_idx').on(t.createdAt)],

@@ -16,7 +16,7 @@ const task = (overrides: Partial<TaskListItem>): TaskListItem => ({
   status: 'running',
   createdAt: 0,
   workspaceName: 'demo',
-  hasProposedPlan: false,
+  plannerState: 'approved',
   mainStatus: 'running',
   activeSessions: 2,
   costUsd: 0.4,
@@ -41,12 +41,12 @@ describe('status lamps', () => {
   });
 
   it('writes a status line for each task status', () => {
-    expect(taskStatusText(task({ status: 'planning', hasProposedPlan: true }))).toBe('รอคุณยืนยันแผน');
-    expect(taskStatusText(task({ status: 'planning' }))).toBe('Planner กำลังร่างแผน');
+    expect(taskStatusText(task({ status: 'planning', plannerState: 'waiting' }))).toBe('รอคุณยืนยันแผน');
+    expect(taskStatusText(task({ status: 'planning', plannerState: 'drafting' }))).toBe('Planner กำลังร่างแผน');
     expect(taskStatusText(task({ status: 'running' }))).toBe('ทำงานอยู่ 2 session');
     expect(taskStatusText(task({ status: 'done' }))).toBe('เสร็จแล้ว');
-    expect(taskLamp('planning', true, null)).toBe('need');
-    expect(taskLamp('planning', false, null)).toBe('run');
+    expect(taskLamp('planning', 'waiting', null)).toBe('need');
+    expect(taskLamp('planning', 'drafting', null)).toBe('run');
   });
 
   it('says how the main session ended when nothing is at work', () => {

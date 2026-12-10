@@ -60,7 +60,7 @@ function addWorkspace(name = `ws-${newId().slice(-8)}`): string {
   return id;
 }
 async function createTask(overrides: object = {}): Promise<Ids> {
-  const res = await post('/tasks', { request: 'Fix the bug', workspaceId: addWorkspace(), agent: 'coder', ...overrides });
+  const res = await post('/tasks', { request: 'Fix the bug', workspaceId: addWorkspace(), skipPlanner: true, agent: 'coder', ...overrides });
   expect(res.status).toBe(201);
   return res.body as Ids;
 }
@@ -124,18 +124,20 @@ describe('creating a task', () => {
   it('stores the task, an approved plan v1 and the first message, and starts the session on the plan', async () => {
     await boot({}, { claudeMd: 'Use tabs.' });
     const workspaceId = addWorkspace('shop');
-    const { taskId, sessionId } = await createTask({ workspaceId, request: `${'ก'.repeat(70)}\nsecond line` });
+    const { taskId, sessionId } = await createTask({ workspaceId, request: `${'ก'.repeat(90)}\nsecond line` });
 
     const [config] = starts();
     expect(config).toMatchObject({ sessionId, auth: 'plan', model: row(sessionId).model, cwd: '/workspaces/shop', idleTimeoutMs: 600_000, permissionMode: 'acceptEdits' });
     expect(config!.env).toEqual({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' });
     expect(config).not.toHaveProperty('resume');
     expect(JSON.stringify(config!.systemPrompt)).toContain('Use tabs.');
-    expect(messages()).toEqual([`${'ก'.repeat(70)}\nsecond line`]);
+    expect(messages()).toEqual([`${'ก'.repeat(90)}\nsecond line`]);
 
     const detail = await get<TaskDetail>(`/tasks/${taskId}`);
-    expect(detail.task).toMatchObject({ title: 'ก'.repeat(60), status: 'running', budgetCapUsd: 5 });
-    expect(detail.plan).toMatchObject({ version: 1, status: 'approved' });
+    // The interim title is the first line cut at 80, as on the Planner path; a plan's title stays within 60.
+    expect(detail.task).toMatchObject({ title: 'ก'.repeat(80), status: 'running', budgetCapUsd: 5 });
+    expect(detail.planner).toEqual({ state: 'skipped', model: null, effort: 'xhigh', startedAt: null, error: null, costUsd: 0 });
+    expect(detail.plans).toMatchObject([{ version: 1, status: 'approved', plan: { title: 'ก'.repeat(60) }, edited: null, warnings: [], message: null, costUsd: null }]);
     expect(detail.sessions).toMatchObject([{ id: sessionId, role: 'main', key: 'main', agent: 'coder', status: 'running', budgetUsd: 5, lastError: null }]);
     expect(h.ctx.db.select().from(plans).get()!.json).toMatchObject({ mode: 'single', main: { agent: 'coder', budget_usd: 5 }, workers: [] });
     expect(stored(sessionId)).toMatchObject([{ seq: 1, type: 'harness.message', payloadJson: { origin: 'user' } }]);
@@ -157,7 +159,7 @@ describe('creating a task', () => {
   it('writes nothing when it cannot start', async () => {
     h = await startHarness();
     cookie = await login(h);
-    const body = { request: 'x', workspaceId: addWorkspace(), agent: 'coder' };
+    const body = { request: 'x', workspaceId: addWorkspace(), skipPlanner: true, agent: 'coder' };
     expect(await post('/tasks', body)).toMatchObject({ status: 503, code: 'runner_offline' });
     runner = await connectRunner(h);
     expect(await post('/tasks', { ...body, workspaceId: 'nope' })).toMatchObject({ status: 404, code: 'workspace_not_found' });
@@ -170,12 +172,29 @@ describe('creating a task', () => {
     expect(runner.calls).toEqual([]);
   });
 
+  it('answers planner_not_ready until the Planner is built (P2 step 4), and writes nothing', async () => {
+    await boot();
+    const workspaceId = addWorkspace();
+    for (const body of [{ request: 'x', workspaceId }, { request: 'x', workspaceId, skipPlanner: false, plannerEffort: 'high' }]) {
+      expect(await post('/tasks', body)).toMatchObject({ status: 400, code: 'planner_not_ready' });
+    }
+    expect(await post('/tasks', { request: 'x', workspaceId, agent: 'coder' })).toMatchObject({ status: 400, code: 'invalid_request' });
+    expect(h.ctx.db.select().from(tasks).all()).toEqual([]);
+    expect(runner.calls).toEqual([]);
+  });
+
+  it('keeps the Planner effort asked for, though the Planner was skipped', async () => {
+    await boot();
+    const { taskId } = await createTask({ plannerEffort: 'high' });
+    expect((await get<TaskDetail>(`/tasks/${taskId}`)).planner).toMatchObject({ state: 'skipped', effort: 'high' });
+  });
+
   it('writes no task when the folder of the workspace is gone', async () => {
     const gone = () => {
       throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'gone');
     };
     await boot({}, { workspaceScan: gone });
-    expect(await post('/tasks', { request: 'x', workspaceId: addWorkspace(), agent: 'coder' })).toMatchObject({ status: 404, code: 'workspace_folder_missing' });
+    expect(await post('/tasks', { request: 'x', workspaceId: addWorkspace(), skipPlanner: true, agent: 'coder' })).toMatchObject({ status: 404, code: 'workspace_folder_missing' });
     expect(h.ctx.db.select().from(tasks).all()).toEqual([]);
     expect(runner.calls).toEqual([]);
   });
@@ -255,11 +274,11 @@ describe('a turn', () => {
 
   it('gives the rail the status of each task\'s own main session', async () => {
     const other = await createTask();
-    const list = async () => Object.fromEntries((await get<{ tasks: TaskListItem[] }>('/tasks')).tasks.map((t) => [t.id, [t.status, t.mainStatus]]));
+    const list = async () => Object.fromEntries((await get<{ tasks: TaskListItem[] }>('/tasks')).tasks.map((t) => [t.id, [t.status, t.mainStatus, t.plannerState]]));
     await play(ids.sessionId, INIT, apiError(529, 'Overloaded'));
-    expect(await list()).toEqual({ [ids.taskId]: ['idle', 'error'], [other.taskId]: ['running', 'running'] });
+    expect(await list()).toEqual({ [ids.taskId]: ['idle', 'error', 'skipped'], [other.taskId]: ['running', 'running', 'skipped'] });
     await post(`/tasks/${other.taskId}/stop`);
-    expect(await list()).toEqual({ [ids.taskId]: ['idle', 'error'], [other.taskId]: ['idle', 'interrupted'] });
+    expect(await list()).toEqual({ [ids.taskId]: ['idle', 'error', 'skipped'], [other.taskId]: ['idle', 'interrupted', 'skipped'] });
   });
 
   it('reports a crash in the middle of a turn, and not one between turns', async () => {

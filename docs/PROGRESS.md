@@ -23,11 +23,11 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] Pick the P2 variant of the schema (`maxItems: 0`, or `mode` const `single` without `workers`) from the results: `maxItems: 0` (`SinglePlan`)
   - [x] New rows in DESIGN.md's SDK table (18 to 22)
   - [x] Stop point: not reached. The CLI sends no `tool_choice` and no `output_config.format` to Opus, and the tool works with `tools: []`
-- [ ] Step 2. Contracts and migration 0002
-  - [ ] Shared: `PlanQuestion.assumed` and `assumedOption()`; `PlannerState`, planner errors, API and DTO changes; `harness.message` origin `plan`; `taskLamp()` reads `plannerState`; `diffPlans()` and a line diff
-  - [ ] App: migration `0002` (drizzle-kit) and `db/schema.ts`
-  - [ ] Callers updated; New task sends `skipPlanner: true`; until step 4, `skipPlanner: false` gets 400 `planner_not_ready`
-  - [ ] Decided by the user 2026-12-10: one shared helper makes the title from the request's first line, cut at 80 characters, for both paths (the skip path was 60). DESIGN.md "วางแผน" item 7 changes with it.
+- [x] Step 2. Contracts and migration 0002
+  - [x] Shared: `PlanQuestion.assumed` and `assumedOption()`; `PlannerState`, planner errors, API and DTO changes; `harness.message` origin `plan`; `taskLamp()` reads `plannerState`; `diffPlans()` and a line diff
+  - [x] App: migration `0002` (drizzle-kit) and `db/schema.ts`
+  - [x] Callers updated; New task sends `skipPlanner: true`; until step 4, `skipPlanner: false` gets 400 `planner_not_ready`
+  - [x] Decided by the user 2026-12-10: one shared helper makes the title from the request's first line, cut at 80 characters, for both paths (the skip path was 60). DESIGN.md "วางแผน" item 7 changes with it.
 - [ ] Step 3. Planner input
   - [ ] `apps/app/assets/prompts/planner.md`, loaded at start-up
   - [ ] `apps/app/src/planner/input.ts`: `buildPlannerInput()` and the revision messages, as pure functions, with tests
@@ -35,6 +35,8 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [ ] `apps/app/src/planner/service.ts` and the traffic router for `planner-` ids, wired in `harness.ts` and `context.ts`
   - [ ] New task with the Planner (the title is the request's first line cut at 80 characters, then the latest plan's `title` while planning); events (ledger, plan limits, health, unexpected tools); parse, validate, store or retry once; failures
   - [ ] Idle timeout, reopening with resume (also after an auth mode change), replay from `planner_turns` when resume fails, hello reconciliation, the cap check before each draft, Stop task
+  - [ ] The interim title with `titleFromRequest()`, and `clipPlanTitle()` on every plan before it is validated (step 2 made both)
+  - [ ] `TasksService.get`: fill `PlanVersionDto.message`, `costUsd`, `durationMs` and `cacheHitRate` from `planner_turns` and `usage` (step 2 returns null for them). Check `planner.startedAt` (the latest user turn) against how Retry writes its turn.
   - [ ] The Planner token: set at start, cleared when the process ends and at hello; the gateway looks it up after sessions and refuses it unless the task is `planning`
   - [ ] A fresh Planner token, its hash stored before `session.start`, on every path that opens the process: first draft, revise after the idle timeout, Retry, the replay from `planner_turns`. A test for each.
   - [ ] `session-files.ts`: the Bash check refuses `/sessions/planner-<uuid>`
@@ -44,12 +46,19 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
     - [ ] The gateway accepts a session token only while its process is open and its status is `running`, `waiting` or `idle`; otherwise 403 `permission_error`. An unknown token stays 401. Both with `x-should-retry: false`.
     - [ ] Every path that opens a session's process again issues a fresh token and stores its hash before `session.start`: first start, a message after the idle timeout, Resume, the automatic resume after a limit reset, reopening after an auth mode change. A test for each, so that the first call after a resume is not refused.
     - [ ] A warning in the log for every 403 the gateway gives a known token (also the subscription-mode 403), with the session or task and the reason.
+  - [ ] **Claude Code's session-naming call, its own commit** (separate from the session-token fix; decided by the user 2026-12-10; DESIGN.md "ความต่างของ SDK" row 19 and "ข้อจำกัดที่รู้แล้ว"):
+    - [ ] First check the bundled CLI 2.1.337 for a setting or env var that turns the naming call off entirely. The harness names tasks itself, so if one exists, use it instead of redirecting the call.
+    - [ ] Otherwise set `ANTHROPIC_DEFAULT_HAIKU_MODEL` only for sessions whose provider is Anthropic. Check where the background call goes for Ollama sessions today and keep it local: an Ollama session's messages never go to Anthropic.
+    - [ ] Take the small model's id from `models.yaml`, not a hard-coded string.
+    - [ ] The gateway accepts that model for a session's token and for the Planner's token, and records its usage against the task. A test for it.
+    - [ ] DESIGN.md: row 19 and the known limit say what was done.
 - [ ] Step 5. Revise, approve, cancel, retry
   - [ ] `apps/app/src/routes/plans.ts` and the task routes; `SessionManager.startMain(task, plan)` for Confirm and the skip path; `buildSnapshot()` overrides
   - [ ] Confirm and Cancel clear `tasks.planner_token_hash`
   - [ ] Confirm sets the task's title from the approved plan, including an inline edit of the title (not from whatever plan is latest)
   - [ ] Tests: revise with inline edits, approve with edits, `planner_busy` and `plan_superseded` for both, `plan_invalid`, Cancel during a draft with the late result dropped, the Planner token refused after Confirm and after Cancel, skip-Planner unchanged, the first message after a failed start
 - [ ] Step 6. UI: New task and the Planner node
+  - [ ] Rail text for `stopped` and `failed` (step 2 left the generic "ถูกขัดจังหวะ" and "ผิดพลาด"); the session line's Planner text per state is a first version from step 2
 - [ ] Step 7. UI: Plan card
   - [ ] The title is editable inline (at most 60 characters), like the other fields
 - [ ] Step 8. UI: plan history and diff
@@ -64,9 +73,9 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- In progress: none. Step 1 is done and committed.
-- Next: step 2, contracts and migration 0002 (with the shared 80-character title helper).
-- Open question for the user: set `ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5` for Claude sessions through the gateway (see step 1 in the log).
+- In progress: none. Step 2 is done and committed.
+- Next: step 3, Planner input (`apps/app/assets/prompts/planner.md` and `apps/app/src/planner/input.ts`).
+- Decided by the user 2026-12-10, after step 1: fix Claude Code's session-naming call in step 4, as its own commit (see step 4 above and step 1 in the log).
 
 ## Stop points
 
@@ -76,6 +85,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Notes for later phases
 
+- P4, local jobs: `planner.costUsd` in the Task view sums the task's usage rows without a session. A local job that names a task (P4) would be counted there too; give it its own marker then.
 - P3: lift the P2 limits (workers in the Planner's schema, the input line "orchestration is not available yet", `maxWorkers`, Confirm with workers). Step 1's measurement says whether `workers.max_per_plan` can go into the schema.
 - P3: a running Planner does not count toward `sessions.max_concurrent` (DESIGN.md "Planner", P3 prompt).
 - P3 and again P5, the reviewer's `npm test`: revisit the approval on every run (DESIGN.md "`npm test` ของ `reviewer`" and both prompts).
@@ -117,3 +127,20 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - Decisions made on the way:
   - The P2 variant keeps `mode` as an enum: a plan with `mode: "orchestrated"` and no workers is caught by `validatePlan()` and goes back once, as the plan says.
   - The fake API needed no new behaviour: `CALL {"name":"StructuredOutput",…}` answers through the tool like any other.
+- After the commit, the user decided on the naming call: fix it in step 4 as its own commit, separate from the session-token fix. Turn the call off if the CLI has a setting for that; otherwise set `ANTHROPIC_DEFAULT_HAIKU_MODEL` for Anthropic sessions only, from `models.yaml`, keep Ollama sessions local, and test that the gateway accepts and records the call. Not yet in DESIGN.md (row 19 still says it waits for the user).
+
+### Step 2
+- Files, shared: `src/plan.ts` (`PlanQuestion.assumed`, `assumedOption()`, `PlanValidationContext` as a Zod schema, `PLANNER_MAX_WORKERS`), `src/title.ts` (new: `REQUEST_TITLE_MAX` 80, `clipText()`, `titleFromRequest()`, `clipPlanTitle()`), `src/plan-diff.ts` (new: `diffPlans()`), `src/line-diff.ts` (new: `diffLines()`), `src/planner.ts` (new: `PlannerState`, `PlannerErrorCode`, `PlannerError`, `plannerStateOf()`), `src/enums.ts` (`PlannerStatus`), `src/status.ts` (`plannerLamp()`, `taskLamp()` takes the Planner state), `src/api.ts` (`CreateTaskRequest` and response, `PlanAnswers`, `RevisePlanRequest`, `ApprovePlanRequest` and response, `HarnessMessageEvent` origin `plan` with `planVersion`, `TaskListItem.plannerState`, `PlannerDto`, `PlanVersionDto`, `TaskDetail` with `planner`, `plans` and `planValidation` instead of `plan` and `task.plannerEffort`), `src/index.ts`; tests `api.test.ts`, `plan.test.ts`, `schemas.test.ts`, new `title.test.ts`, `plan-diff.test.ts`, `planner.test.ts`.
+- Files, app: `drizzle/0002_planner.sql` and `drizzle/meta` (generated by drizzle-kit), `src/db/schema.ts` (the five Planner columns of `tasks`), `src/agents/service.ts` (`ready()`), `src/services/tasks.ts` (Planner state, plan versions, warnings, `planValidation()`), `src/harness.ts`, `src/sessions/manager.ts` (`createTask` answers 400 `planner_not_ready` without `skipPlanner`, takes `plannerEffort`, uses `titleFromRequest()`; `plan` messages count as the user's on Resume); tests `db.test.ts` (a Phase 1 database migrates), `sessions.test.ts`, new `tasks.test.ts`.
+- Files, web: `components/rail.tsx`, `components/session-line.tsx` (`PLANNER_STATE_TEXT`), `components/transcript.tsx` ("prompt จากแผน vN"), `lib/transcript.ts`, `pages/new-task.tsx` (sends `skipPlanner: true`); tests `events.ts`, `status.test.tsx`, `pages.test.tsx`, `live.test.tsx`.
+- Files, docs: `docs/DESIGN.md` ("วางแผน" items 4 and 7, "Plan" warnings, the `POST /api/tasks` row), this file.
+- Tests: typecheck and lint pass; 805 tests pass (747 before).
+- Decisions made on the way (DESIGN.md says the first three now):
+  - The title cut counts code points, as `validatePlan` does, but never splits a Thai vowel or tone mark from its letter (`Intl.Segmenter`), so a cut title may be a little shorter than 80.
+  - On the skip path the task's title is cut at 80 and the plan's `title` at 60, so the stored plan stays within the Plan rule.
+  - `POST /api/tasks` refuses `agent` without `skipPlanner` (400 `invalid_request`); without `skipPlanner` the Planner is used.
+  - Warnings are worked out for the `proposed` plan only; other versions get `[]`.
+  - `planner_status` `ready` with no proposed plan while planning should not happen; it shows as `stopped`, so Retry and Cancel are offered.
+  - The agents a plan is checked against are those with state `valid` (`AgentsService.ready()`), because `forSession()` refuses an agent with warnings. Step 3's catalog can use the same list.
+  - `TaskDetail.task.plannerEffort` moved to `planner.effort`.
+

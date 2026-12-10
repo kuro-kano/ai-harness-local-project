@@ -59,7 +59,7 @@ describe('New task', () => {
     await user.type(request, 'create hello.txt');
     await user.keyboard('{Control>}{Enter}{/Control}');
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/t1'));
-    expect(posts()).toMatchObject([{ path: '/tasks', body: { request: 'create hello.txt', workspaceId: 'w2', agent: 'coder', budgetUsd: 3 } }]);
+    expect(posts()).toEqual([{ method: 'POST', path: '/tasks', body: { request: 'create hello.txt', workspaceId: 'w2', skipPlanner: true, agent: 'coder', budgetUsd: 3 } }]);
   });
 
   it('refuses a budget that is not an amount, and takes the workspace from the link', async () => {

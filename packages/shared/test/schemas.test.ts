@@ -4,6 +4,7 @@ import {
   AgentFrontmatter,
   DEFAULT_SESSION_BUDGET_USD,
   ModelsFile,
+  PlannerState,
   SETTINGS_DEFAULTS,
   SessionConfig,
   SessionConfigSnapshot,
@@ -11,6 +12,7 @@ import {
   SettingsSchema,
   WorkspaceName,
   WsEvent,
+  plannerLamp,
   sessionLamp,
   taskLamp,
 } from '../src/index.ts';
@@ -194,27 +196,41 @@ describe('lamps', () => {
     expect(sessionLamp('done')).toBe('done');
   });
 
-  it('maps task statuses, blue while a plan waits', () => {
-    expect(taskLamp('planning', true, null)).toBe('need');
-    expect(taskLamp('planning', false, null)).toBe('run');
-    expect(taskLamp('waiting', false, null)).toBe('need');
-    expect(taskLamp('running', false, null)).toBe('run');
-    expect(taskLamp('idle', false, null)).toBe('run');
-    expect(taskLamp('done', false, null)).toBe('done');
-    expect(taskLamp('cancelled', false, null)).toBe('done');
+  it('maps task statuses, a planning task by its Planner', () => {
+    expect(taskLamp('planning', 'waiting', null)).toBe('need');
+    expect(taskLamp('planning', 'drafting', null)).toBe('run');
+    expect(taskLamp('planning', 'stopped', null)).toBe('hold');
+    expect(taskLamp('planning', 'failed', null)).toBe('err');
+    expect(taskLamp('waiting', 'skipped', null)).toBe('need');
+    expect(taskLamp('running', 'approved', null)).toBe('run');
+    expect(taskLamp('idle', 'skipped', null)).toBe('run');
+    expect(taskLamp('done', 'approved', null)).toBe('done');
+    expect(taskLamp('cancelled', 'cancelled', null)).toBe('done');
+  });
+
+  it('maps Planner states as in DESIGN.md', () => {
+    expect(PlannerState.options.map((state) => [state, plannerLamp(state)])).toEqual([
+      ['drafting', 'run'],
+      ['waiting', 'need'],
+      ['stopped', 'hold'],
+      ['failed', 'err'],
+      ['approved', 'done'],
+      ['cancelled', 'done'],
+      ['skipped', 'done'],
+    ]);
   });
 
   it('shows how the main session ended when nothing is at work', () => {
-    expect(taskLamp('idle', false, 'error')).toBe('err');
-    expect(taskLamp('idle', false, 'interrupted')).toBe('hold');
-    expect(taskLamp('idle', false, 'limited')).toBe('hold');
-    expect(taskLamp('idle', false, 'idle')).toBe('run');
-    expect(taskLamp('idle', false, 'done')).toBe('run');
+    expect(taskLamp('idle', 'skipped', 'error')).toBe('err');
+    expect(taskLamp('idle', 'skipped', 'interrupted')).toBe('hold');
+    expect(taskLamp('idle', 'skipped', 'limited')).toBe('hold');
+    expect(taskLamp('idle', 'skipped', 'idle')).toBe('run');
+    expect(taskLamp('idle', 'skipped', 'done')).toBe('run');
     // A limited session keeps its task running.
-    expect(taskLamp('running', false, 'limited')).toBe('hold');
-    expect(taskLamp('running', false, 'running')).toBe('run');
+    expect(taskLamp('running', 'approved', 'limited')).toBe('hold');
+    expect(taskLamp('running', 'approved', 'running')).toBe('run');
     // Closed by the user: how it ended no longer matters.
-    expect(taskLamp('done', false, 'error')).toBe('done');
-    expect(taskLamp('cancelled', false, 'interrupted')).toBe('done');
+    expect(taskLamp('done', 'approved', 'error')).toBe('done');
+    expect(taskLamp('cancelled', 'cancelled', 'interrupted')).toBe('done');
   });
 });

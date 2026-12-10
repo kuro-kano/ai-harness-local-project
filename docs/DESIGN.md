@@ -190,7 +190,7 @@ Harness ตรวจซ้ำหลังได้แผนด้วย Zod (`Pl
 - ไม่ผ่าน: ส่ง error กลับให้ Planner แก้ 1 ครั้ง ครั้งที่สองไม่ผ่านเก็บแผนพร้อมคำเตือนให้ user แก้เอง ถ้าคำตอบครั้งที่สอง parse ไม่ได้ ร่างนั้นล้มด้วย error `no_plan`
 - result ที่ไม่มี `structured_output` (model ไม่เรียก tool แม้ CLI เตือนแล้ว หรือแผนไม่ผ่าน schema จนครบ `maxTurns`) นับเหมือนคำตอบที่ parse ไม่ได้
 - title ที่ยาวเกิน 60 ตัวอักษรถูกตัดที่ 60 ไม่นับเป็น error
-- คำเตือนคิดใหม่ทุกครั้งที่อ่านแผน จึงตามการแก้ในการ์ดไปด้วย
+- คำเตือนคิดใหม่ทุกครั้งที่อ่านแผน จึงตามการแก้ในการ์ดไปด้วย มีเฉพาะแผน `proposed` เพราะแผนอื่นไม่เปลี่ยนแล้ว
 - Confirm ไม่รับแผนที่ยังมี error: ตอบ 400 `plan_invalid` พร้อมรายการ
 
 Report ที่ worker ส่งกลับผ่าน `submit_report`:
@@ -213,12 +213,12 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 1. **New task**: พิมพ์งาน เลือก workspace ตั้ง budget ของงาน แล้วเลือก Planner effort (xhigh หรือ high) หรือเปิดสวิตช์ "ข้าม Planner" แล้วเลือก agent (ค่าเริ่มต้นของสวิตช์มาจาก `planner.skip_by_default`) แนบไฟล์ได้ (ไฟล์ไปอยู่ที่ `workspaces/<ws>/.harness/uploads/` ยังไม่มี phase ไหนทำ)
 2. **Plan**: task เป็น `planning` app เขียนแถวแรกของ `planner_turns` แล้วให้ runner เปิด session ของ Planner (ดู "Planner") ด้วย model และ effort ที่ task เก็บไว้, `outputFormat` = Plan schema และไม่มี built-in tools ใช้ auth เดียวกับ session อื่น จึงนับเข้า limit ของ plan ในโหมด subscription
 3. **Input ของ Planner**: ข้อความแรกเรียงและเขียนเหมือนเดิมทุกครั้ง ไม่มีเวลาหรือค่าสุ่ม เพื่อให้ cache: system prompt → agent catalog (agent ที่ผ่าน validate เรียงตามชื่อ: name, description, role, model, effort, tools) → models (ตามลำดับใน `models.yaml`) → limits (budget ของ task, session พร้อมกัน, writer 1 ตัวต่อ workspace และจนถึง P3 "orchestration is not available yet: use mode single") → file tree ของ workspace (ไม่เกิน 300 path ถ้าเกินเขียน "…and N more" และจำนวนไฟล์ของแต่ละโฟลเดอร์ชั้นบนสุด จนกว่า P4 จะมี summary) → task
-4. **Plan card**: ระหว่างรอขึ้น "กำลังร่างแผน… mm:ss" กับปุ่ม Stop ได้แผนแล้วแสดงสรุปไทย, prompt, ตาราง session และคำถาม (ดู "Plan card") ชื่องานเป็นบรรทัดแรกของคำขอ ตัดที่ 80 ตัวอักษร จนกว่าแผนแรกจะมา แล้วตาม `title` ของแผนล่าสุดระหว่างวางแผน ตอน Confirm ชื่องานมาจากแผนที่อนุมัติ รวม title ที่แก้ในการ์ด
+4. **Plan card**: ระหว่างรอขึ้น "กำลังร่างแผน… mm:ss" กับปุ่ม Stop ได้แผนแล้วแสดงสรุปไทย, prompt, ตาราง session และคำถาม (ดู "Plan card") ชื่องานเป็นบรรทัดแรกของคำขอ ตัดที่ 80 ตัวอักษร (นับเป็น code point แต่ไม่แยกสระหรือวรรณยุกต์ออกจากตัวอักษรของมัน จึงอาจสั้นกว่า 80 เล็กน้อย) จนกว่าแผนแรกจะมา แล้วตาม `title` ของแผนล่าสุดระหว่างวางแผน ตอน Confirm ชื่องานมาจากแผนที่อนุมัติ รวม title ที่แก้ในการ์ด
 5. **ปรับเล็ก**: แก้ prompt/brief inline, เปลี่ยน model/effort/budget, สลับ auto/manual ทำได้ในการ์ดเลยโดยไม่เรียก Planner การแก้อยู่ใน browser จนกว่าจะส่งไปกับ Confirm หรือ revise
 6. **Revise**: กด แก้แผน แล้วพิมพ์ หรือเลือกคำตอบแล้วกด ส่งคำตอบให้ Planner ข้อความจะต่อท้าย planner conversation (resume session เดิม prefix เดิม cache hit) ได้ version ใหม่ อันเก่าเป็น superseded
    - ข้อความ revise หนึ่งข้อความมี feedback, คำตอบ ("question → answer"), การแก้ในการ์ดที่ทำก่อน revise ("you changed main.model from … to …; keep these") และ error ของการตรวจเมื่อ harness ส่งกลับ 1 ครั้ง
    - ทุกข้อความที่ส่งถึง Planner และทุกแผนที่ได้กลับเป็นแถวใน `planner_turns`
-7. **Confirm**: บันทึกแผนที่แก้แล้วเป็น approved แล้วเริ่มรัน (ดู "Planner") ถ้าเปิด "ข้าม Planner" ตอน New task จะได้แผน single จาก agent ที่เลือกทันที เก็บเป็นแผน version 1 ที่ approved แล้ว ชื่องานคือบรรทัดแรกของคำขอ ไม่เกิน 60 ตัวอักษร จนกว่า P4 จะให้ local model ตั้งชื่อ
+7. **Confirm**: บันทึกแผนที่แก้แล้วเป็น approved แล้วเริ่มรัน (ดู "Planner") ถ้าเปิด "ข้าม Planner" ตอน New task จะได้แผน single จาก agent ที่เลือกทันที เก็บเป็นแผน version 1 ที่ approved แล้ว ชื่องานคือบรรทัดแรกของคำขอ ตัดที่ 80 ตัวอักษรด้วย helper ตัวเดียวกับข้อ 4 (`titleFromRequest()`) จนกว่า P4 จะให้ local model ตั้งชื่อ ส่วน `title` ของแผนนั้นตัดที่ 60 ตาม Plan
 
 ### Planner
 
@@ -578,7 +578,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | --- | --- |
 | `POST /api/auth/login`, `POST /api/auth/logout` | รหัสผ่าน → cookie |
 | `GET /api/auth/me` | เช็คว่า cookie ยังใช้ได้ (UI ใช้ตัดสินว่าจะแสดงหน้า login หรือไม่) |
-| `POST /api/tasks` | สร้าง task แล้วเริ่ม Planner หรือข้าม body `{ request, workspaceId, budgetUsd?, skipPlanner?, plannerEffort?, agent? }` (`agent` ต้องมีเมื่อ `skipPlanner`) ตอบ `{ taskId, sessionId }` ซึ่ง `sessionId` เป็น null เมื่อใช้ Planner |
+| `POST /api/tasks` | สร้าง task แล้วเริ่ม Planner หรือข้าม body `{ request, workspaceId, budgetUsd?, skipPlanner?, plannerEffort?, agent? }` (`agent` ต้องมีเมื่อ `skipPlanner` และใช้ได้เฉพาะตอนนั้น ไม่ใส่ `skipPlanner` = ใช้ Planner) ตอบ `{ taskId, sessionId }` ซึ่ง `sessionId` เป็น null เมื่อใช้ Planner |
 | `GET /api/tasks`, `GET /api/tasks/:id` | รายการ (มี `plannerState`) / รายละเอียด + session tree + usage + `planner` (state, model, effort, startedAt, error, costUsd) + `plans` (ทุก version ใหม่สุดก่อน แต่ละอันมีแผน, การแก้, คำเตือน, ข้อความที่ส่งแล้วได้แผนนี้, costUsd, durationMs และ cacheHitRate จากแถว `usage` ในช่วงเวลาของร่างนั้น) + ตัวเลขที่การ์ดใช้ตรวจการแก้ inline |
 | `POST /api/tasks/:id/stop`, `POST /api/tasks/:id/done` | หยุด (ระหว่างร่าง interrupt Planner) / ปิด task |
 | `POST /api/tasks/:id/cancel` | ยกเลิก task ที่ยัง `planning` รวมระหว่างร่าง (ดู "Planner") |

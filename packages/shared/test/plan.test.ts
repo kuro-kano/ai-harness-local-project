@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { Plan, Report, SinglePlan, countWords, findDependencyCycle, planJsonSchema, validatePlan } from '../src/index.ts';
-import type { PlanValidationContext } from '../src/index.ts';
+import { Plan, PlanValidationContext, Report, SinglePlan, assumedOption, countWords, findDependencyCycle, planJsonSchema, validatePlan } from '../src/index.ts';
+import type { PlanQuestion } from '../src/index.ts';
 
 const basePlan = (): Plan => ({
   title: 'Refactor auth module to JWT',
@@ -33,7 +33,7 @@ const basePlan = (): Plan => ({
   assumptions: ['Redis stays'],
 });
 
-const ctx: PlanValidationContext = {
+const ctx: PlanValidationContext = PlanValidationContext.parse({
   agents: [
     { name: 'orchestrator', role: 'main' },
     { name: 'researcher', role: 'worker' },
@@ -42,7 +42,7 @@ const ctx: PlanValidationContext = {
   modelIds: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
   maxWorkers: 5,
   taskBudgetCapUsd: 2,
-};
+});
 
 describe('Plan schema', () => {
   it('accepts a complete plan', () => {
@@ -63,6 +63,37 @@ describe('Plan schema', () => {
   it('rejects an unknown effort', () => {
     const p = basePlan();
     expect(Plan.safeParse({ ...p, main: { ...p.main, effort: 'extreme' } }).success).toBe(false);
+  });
+
+  it('requires assumed on every question', () => {
+    const { assumed: _omit, ...withoutAssumed } = question();
+    expect(Plan.safeParse({ ...basePlan(), questions: [question()] }).success).toBe(true);
+    expect(Plan.safeParse({ ...basePlan(), questions: [withoutAssumed] }).success).toBe(false);
+  });
+});
+
+const question = (assumed = 'Redis'): PlanQuestion => ({
+  header: 'Store',
+  question: 'Where do sessions live?',
+  multi_select: false,
+  options: [
+    { label: 'Redis', description: 'Keep the cache.' },
+    { label: 'SQLite', description: 'One file.' },
+  ],
+  assumed,
+});
+
+describe('assumedOption', () => {
+  it('is the option whose label matches exactly', () => {
+    expect(assumedOption(question())).toEqual({ label: 'Redis', description: 'Keep the cache.' });
+  });
+
+  it.each(['redis', 'Redis ', '', 'Postgres'])('is null for %j, which matches no label exactly', (assumed) => {
+    expect(assumedOption(question(assumed))).toBeNull();
+  });
+
+  it('is not a validation error', () => {
+    expect(validatePlan({ ...basePlan(), questions: [question('Postgres')] }, ctx)).toEqual([]);
   });
 });
 

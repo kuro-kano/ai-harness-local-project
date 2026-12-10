@@ -1,4 +1,5 @@
 import type { SessionStatus, TaskStatus } from './enums.ts';
+import type { PlannerState } from './planner.ts';
 
 /**
  * Status lamps (DESIGN.md "UI/UX design", IEC 60073 colours):
@@ -33,17 +34,35 @@ export function sessionLamp(status: SessionStatus): Lamp {
   }
 }
 
+/** The Planner's lamp (DESIGN.md "Planner", the states table), in the session line and for a planning task. */
+export function plannerLamp(state: PlannerState): Lamp {
+  switch (state) {
+    case 'drafting':
+      return 'run';
+    case 'waiting':
+      return 'need';
+    case 'stopped':
+      return 'hold';
+    case 'failed':
+      return 'err';
+    case 'approved':
+    case 'cancelled':
+    case 'skipped':
+      return 'done';
+  }
+}
+
 /**
- * A planning task is blue once its plan waits for confirmation, green while the Planner drafts.
- * A task with nothing at work shows how its main session ended. A `limited` main session keeps
- * its task `running`, because it continues by itself, but nothing works until the limit resets.
+ * A planning task has its Planner's lamp. A task with nothing at work shows how its main session
+ * ended. A `limited` main session keeps its task `running`, because it continues by itself, but
+ * nothing works until the limit resets.
  */
-export function taskLamp(status: TaskStatus, hasProposedPlan: boolean, mainStatus: SessionStatus | null): Lamp {
+export function taskLamp(status: TaskStatus, plannerState: PlannerState, mainStatus: SessionStatus | null): Lamp {
   switch (status) {
     case 'waiting':
       return 'need';
     case 'planning':
-      return hasProposedPlan ? 'need' : 'run';
+      return plannerLamp(plannerState);
     case 'running':
       return mainStatus === 'limited' ? 'hold' : 'run';
     case 'idle':

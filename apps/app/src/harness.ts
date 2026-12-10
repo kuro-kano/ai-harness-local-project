@@ -115,7 +115,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     ollama,
     health,
     workspaces,
-    tasks: new TasksService(db, approvals, sessionEvents),
+    tasks: new TasksService({ db, approvals, events: sessionEvents, agents, models }),
     usage,
     planLimits,
     limitRefresh,

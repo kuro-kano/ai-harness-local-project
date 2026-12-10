@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import path from 'node:path';
 import type { Logger } from 'pino';
 import { agentState } from '@harness/shared';
-import type { AgentDefinition, AgentDetail, AgentDto, AgentIssue, SessionRole, ValidateAgentResponse } from '@harness/shared';
+import type { AgentDefinition, AgentDetail, AgentDto, AgentFrontmatter, AgentIssue, SessionRole, ValidateAgentResponse } from '@harness/shared';
 import { HttpError } from '../http-error.ts';
 import type { McpService } from '../services/mcp.ts';
 import type { ModelsService } from '../services/models.ts';
@@ -66,6 +66,16 @@ export class AgentsService {
 
   list(): AgentDto[] {
     return [...this.#agents].map(([name, agent]) => this.#toDto(name, agent.parsed));
+  }
+
+  /**
+   * The agents that can start a session now (no errors, no warnings), sorted by name: what the
+   * Planner may choose from and what its plans are checked against.
+   */
+  ready(): { name: string; frontmatter: AgentFrontmatter }[] {
+    return this.list()
+      .flatMap(({ name, state, frontmatter }) => (state === 'valid' && frontmatter ? [{ name, frontmatter }] : []))
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
 
   get(name: string): AgentDetail | null {
