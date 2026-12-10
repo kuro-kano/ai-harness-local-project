@@ -8,14 +8,17 @@ const OK = { ok: true } as const;
 
 /** Everything that starts, changes or follows a session. */
 export async function sessionRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext }): Promise<void> {
-  const { sessions } = ctx;
+  const { sessions, planner } = ctx;
 
   app.post('/tasks', async (request, reply) => {
-    const created = await sessions.createTask(CreateTaskRequest.parse(request.body));
+    const body = CreateTaskRequest.parse(request.body);
+    const created = body.skipPlanner === true ? await sessions.createTask(body) : await planner.createTask(body);
     return reply.code(201).send(created);
   });
   app.post('/tasks/:id/stop', async (request) => {
-    await sessions.stopTask(Params.parse(request.params).id);
+    const { id } = Params.parse(request.params);
+    // While planning, Stop task stops the draft (DESIGN.md "Planner").
+    await Promise.all([planner.stop(id), sessions.stopTask(id)]);
     return OK;
   });
   app.post('/tasks/:id/done', async (request) => {

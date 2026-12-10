@@ -172,12 +172,9 @@ describe('creating a task', () => {
     expect(runner.calls).toEqual([]);
   });
 
-  it('answers planner_not_ready until the Planner is built (P2 step 4), and writes nothing', async () => {
+  it('refuses an agent without skipPlanner, and writes nothing', async () => {
     await boot();
     const workspaceId = addWorkspace();
-    for (const body of [{ request: 'x', workspaceId }, { request: 'x', workspaceId, skipPlanner: false, plannerEffort: 'high' }]) {
-      expect(await post('/tasks', body)).toMatchObject({ status: 400, code: 'planner_not_ready' });
-    }
     expect(await post('/tasks', { request: 'x', workspaceId, agent: 'coder' })).toMatchObject({ status: 400, code: 'invalid_request' });
     expect(h.ctx.db.select().from(tasks).all()).toEqual([]);
     expect(runner.calls).toEqual([]);

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR } from '@harness/shared';
+import { execProcess } from '../src/claude-cli.ts';
 import type { ExecFn } from '../src/claude-cli.ts';
 import { createWorkspace, ensureGitignore, scanWorkspace, workspacePath } from '../src/workspace.ts';
 
@@ -97,7 +98,10 @@ describe('scanWorkspace', () => {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     writeFileSync(path.join(dir, file), content);
   };
-  const scan = () => scanWorkspace(root, 'demo');
+  /** Real git; HOME is empty, so no global config or excludes of this machine apply. */
+  const deps = () => ({ exec: execProcess, env: { PATH: process.env.PATH, HOME: path.join(root, 'home') } });
+  const scan = () => scanWorkspace(root, 'demo', deps());
+  const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { env: deps().env, stdio: 'pipe' });
   beforeEach(() => {
     dir = path.join(root, 'demo');
     mkdirSync(dir);
@@ -201,7 +205,64 @@ describe('scanWorkspace', () => {
 
   it('refuses a missing workspace, a symlink in its place and a bad name', async () => {
     symlinkSync('/etc', path.join(root, 'link'));
-    for (const name of ['missing', 'link']) await expect(scanWorkspace(root, name)).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
-    await expect(scanWorkspace(root, '../demo')).rejects.toThrow('Invalid workspace name');
+    for (const name of ['missing', 'link']) await expect(scanWorkspace(root, name, deps())).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+    await expect(scanWorkspace(root, '../demo', deps())).rejects.toThrow('Invalid workspace name');
+  });
+
+  describe('in a git repository', () => {
+    beforeEach(() => git('init', '--quiet'));
+
+    it('leaves out what .gitignore, at any depth, and .git/info/exclude ignore', async () => {
+      put('.gitignore', 'dist/\n.venv/\n*.log\n!keep.log\n');
+      put('packages/p/.gitignore', 'build/\n');
+      put('.git/info/exclude', 'secret.txt\n');
+      for (const file of ['src/a.ts', 'dist/x.js', '.venv/bin/python', 'a.log', 'keep.log', 'packages/p/build/out.js', 'packages/p/src/i.ts', 'secret.txt']) put(file);
+      // Never listed, even where .gitignore does not mention them.
+      for (const file of ['node_modules/m/i.js', 'packages/p/node_modules/n/i.js', '.harness/uploads/u']) put(file);
+      expect((await scan()).files).toEqual(['.gitignore', 'keep.log', 'packages/p/.gitignore', 'packages/p/src/i.ts', 'src/a.ts']);
+    });
+
+    it('lists tracked files even when ignored, and not those deleted since', async () => {
+      put('.gitignore', 'dist/\n');
+      put('dist/vendored.js');
+      put('gone.ts');
+      git('add', '--force', 'dist/vendored.js', 'gone.ts');
+      rmSync(path.join(dir, 'gone.ts'));
+      expect((await scan()).files).toEqual(['.gitignore', 'dist/vendored.js']);
+    });
+
+    it('keeps names exactly, and lists symlinks without following them', async () => {
+      put('src/a b.ts');
+      put('src/ก\nline.ts');
+      symlinkSync('/etc', path.join(dir, 'outside'));
+      expect((await scan()).files).toEqual(['outside', 'src/a b.ts', 'src/ก\nline.ts']);
+    });
+
+    it('has a hash of what it lists, so ignored files do not change it', async () => {
+      put('.gitignore', 'dist/\n');
+      put('src/a.ts');
+      const { treeHash } = await scan();
+      put('dist/new.js');
+      expect((await scan()).treeHash).toBe(treeHash);
+      put('src/b.ts');
+      expect((await scan()).treeHash).not.toBe(treeHash);
+    });
+
+    it('never reads the repository of a folder above the workspace', async () => {
+      rmSync(path.join(dir, '.git'), { recursive: true });
+      execFileSync('git', ['-C', root, 'init', '--quiet'], { env: deps().env });
+      writeFileSync(path.join(root, '.gitignore'), 'demo/ignored.txt\n');
+      put('ignored.txt');
+      // Not a repository itself: every file, as the walk finds it.
+      expect((await scan()).files).toEqual(['ignored.txt']);
+    });
+
+    it('does not run the program a repository names as its fsmonitor', async () => {
+      const marker = path.join(root, 'ran');
+      git('config', 'core.fsmonitor', `touch ${marker} #`);
+      put('a.ts');
+      expect((await scan()).files).toEqual(['a.ts']);
+      expect(existsSync(marker)).toBe(false);
+    });
   });
 });

@@ -3,6 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import type { Logger } from 'pino';
 import { seedAgents } from './agents/seed.ts';
 import { loadPlannerPrompt } from './planner/prompt.ts';
+import { PlannerService } from './planner/service.ts';
+import { routeTraffic } from './planner/traffic.ts';
 import { AgentsService } from './agents/service.ts';
 import type { AppConfig } from './config.ts';
 import type { AppContext } from './context.ts';
@@ -102,7 +104,25 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     planLimits,
     limitResumeDelayMs: options.limitResumeDelayMs,
   });
-  runner.serve(sessions);
+  const tasks = new TasksService({ db, approvals, events: sessionEvents, agents, models });
+  const planner = new PlannerService({
+    config,
+    db,
+    log: log.child({ service: 'planner' }),
+    settings,
+    models,
+    agents,
+    workspaces,
+    runner,
+    hub: events,
+    tasks,
+    budget,
+    health,
+    usage,
+    planLimits,
+    prompt: plannerPrompt,
+  });
+  runner.serve(routeTraffic(planner, sessions));
   const limitRefresh = new LimitRefreshService({ settings, runner, planLimits, usage, health, log: log.child({ service: 'limit-refresh' }) });
   const ctx: AppContext = {
     config,
@@ -117,7 +137,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     ollama,
     health,
     workspaces,
-    tasks: new TasksService({ db, approvals, events: sessionEvents, agents, models }),
+    tasks,
     plannerPrompt,
     usage,
     planLimits,
@@ -125,6 +145,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     approvals,
     budget,
     sessions,
+    planner,
     fetch: options.fetch ?? globalThis.fetch,
   };
 

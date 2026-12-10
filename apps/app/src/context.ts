@@ -1,6 +1,7 @@
 import type { Logger } from 'pino';
 import type { AgentsService } from './agents/service.ts';
 import type { AppConfig } from './config.ts';
+import type { PlannerService } from './planner/service.ts';
 import type { Db } from './db/client.ts';
 import type { ApprovalsService } from './services/approvals.ts';
 import type { BudgetService } from './services/budget.ts';
@@ -41,6 +42,7 @@ export type AppContext = {
   approvals: ApprovalsService;
   budget: BudgetService;
   sessions: SessionManager;
+  planner: PlannerService;
   /** For calls to model providers; tests pass a fake. */
   fetch: typeof fetch;
 };

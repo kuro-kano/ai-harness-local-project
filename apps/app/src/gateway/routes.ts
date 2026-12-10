@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { matchGatewayRoute } from '@harness/shared';
-import type { GatewayRoute, SessionStatus } from '@harness/shared';
+import type { GatewayRoute } from '@harness/shared';
 import type { Dispatcher } from 'undici';
 import { z } from 'zod';
 import type { AppContext } from '../context.ts';
@@ -11,8 +11,8 @@ import { estimateInputTokens } from './count-tokens.ts';
 import { BUDGET_EXCEEDED_PREFIX, NO_RETRY, sendAnthropicError } from './errors.ts';
 import { callUpstream, clientHeaders, ollamaDispatcher, upstreamHeaders, upstreamUrl, withOllamaModel } from './forward.ts';
 import { MOCK_USAGE, formatSse, mockMessage, mockStreamEvents } from './mock-provider.ts';
-import { extractToken, findSessionByToken } from './session-auth.ts';
-import type { GatewaySession } from './session-auth.ts';
+import { extractToken, findCallerByToken } from './session-auth.ts';
+import type { GatewayCaller } from './session-auth.ts';
 import { createUsageMeter, meterBody } from './usage.ts';
 import type { MeteredUsage } from './usage.ts';
 
@@ -24,13 +24,10 @@ const MessagesBody = z.looseObject({
   stream: z.boolean().optional(),
 });
 
-/** A session's token works while the session is working, waits for a card or is idle between turns. */
-const SERVED_STATUSES: readonly SessionStatus[] = ['running', 'waiting', 'idle'];
-
 /** Ollama answers one of these when it has no count_tokens. */
 const NOT_SUPPORTED = new Set([404, 405, 501]);
 
-type GatewayCall = { session: GatewaySession; route: GatewayRoute };
+type GatewayCall = { session: GatewayCaller; route: GatewayRoute };
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -59,8 +56,8 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
    * A token that is known but may not be used now (DESIGN.md "อายุของ token"). Claude Code is told
    * not to retry, so the turn ends at once; the log says whose token it was and why.
    */
-  function refuse(request: FastifyRequest, reply: FastifyReply, session: GatewaySession, reason: string): FastifyReply {
-    request.log.warn({ sessionId: session.id, taskId: session.taskId, status: session.status, reason }, 'gateway: refused a known token');
+  function refuse(request: FastifyRequest, reply: FastifyReply, caller: GatewayCaller, reason: string): FastifyReply {
+    request.log.warn({ sessionId: caller.sessionId, taskId: caller.taskId, caller: caller.id, reason }, 'gateway: refused a known token');
     return sendAnthropicError(reply.headers(NO_RETRY), 403, 'permission_error', reason);
   }
 
@@ -68,20 +65,13 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
   app.addHook('onRequest', async (request, reply) => {
     const token = extractToken(request);
     if (!token) return sendAnthropicError(reply.headers(NO_RETRY), 401, 'authentication_error', 'Missing session token.');
-    const session = findSessionByToken(ctx.db, token);
+    const session = findCallerByToken(ctx.db, token);
     if (!session) return sendAnthropicError(reply.headers(NO_RETRY), 401, 'authentication_error', 'Unknown session token.');
 
-    // A token is cleared when its process ends, so a known token belongs to an open process.
-    if (!SERVED_STATUSES.includes(session.status)) {
-      return refuse(request, reply, session, `The session is ${session.status}, so the harness gateway does not serve it.`);
-    }
+    if (session.closed) return refuse(request, reply, session, session.closed);
     if (session.provider === 'anthropic' && ctx.settings.get('claude.auth_mode') === 'subscription') {
-      return refuse(
-        request,
-        reply,
-        session,
-        'Claude auth is set to subscription, so the harness gateway does not serve Claude sessions. Resume the session to continue on the plan.',
-      );
+      const next = session.sessionId ? 'Resume the session to continue on the plan.' : 'Retry the draft to continue on the plan.';
+      return refuse(request, reply, session, `Claude auth is set to subscription, so the harness gateway does not serve Claude sessions. ${next}`);
     }
 
     const path = rawUrl(request).split('?', 1)[0] ?? '';
@@ -98,9 +88,11 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
     if (call.route === 'messages') {
       // A models.yaml that cannot be read fails here, before a call that could not be priced.
       ctx.models.load();
-      const exceeded = ctx.budget.check(call.session.id);
+      const { sessionId, taskId } = call.session;
+      // The Planner has no session cap and no card: its draft ends with `budget` (DESIGN.md "Planner").
+      const exceeded = sessionId ? ctx.budget.check(sessionId) : ctx.budget.checkTask(taskId);
       if (exceeded.length > 0) {
-        ctx.budget.raiseCard(call.session.id, exceeded);
+        if (sessionId) ctx.budget.raiseCard(sessionId, exceeded);
         return sendAnthropicError(reply, 400, 'invalid_request_error', `${BUDGET_EXCEEDED_PREFIX}: ${describeExceeded(exceeded)}`);
       }
     }
@@ -206,7 +198,7 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
       try {
         ctx.usage.record({
           taskId: session.taskId,
-          sessionId: session.id,
+          sessionId: session.sessionId,
           source: 'gateway',
           provider: session.provider,
           // Ollama names its model without the "ollama:" prefix of models.yaml.

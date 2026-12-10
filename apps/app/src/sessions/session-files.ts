@@ -33,8 +33,11 @@ function namedPaths(toolName: string, input: Record<string, unknown>, cwd: strin
   return [...named, ...folders.map((folder) => path.posix.resolve(named[0] ?? cwd, folder))];
 }
 
-/** `cd <folder> && cat *` comes without a blockedPath. Only with an id: "/sessions" alone is also a common URL path. */
+/**
+ * `cd <folder> && cat *` comes without a blockedPath. Only with an id: "/sessions" alone is also a
+ * common URL path. A Planner's folder is `planner-<task id>` (DESIGN.md "Planner").
+ */
 function namesOtherSession(command: string, id: string, root: string): boolean {
-  const folder = new RegExp(`${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(${UUID})`, 'gi');
+  const folder = new RegExp(`${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/((?:planner-)?${UUID})`, 'gi');
   return [...command.matchAll(folder)].some((match) => match[1]!.toLowerCase() !== id.toLowerCase());
 }

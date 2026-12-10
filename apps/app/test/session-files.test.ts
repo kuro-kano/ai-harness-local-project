@@ -27,6 +27,9 @@ describe('reachesOtherSessions', () => {
     ['Bash', { command: 'ls /sessions' }, '/sessions'],
     ['Bash', { command: `cd /sessions/${OTHER}/projects && cat *` }],
     ['Bash', { command: `cat /sessions/${ME}/a /sessions/${OTHER}/a` }],
+    ['Bash', { command: `cd /sessions/planner-${OTHER}/projects && cat *` }],
+    ['Bash', { command: `cat /sessions/PLANNER-${ME}/a` }],
+    ['Read', { file_path: `/sessions/planner-${OTHER}/projects/t.jsonl` }],
   ])('%s %j is refused (blockedPath %s)', (tool, input, blockedPath) => {
     expect(reaches(tool, input, blockedPath)).toBe(true);
   });

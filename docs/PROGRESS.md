@@ -35,19 +35,19 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] `apps/app/assets/prompts/planner.md`, loaded at start-up
   - [x] `apps/app/src/planner/input.ts`: `buildPlannerInput()` and the revision messages, as pure functions, with tests
   - [x] Asked by the user 2026-12-11: the first message is byte-stable (catalog, models and file tree in a fixed order, nothing time- or id-based before the task), and the request and the file tree are in clearly marked data blocks that the Planner treats as content, not instructions
-- [ ] Step 4. PlannerService
-  - [ ] Asked by the user 2026-12-11: `workspace.scan` skips what `.gitignore` ignores (it skipped only `.git`, `node_modules` and `.harness`), so ignored folders do not fill the Planner's 300 paths or its folder counts. With a test.
-  - [ ] `apps/app/src/planner/service.ts` and the traffic router for `planner-` ids, wired in `harness.ts` and `context.ts`
-  - [ ] New task with the Planner (the title is the request's first line cut at 80 characters, then the latest plan's `title` while planning); events (ledger, plan limits, health, unexpected tools); parse, validate, store or retry once; failures
-  - [ ] Idle timeout, reopening with resume (also after an auth mode change), replay from `planner_turns` when resume fails, hello reconciliation, the cap check before each draft, Stop task
-  - [ ] The interim title with `titleFromRequest()`, and `clipPlanTitle()` on every plan before it is validated (step 2 made both)
-  - [ ] The first message from `buildPlannerInput()` with `agents.ready()`, `models.load().models` in file order, `sessions.max_concurrent`, `PLANNER_MAX_WORKERS` and `workspaces.scan()`; revisions with `buildRevisionMessage()` (edits from `diffPlans(proposed, edited)`), the retry with `buildRetryMessage()`
-  - [ ] The replay message for a failed resume: add it to `planner/input.ts` as a pure function, with the stored turns in data blocks like the first message
-  - [ ] `TasksService.get`: fill `PlanVersionDto.message`, `costUsd`, `durationMs` and `cacheHitRate` from `planner_turns` and `usage` (step 2 returns null for them). Check `planner.startedAt` (the latest user turn) against how Retry writes its turn.
-  - [ ] The Planner token: set at start, cleared when the process ends and at hello; the gateway looks it up after sessions and refuses it unless the task is `planning`
-  - [ ] A fresh Planner token, its hash stored before `session.start`, on every path that opens the process: first draft, revise after the idle timeout, Retry, the replay from `planner_turns`. A test for each.
-  - [ ] `session-files.ts`: the Bash check refuses `/sessions/planner-<uuid>`
-  - [ ] Tests with the fake runner, in both auth modes
+- [x] Step 4. PlannerService
+  - [x] Asked by the user 2026-12-11: `workspace.scan` skips what `.gitignore` ignores (it skipped only `.git`, `node_modules` and `.harness`), so ignored folders do not fill the Planner's 300 paths or its folder counts. With a test.
+  - [x] `apps/app/src/planner/service.ts` and the traffic router for `planner-` ids, wired in `harness.ts` and `context.ts`
+  - [x] New task with the Planner (the title is the request's first line cut at 80 characters, then the latest plan's `title` while planning); events (ledger, plan limits, health, unexpected tools); parse, validate, store or retry once; failures
+  - [x] Idle timeout, reopening with resume (also after an auth mode change), replay from `planner_turns` when resume fails, hello reconciliation, the cap check before each draft, Stop task
+  - [x] The interim title with `titleFromRequest()`, and `clipPlanTitle()` on every plan before it is validated (step 2 made both)
+  - [x] The first message from `buildPlannerInput()` with `agents.ready()`, `models.load().models` in file order, `sessions.max_concurrent`, `PLANNER_MAX_WORKERS` and `workspaces.scan()`; revisions with `buildRevisionMessage()` (edits from `diffPlans(proposed, edited)`), the retry with `buildRetryMessage()`
+  - [x] The replay message for a failed resume: add it to `planner/input.ts` as a pure function, with the stored turns in data blocks like the first message
+  - [x] `TasksService.get`: fill `PlanVersionDto.message`, `costUsd`, `durationMs` and `cacheHitRate` from `planner_turns` and `usage` (step 2 returns null for them). Check `planner.startedAt` (the latest user turn) against how Retry writes its turn.
+  - [x] The Planner token: set at start, cleared when the process ends and at hello; the gateway looks it up after sessions and refuses it unless the task is `planning`
+  - [x] A fresh Planner token, its hash stored before `session.start`, on every path that opens the process: first draft, revise after the idle timeout, Retry, the replay from `planner_turns`. A test for each.
+  - [x] `session-files.ts`: the Bash check refuses `/sessions/planner-<uuid>`
+  - [x] Tests with the fake runner, in both auth modes
   - [x] **Phase 1 fix, its own commit** (decided by the user 2026-12-10), DESIGN.md "อายุของ token":
     - [x] Clear a session's gateway token when its process ends, and at hello for a session the runner does not list.
     - [x] The gateway accepts a session token only while its process is open and its status is `running`, `waiting` or `idle`; otherwise 403 `permission_error`. An unknown token stays 401. Both with `x-should-retry: false`.
@@ -80,8 +80,9 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- In progress: step 4. The Phase 1 session-token fix and the session-naming fix are done, each in its own commit.
-- Next: the scan with `.gitignore`, then the PlannerService.
+- Done: step 4 (the Phase 1 session-token fix and the session-naming fix each in its own commit, then the scan and the PlannerService in the step's commit).
+- In progress: none.
+- Next: step 5 (revise, approve, cancel and retry routes; Confirm starts main).
 - Decided by the user 2026-12-10, after step 1: fix Claude Code's session-naming call in step 4, as its own commit (see step 4 above and step 1 in the log).
 
 ## Stop points
@@ -183,4 +184,20 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - Files: `apps/runner/src/query-options.ts` (`title: config.sessionId` for every session), tests `apps/runner/test/query-options.test.ts`, `apps/runner/test/contract.test.ts` (new block "Claude Code's session-naming call": none on the first and second message with a title, in `plan` and `gateway`; a control without the title makes it; the Planner tests now assert no naming call on the first draft and on every revision); `docs/DESIGN.md` (row 19, the "ทุก agent" row, the Planner's config and API key notes, the known limit).
   - Tests: typecheck and lint pass; 841 tests pass. The contract test measured with the real CLI: 2 calls for 2 turns in each mode and no naming call; the control's naming call carries the user's message; the Planner's cache prefix is unchanged.
   - Decisions made on the way (in DESIGN.md): the title is the harness session id, set by the runner like `settingSources: []`; nothing of the user's request is in it. The user's steps 2 to 4 (redirect to Haiku) were only for the case without a setting, so they were not done. Left as a known limit: other background calls that Claude Code makes on Haiku in `auth: plan` would run on the session's model through the gateway; the contract test sees none in ordinary turns.
+- **The workspace scan and `.gitignore`** (asked by the user 2026-12-11; before, the scan skipped only `.git`, `node_modules` and `.harness`):
+  - Files: `apps/runner/src/workspace.ts` (`scanWorkspace()` lists what `git ls-files --cached --others --exclude-standard` shows, minus tracked files deleted since; the walk only for a folder that is not a repository), `apps/runner/src/handlers.ts` (passes `exec` and `env`); test `apps/runner/test/workspace.test.ts` (6 new tests with real git: nested `.gitignore`, a negation, `.git/info/exclude`, `dist` and `.venv`, a tracked file that is ignored, a deleted one, names with spaces and newlines, symlinks, the hash ignores ignored files, never the repository above the workspace, never the repository's fsmonitor program); `docs/DESIGN.md` (`workspace.scan`).
+  - Checked by hand: git 2.53 runs a repository's `core.fsmonitor` program on `ls-files` unless `-c core.fsmonitor=false` is given.
+- **The PlannerService**:
+  - Files, app: `src/planner/service.ts` (new), `src/planner/traffic.ts` (new: `planner-` ids to the PlannerService, the rest to the SessionManager, which never sees a Planner id at hello), `src/planner/input.ts` (`buildReplayMessage()`, `RETRY_MESSAGE_START` and `isRetryMessage()`, the `plan_answer` data tag), `src/harness.ts` and `src/context.ts` (wiring), `src/routes/sessions.ts` (New task without `skipPlanner` goes to the Planner; Stop task also stops a draft), `src/sessions/manager.ts` (`planner_not_ready` removed), `src/gateway/session-auth.ts` (`findCallerByToken()`: sessions first, then `tasks.planner_token_hash`), `src/gateway/routes.ts` (the caller may be a Planner: served only while the task is `planning`, the task and day caps without a card, usage with a null session), `src/services/budget.ts` (`checkTask()`), `src/services/tasks.ts` (each version's message, cost, duration and cache hit rate; `startedAt`), `src/sessions/session-files.ts` (the Bash check refuses `/sessions/planner-<uuid>`).
+  - Tests: `apps/app/test/planner.test.ts` (new, 19 tests, both auth modes), `apps/app/test/session-files.test.ts` (3 cases), `apps/app/test/sessions.test.ts` (the `planner_not_ready` test now only checks `agent` without `skipPlanner`). Checked that the router, the token order and the gateway's task check each fail a test when broken.
+  - Tests: typecheck and lint pass; 869 tests pass.
+  - Decisions made on the way (not in DESIGN.md, for the user to confirm):
+    - Retry: when the last message has no answer, the same `planner_turns` row is sent again and its `created_at` moves to now. When it has one (a draft that ended `no_plan` after the harness's message), the last message the user sent is stored again and sent.
+    - `planner.startedAt` and a version's duration start at the last message the user sent (also when Retry sent it again), not at the harness's message about a plan that did not pass: that message is part of the same draft.
+    - A version's `message` is the request for v1 (not the whole first input) and the revise message after that. Its cost and cache hit rate cover all usage without a session after the previous version up to it, so a stopped or failed attempt in between counts toward the version that followed.
+    - Outcomes of a draft: the process closed by app or by the idle timer → `stopped`; an interrupt nobody asked for → `stopped`; a crash or exit → `failed` `session_crashed`; `session.start` or `session.send` refused → `failed` `start_failed`; the gateway's subscription 403 → `failed` `auth_mode_changed` (Retry reopens on the plan); out of turns without a plan is an answer without a plan (sent back once, then `no_plan`).
+    - On the plan, extra usage interrupts the draft like a session's turn, and it fails `limited` with the reset time.
+    - The replay message is not stored in `planner_turns`: the turns stay the conversation as it happened. `planner_sdk_session_id` is cleared and set again from the new session's init.
+    - Health names the Planner "Planner" in the unexpected-tools detail; the subscription 403 to a Planner token says "Retry the draft to continue on the plan."
+    - The gateway takes the Planner's provider from its model (`ollama:` prefix), like the sessions' config does.
 

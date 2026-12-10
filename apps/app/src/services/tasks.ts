@@ -1,9 +1,10 @@
-import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, lte, sql } from 'drizzle-orm';
 import { HARNESS_EVENT, PLANNER_MAX_WORKERS, PlannerError, SessionError, SessionLimit, plannerStateOf, validatePlan } from '@harness/shared';
 import type { PlanValidationContext, PlanVersionDto, PlannerDto, SessionDto, SessionStatus, TaskDetail, TaskListItem } from '@harness/shared';
 import type { AgentsService } from '../agents/service.ts';
 import type { Db } from '../db/client.ts';
 import { plannerTurns, plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
+import { isRetryMessage } from '../planner/input.ts';
 import type { ApprovalsService } from './approvals.ts';
 import type { ModelsService } from './models.ts';
 import type { SessionEventsService } from './session-events.ts';
@@ -111,6 +112,13 @@ export class TasksService {
     const t = task.task;
     const planValidation = this.planValidation(t.budgetCapUsd);
     const planRows = this.#db.select().from(plans).where(eq(plans.taskId, id)).orderBy(desc(plans.version)).all();
+    const turns = this.#db
+      .select({ role: plannerTurns.role, content: plannerTurns.content, planId: plannerTurns.planId, createdAt: plannerTurns.createdAt })
+      .from(plannerTurns)
+      .where(eq(plannerTurns.taskId, id))
+      .orderBy(asc(plannerTurns.createdAt), asc(plannerTurns.id))
+      .all();
+    const drafts = draftsOf(turns, t.request);
     const planDtos = planRows.map(
       (p): PlanVersionDto => ({
         id: p.id,
@@ -121,11 +129,7 @@ export class TasksService {
         edited: p.editedJson,
         // Worked out on every read, against the agents and models of now. Only a proposed plan can still change.
         warnings: p.status === 'proposed' ? validatePlan(p.json, planValidation) : [],
-        // Filled from planner_turns and usage once the Planner writes them (P2 step 4).
-        message: null,
-        costUsd: null,
-        durationMs: null,
-        cacheHitRate: null,
+        ...this.#draft(id, drafts.get(p.id)),
       }),
     );
 
@@ -147,19 +151,38 @@ export class TasksService {
       },
       sessions: sessionDtos,
       pendingApprovals: this.#deps.approvals.pendingForTask(id),
-      planner: this.#planner(t, planRows.some((p) => p.status === 'proposed')),
+      planner: this.#planner(t, planRows.some((p) => p.status === 'proposed'), turns),
       plans: planDtos,
       planValidation,
       costUsd: total?.cost ?? 0,
     };
   }
 
-  #planner(t: typeof tasks.$inferSelect, hasProposedPlan: boolean): PlannerDto {
-    const startedAt = this.#db
-      .select({ at: sql<number | null>`max(${plannerTurns.createdAt})` })
-      .from(plannerTurns)
-      .where(and(eq(plannerTurns.taskId, t.id), eq(plannerTurns.role, 'user')))
+  /** What a version's draft cost and took: the usage rows without a session from the version before it to it. */
+  #draft(taskId: string, draft: Draft | undefined): Pick<PlanVersionDto, 'message' | 'costUsd' | 'durationMs' | 'cacheHitRate'> {
+    if (!draft) return { message: null, costUsd: null, durationMs: null, cacheHitRate: null };
+    const row = this.#db
+      .select({
+        cost: sql<number>`coalesce(sum(${usage.costUsd}), 0)`,
+        input: sql<number>`coalesce(sum(${usage.input}), 0)`,
+        written: sql<number>`coalesce(sum(${usage.cacheWrite5m} + ${usage.cacheWrite1h}), 0)`,
+        read: sql<number>`coalesce(sum(${usage.cacheRead}), 0)`,
+      })
+      .from(usage)
+      .where(and(eq(usage.taskId, taskId), isNull(usage.sessionId), gt(usage.createdAt, draft.after), lte(usage.createdAt, draft.endedAt)))
       .get();
+    const prompt = (row?.input ?? 0) + (row?.written ?? 0) + (row?.read ?? 0);
+    return {
+      message: draft.message,
+      costUsd: row?.cost ?? 0,
+      durationMs: draft.endedAt - draft.startedAt,
+      cacheHitRate: prompt > 0 ? (row?.read ?? 0) / prompt : null,
+    };
+  }
+
+  #planner(t: typeof tasks.$inferSelect, hasProposedPlan: boolean, turns: readonly Turn[]): PlannerDto {
+    // The harness's own message about a plan that did not pass is part of the draft, not a new one.
+    const startedAt = turns.findLast((turn) => turn.role === 'user' && !isRetryMessage(turn.content))?.createdAt ?? null;
     // Usage without a session belongs to the Planner (local jobs that name a task come in P4).
     const cost = this.#db
       .select({ cost: sql<number>`coalesce(sum(${usage.costUsd}), 0)` })
@@ -170,7 +193,7 @@ export class TasksService {
       state: plannerStateOf(t.status, t.plannerStatus, hasProposedPlan),
       model: t.plannerModel,
       effort: t.plannerEffort,
-      startedAt: startedAt?.at ?? null,
+      startedAt,
       error: t.plannerStatus === 'failed' ? (PlannerError.safeParse(t.plannerErrorJson).data ?? null) : null,
       costUsd: cost?.cost ?? 0,
     };
@@ -184,3 +207,30 @@ export class TasksService {
     return SessionLimit.safeParse(this.#deps.events.last(sessionId, HARNESS_EVENT.limited)?.payload).data ?? null;
   }
 }
+
+type Turn = { role: 'user' | 'assistant'; content: string; planId: string | null; createdAt: number };
+type Draft = { message: string; after: number; startedAt: number; endedAt: number };
+
+/**
+ * The draft of each version, from planner_turns: the turns after the version before it, up to the
+ * answer that stored it. Its message is the last message the user sent in that span (a Retry sends
+ * it again), the request itself for the first draft; it started when that message was sent last.
+ * Its usage is everything metered in the span, also of drafts that stopped or failed on the way.
+ */
+function draftsOf(turns: readonly Turn[], request: string): Map<string, Draft> {
+  const drafts = new Map<string, Draft>();
+  const first = turns[0];
+  let after = 0;
+  let sent: Turn | undefined;
+  for (const turn of turns) {
+    if (turn.role === 'user' && !isRetryMessage(turn.content)) sent = turn;
+    if (turn.role !== 'assistant' || !turn.planId) continue;
+    if (sent) {
+      drafts.set(turn.planId, { message: sent.content === first?.content ? request : sent.content, after, startedAt: sent.createdAt, endedAt: turn.createdAt });
+    }
+    after = turn.createdAt;
+    sent = undefined;
+  }
+  return drafts;
+}
+

@@ -27,7 +27,7 @@ export function registerHandlers(peer: RunnerPeer, deps: HandlerDeps): void {
   peer.handle('workspace.create', ({ name }) =>
     createWorkspace(deps.config.workspacesDir, name, { exec: deps.exec, env: deps.env }),
   );
-  peer.handle('workspace.scan', ({ name }) => scanWorkspace(deps.config.workspacesDir, name));
+  peer.handle('workspace.scan', ({ name }) => scanWorkspace(deps.config.workspacesDir, name, { exec: deps.exec, env: deps.env }));
   peer.handle('session.start', async ({ config }) => {
     await deps.sessions.start(config);
     return OK;

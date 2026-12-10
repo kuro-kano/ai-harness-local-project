@@ -15,7 +15,7 @@ import { sessionTools } from '../sessions/config-builder.ts';
 /** At most this many paths of the workspace go into the first message, the shallowest first. */
 export const TREE_MAX_PATHS = 300;
 
-const DATA_TAGS = ['workspace_files', 'task_request', 'edited_text'] as const;
+const DATA_TAGS = ['workspace_files', 'task_request', 'edited_text', 'plan_answer'] as const;
 type DataTag = (typeof DATA_TAGS)[number];
 const TAG_IN_CONTENT = new RegExp(`<(/?)(${DATA_TAGS.join('|')})`, 'giu');
 
@@ -193,12 +193,44 @@ export function buildRevisionMessage({ feedback, answers = {}, edits = [] }: Rev
   return parts.join('\n\n');
 }
 
+/** How the harness's message about a plan that did not pass begins. Nothing else sent to the Planner begins so. */
+export const RETRY_MESSAGE_START = 'The harness checked your plan and found these problems:';
+
+/** A message of the harness within a draft, not one that begins a draft. */
+export const isRetryMessage = (text: string) => text.startsWith(RETRY_MESSAGE_START);
+
 /** What the harness sends back once when a plan does not pass its checks (DESIGN.md "Plan"). */
 export function buildRetryMessage(errors: readonly string[]): string {
   return [
-    'The harness checked your plan and found these problems:',
+    RETRY_MESSAGE_START,
     ...errors.map((error) => `- ${indented(error)}`),
     '',
     'Answer again with the whole plan: fix these and keep everything else unchanged.',
   ].join('\n');
 }
+
+/** A row of planner_turns, in the order it was sent or received. */
+export type PlannerTurn = { role: 'user' | 'assistant'; content: string };
+
+/**
+ * When the conversation cannot be resumed (its transcript is gone), a new SDK session gets it in
+ * one message (DESIGN.md "Planner"): the first message as it was sent, with its data blocks, every
+ * later turn in order, and last the message to answer. Earlier answers are in plan_answer blocks,
+ * escaped like every data block. With no earlier turns it is the message itself.
+ */
+export function buildReplayMessage(earlier: readonly PlannerTurn[], next: string): string {
+  const [first, ...rest] = earlier;
+  if (!first) return next;
+  const turns = rest.map((turn) =>
+    turn.role === 'assistant' ? ['## Your answer', dataBlock('plan_answer', turn.content)].join('\n\n') : ['## Message', turn.content].join('\n\n'),
+  );
+  return [
+    first.content,
+    '# Conversation so far',
+    'This conversation could not be resumed, so it is repeated here: the message above came first, then these turns in order. Your earlier answers are in plan_answer blocks.',
+    ...turns,
+    '# Message to answer now',
+    next,
+  ].join('\n\n');
+}
+

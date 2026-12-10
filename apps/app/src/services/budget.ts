@@ -1,5 +1,5 @@
 import { eq, sql } from 'drizzle-orm';
-import { canAddBudget } from '@harness/shared';
+import { OLLAMA_PREFIX, canAddBudget } from '@harness/shared';
 import type { ApprovalDecision, BudgetApprovalRequest, PendingApproval, SessionStatus } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { sessions, tasks } from '../db/schema.ts';
@@ -63,6 +63,21 @@ export class BudgetService {
     ];
     // Subscription sessions spend no money, and Ollama costs nothing in either mode.
     if (settings.get('claude.auth_mode') === 'api_key' && row.provider !== 'ollama') {
+      caps.push({ scope: 'day', capUsd: settings.get('budget.daily_usd'), usedUsd: usage.dayTotal() });
+    }
+    return caps.filter((c) => c.usedUsd >= c.capUsd);
+  }
+
+  /**
+   * The caps a call of the task's Planner counts against (DESIGN.md "Planner"): the task's, and in
+   * api_key mode the day's. The Planner has no session, so it has no session cap and no card.
+   */
+  checkTask(taskId: string): ExceededCap[] {
+    const { db, settings, usage } = this.#deps;
+    const task = db.select({ cap: tasks.budgetCapUsd, model: tasks.plannerModel }).from(tasks).where(eq(tasks.id, taskId)).get();
+    if (!task) throw new Error(`budget check: no task ${taskId}`);
+    const caps: ExceededCap[] = [{ scope: 'task', capUsd: task.cap, usedUsd: usage.taskTotal(taskId) }];
+    if (settings.get('claude.auth_mode') === 'api_key' && !task.model?.startsWith(OLLAMA_PREFIX)) {
       caps.push({ scope: 'day', capUsd: settings.get('budget.daily_usd'), usedUsd: usage.dayTotal() });
     }
     return caps.filter((c) => c.usedUsd >= c.capUsd);

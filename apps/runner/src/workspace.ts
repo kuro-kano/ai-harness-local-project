@@ -27,17 +27,61 @@ export async function assertWorkspaceDir(root: string, cwd: string): Promise<voi
   if (!info?.isDirectory()) throw new RpcError(RPC_ERROR.INVALID_PARAMS, `cwd is not a workspace folder: ${JSON.stringify(cwd)}`);
 }
 
+/** Left out at every depth, whatever .gitignore says. */
 const SCAN_SKIP = new Set(['.git', 'node_modules', '.harness']);
 const SCAN_MAX_FILES = 2000;
 const CLAUDE_MD_MAX_BYTES = 64 * 1024;
 
+export type ScanDeps = { exec: ExecFn; env: NodeJS.ProcessEnv };
+
 /**
- * workspace.scan: the file list and the root CLAUDE.md. Symlinks are listed but never followed.
- * The hash covers every path, also those beyond the limit, and no content.
+ * workspace.scan: the file list and the root CLAUDE.md. The list is what git shows of the
+ * workspace: tracked files that still exist, and untracked files that .gitignore (at any depth),
+ * .git/info/exclude and the global excludes do not ignore. A folder that is not a repository is
+ * walked instead. Symlinks are listed but never followed. The hash covers every path, also those
+ * beyond the limit, and no content.
  */
-export async function scanWorkspace(root: string, name: string): Promise<WorkspaceScanResult> {
+export async function scanWorkspace(root: string, name: string, deps: ScanDeps): Promise<WorkspaceScanResult> {
   const dir = workspacePath(root, name);
   await assertWorkspaceDir(root, dir);
+  const files = ((await gitFiles(dir, deps)) ?? (await walkFiles(dir))).filter((file) => !file.split('/').some((part) => SCAN_SKIP.has(part)));
+  // Code unit order: the hash must not depend on the locale.
+  files.sort();
+  const { text, truncated } = await readClaudeMd(path.join(dir, 'CLAUDE.md'));
+  return {
+    name,
+    files: files.slice(0, SCAN_MAX_FILES),
+    truncated: files.length > SCAN_MAX_FILES,
+    treeHash: createHash('sha256').update(files.join('\0')).digest('hex'),
+    claudeMd: text,
+    claudeMdTruncated: truncated,
+  };
+}
+
+/** The files git shows in the workspace, or null when git cannot tell (not a repository, no git). */
+async function gitFiles(dir: string, { exec, env }: ScanDeps): Promise<string[] | null> {
+  const git = (args: readonly string[]) =>
+    exec(
+      'git',
+      // The folder may belong to another user (a bind mount). fsmonitor would run a program named in the repository's config.
+      ['-c', `safe.directory=${dir}`, '-c', 'core.fsmonitor=false', '-C', dir, 'ls-files', '-z', ...args],
+      // Never the repository of a folder above the workspace; and nothing written to the index.
+      { env: { ...env, GIT_CEILING_DIRECTORIES: path.dirname(dir), GIT_OPTIONAL_LOCKS: '0' }, timeoutMs: 15_000 },
+    );
+  try {
+    const [listed, deleted] = await Promise.all([git(['--cached', '--others', '--exclude-standard']), git(['--deleted'])]);
+    if (listed.exitCode !== 0 || deleted.exitCode !== 0) return null;
+    const paths = (out: string) => out.split('\0').filter(Boolean);
+    const gone = new Set(paths(deleted.stdout));
+    // A file with a merge conflict is in the index more than once.
+    return [...new Set(paths(listed.stdout))].filter((file) => !gone.has(file));
+  } catch {
+    return null;
+  }
+}
+
+/** Every file under the folder, for a workspace that is not a git repository. */
+async function walkFiles(dir: string): Promise<string[]> {
   const files: string[] = [];
   const walk = async (relative: string): Promise<void> => {
     const entries = await readdir(path.join(dir, relative), { withFileTypes: true }).catch((error: unknown) => {
@@ -53,17 +97,7 @@ export async function scanWorkspace(root: string, name: string): Promise<Workspa
     }
   };
   await walk('');
-  // Code unit order: the hash must not depend on the locale.
-  files.sort();
-  const { text, truncated } = await readClaudeMd(path.join(dir, 'CLAUDE.md'));
-  return {
-    name,
-    files: files.slice(0, SCAN_MAX_FILES),
-    truncated: files.length > SCAN_MAX_FILES,
-    treeHash: createHash('sha256').update(files.join('\0')).digest('hex'),
-    claudeMd: text,
-    claudeMdTruncated: truncated,
-  };
+  return files;
 }
 
 async function readClaudeMd(file: string): Promise<{ text: string | null; truncated: boolean }> {

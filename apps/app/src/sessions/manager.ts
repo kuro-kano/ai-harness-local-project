@@ -139,9 +139,8 @@ export class SessionManager implements SessionTraffic {
   /** The skip-Planner path: an approved single-mode plan, and its main session started at once. */
   async createTask(request: CreateTaskRequest): Promise<CreateTaskResponse> {
     const { db, settings, models, agents, events, hub } = this.#deps;
-    if (request.skipPlanner !== true || request.agent === undefined) {
-      throw new HttpError(400, 'planner_not_ready', 'The Planner is not available yet: send skipPlanner with an agent.');
-    }
+    // A task with the Planner is the PlannerService's.
+    if (request.skipPlanner !== true || request.agent === undefined) throw new Error('createTask: only the skip-Planner path starts here');
     const workspace = db.select().from(workspaces).where(eq(workspaces.id, request.workspaceId)).get();
     if (!workspace) throw new HttpError(404, 'workspace_not_found', 'No such workspace.');
     const agent = agents.forSession(request.agent, 'main');
