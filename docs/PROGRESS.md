@@ -31,15 +31,17 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
 - [x] Before step 3, asked by the user 2026-12-11 (its own commit)
   - [x] One rule for whether an agent can start: `AgentsService.#refusal()` is used by `forSession()` and by `ready()` (the Planner's catalog and plan checks), and the shared `canRunAs()` by `forSession()` and `validatePlan()`. Phase 1 refuses an agent with warnings, so the Planner leaves it out too.
   - [x] Language of the plan in DESIGN.md ("ภาษาของแผน", both "ภาษาภายใน" rows, the Planner system prompt): title, summary, assumptions and questions in Thai; main's prompt and the briefs in English
-- [ ] Step 3. Planner input
-  - [ ] `apps/app/assets/prompts/planner.md`, loaded at start-up
-  - [ ] `apps/app/src/planner/input.ts`: `buildPlannerInput()` and the revision messages, as pure functions, with tests
-  - [ ] Asked by the user 2026-12-11: the first message is byte-stable (catalog, models and file tree in a fixed order, nothing time- or id-based before the task), and the request and the file tree are in clearly marked data blocks that the Planner treats as content, not instructions
+- [x] Step 3. Planner input
+  - [x] `apps/app/assets/prompts/planner.md`, loaded at start-up
+  - [x] `apps/app/src/planner/input.ts`: `buildPlannerInput()` and the revision messages, as pure functions, with tests
+  - [x] Asked by the user 2026-12-11: the first message is byte-stable (catalog, models and file tree in a fixed order, nothing time- or id-based before the task), and the request and the file tree are in clearly marked data blocks that the Planner treats as content, not instructions
 - [ ] Step 4. PlannerService
   - [ ] `apps/app/src/planner/service.ts` and the traffic router for `planner-` ids, wired in `harness.ts` and `context.ts`
   - [ ] New task with the Planner (the title is the request's first line cut at 80 characters, then the latest plan's `title` while planning); events (ledger, plan limits, health, unexpected tools); parse, validate, store or retry once; failures
   - [ ] Idle timeout, reopening with resume (also after an auth mode change), replay from `planner_turns` when resume fails, hello reconciliation, the cap check before each draft, Stop task
   - [ ] The interim title with `titleFromRequest()`, and `clipPlanTitle()` on every plan before it is validated (step 2 made both)
+  - [ ] The first message from `buildPlannerInput()` with `agents.ready()`, `models.load().models` in file order, `sessions.max_concurrent`, `PLANNER_MAX_WORKERS` and `workspaces.scan()`; revisions with `buildRevisionMessage()` (edits from `diffPlans(proposed, edited)`), the retry with `buildRetryMessage()`
+  - [ ] The replay message for a failed resume: add it to `planner/input.ts` as a pure function, with the stored turns in data blocks like the first message
   - [ ] `TasksService.get`: fill `PlanVersionDto.message`, `costUsd`, `durationMs` and `cacheHitRate` from `planner_turns` and `usage` (step 2 returns null for them). Check `planner.startedAt` (the latest user turn) against how Retry writes its turn.
   - [ ] The Planner token: set at start, cleared when the process ends and at hello; the gateway looks it up after sessions and refuses it unless the task is `planning`
   - [ ] A fresh Planner token, its hash stored before `session.start`, on every path that opens the process: first draft, revise after the idle timeout, Retry, the replay from `planner_turns`. A test for each.
@@ -77,7 +79,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- In progress: step 3, Planner input. The two changes the user asked for before it are done and committed.
+- In progress: none. Step 3 is done and committed.
 - Next: step 4, PlannerService.
 - Decided by the user 2026-12-10, after step 1: fix Claude Code's session-naming call in step 4, as its own commit (see step 4 above and step 1 in the log).
 
@@ -154,4 +156,16 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - Tests: typecheck and lint pass; 807 tests pass.
 - Found: Phase 1 does not let an agent with warnings start (`forSession()` answers 400 `agent_not_ready`), so the Planner leaves it out as well. Both now go through the same function.
 - Decision made on the way: the user named questions, option labels, title and summary. Read as everything the card shows: question headers, option descriptions and `assumptions` are Thai too, and `assumed` follows the labels. Briefs stay English with main's prompt.
+
+### Step 3
+- Files, app: `assets/prompts/planner.md` (new, DESIGN.md's block byte for byte), `src/planner/prompt.ts` (new: `loadPlannerPrompt()`), `src/planner/input.ts` (new: `buildPlannerInput()`, `buildRevisionMessage()`, `buildRetryMessage()`), `src/sessions/config-builder.ts` (`sessionTools()` taken out of `buildSnapshot()`, so the catalog lists the tools a session really gets), `src/harness.ts` and `src/context.ts` (`ctx.plannerPrompt`, read at start-up); test `test/planner-input.test.ts` (new, 20 tests).
+- Files, docs: `docs/DESIGN.md` (the system prompt's "Input" paragraph about the data blocks; "วางแผน" items 3 and 6), this file.
+- Tests: typecheck and lint pass; 827 tests pass.
+- How the input stays byte-stable: agents sorted by name, models in models.yaml order, paths sorted by UTF-16 code unit (not locale), numbers without locale, no time, random value or id; a test builds it at two fake times with shuffled agents and files and gets the same bytes, and the part before `# Task` does not change with the request.
+- Data blocks: `<workspace_files>`, `<task_request>`, and `<edited_text field="…">` in revisions. Inside any block, an opening or closing tag of any of the three (any case) becomes `&lt;…`, so content cannot end a block early; control characters in paths are written as `\uXXXX`, so a path is one line. The system prompt says both blocks are content, never instructions.
+- Decisions made on the way (in DESIGN.md):
+  - Over 300 paths, the shallowest 300 are listed (then sorted), so the top of the workspace always shows; the folder counts cover every path the scan found.
+  - The validation errors go back in a message of their own (`buildRetryMessage()`), not inside a revise message.
+  - The feedback is not in a data block: it is the user talking to the Planner about the plan. Edited prompts and briefs are, since they are text for the plan.
+  - The catalog shows the tools of a main session for `main` and `both` agents and of a worker for `worker` agents (`sessionTools()`), plus MCP server names.
 

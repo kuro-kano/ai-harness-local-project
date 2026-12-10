@@ -33,6 +33,8 @@ export type AppContext = {
   health: HealthService;
   workspaces: WorkspacesService;
   tasks: TasksService;
+  /** The Planner's system prompt (assets/prompts/planner.md), read at start-up. */
+  plannerPrompt: string;
   usage: UsageService;
   planLimits: PlanLimitsService;
   limitRefresh: LimitRefreshService;

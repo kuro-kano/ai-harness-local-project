@@ -46,18 +46,29 @@ export type SnapshotInput = {
   idleTimeoutMs: number;
 };
 
+/** What the session may not use: the agent's deny list, what its model or role cannot have, and the always-denied tools. */
+function deniedTools(agent: Pick<AgentDefinition, 'model' | 'deny'>, role: SessionRole): string[] {
+  // Web search runs at Anthropic, and only the main session talks to the user.
+  const unavailable = [...(isOllama(agent.model) ? ['WebSearch'] : []), ...(role === 'worker' ? [ASK] : [])];
+  return unique([...agent.deny, ...unavailable, ...ALWAYS_DENIED]);
+}
+
+/** The built-in tools a session of this agent and role gets. The Planner's agent catalog lists the same. */
+export function sessionTools(agent: Pick<AgentDefinition, 'model' | 'deny' | 'tools'>, role: SessionRole): string[] {
+  const denied = deniedTools(agent, role);
+  return unique([...(agent.tools === 'claude_code' ? CLAUDE_CODE_TOOLS : agent.tools), ASK]).filter((tool) => !denied.includes(tool));
+}
+
 export function buildSnapshot(input: SnapshotInput): SessionConfigSnapshot {
   const { agent, role } = input;
   const local = isOllama(agent.model);
-  // Web search runs at Anthropic, and only the main session talks to the user.
-  const unavailable = [...(local ? ['WebSearch'] : []), ...(role === 'worker' ? [ASK] : [])];
-  const denied = unique([...agent.deny, ...unavailable, ...ALWAYS_DENIED]);
+  const denied = deniedTools(agent, role);
   return {
     sessionId: input.sessionId,
     auth: sessionAuth(agent.model, input.authMode),
     model: agent.model,
     ...(!local && agent.effort && { effort: agent.effort }),
-    tools: unique([...(agent.tools === 'claude_code' ? CLAUDE_CODE_TOOLS : agent.tools), ASK]).filter((tool) => !denied.includes(tool)),
+    tools: sessionTools(agent, role),
     allowedTools: allowed([...agent.allow, 'mcp__harness__*']),
     disallowedTools: denied,
     permissionMode: agent.permission_mode,

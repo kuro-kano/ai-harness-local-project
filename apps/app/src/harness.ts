@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Logger } from 'pino';
 import { seedAgents } from './agents/seed.ts';
+import { loadPlannerPrompt } from './planner/prompt.ts';
 import { AgentsService } from './agents/service.ts';
 import type { AppConfig } from './config.ts';
 import type { AppContext } from './context.ts';
@@ -66,6 +67,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
   if (seededAgents.length > 0) log.info({ agents: seededAgents }, 'wrote the default agents');
   const agents = new AgentsService({ dir: config.agentsDir, models, mcp, log: log.child({ service: 'agents' }) });
   agents.watch();
+  const plannerPrompt = loadPlannerPrompt();
 
   const runner = new RunnerHub(log.child({ service: 'runner-hub' }), { heartbeatMs: options.runnerHeartbeatMs });
   const events = new EventsHub();
@@ -116,6 +118,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     health,
     workspaces,
     tasks: new TasksService({ db, approvals, events: sessionEvents, agents, models }),
+    plannerPrompt,
     usage,
     planLimits,
     limitRefresh,
