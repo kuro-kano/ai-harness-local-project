@@ -64,13 +64,13 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] When git refuses the repository (dubious ownership under 1000:1000), the scan walks the folder instead of answering an empty list; a test with git's real refusal and one without git. Checked in the runner image (git 2.39.5): our `-c safe.directory` gets past the check.
   - [x] Found on the way: a repository's own config could point `core.worktree` at another folder and list its files; `GIT_WORK_TREE` pins the scan to the workspace, with a test
   - [x] The Planner's idle timer runs only between turns (the runner starts it at `session.start` and at each result; every send stops it). Fixed a race: an idle timeout reported just before a message is refused marked the draft `stopped`, and the result was then dropped. Now the message goes to a new process and the draft goes on; a test for it.
-- [ ] Step 5. Revise, approve, cancel, retry
-  - [ ] `apps/app/src/routes/plans.ts` and the task routes; `SessionManager.startMain(task, plan)` for Confirm and the skip path; `buildSnapshot()` overrides
-  - [ ] Confirm and Cancel clear `tasks.planner_token_hash`
-  - [ ] Confirm sets the task's title from the approved plan, including an inline edit of the title (not from whatever plan is latest)
-  - [ ] Asked by the user 2026-12-11: "out of turns without a plan" (`failed` `no_plan`) has a visible state with Retry and Revise. With a proposed plan, Revise is the plan's route (it already works while the Planner is `failed`). Without one (the first draft), a route that sends feedback to the Planner, for `stopped` and `failed`; the error's message says the Planner ran out of turns.
-  - [ ] At the end of step 5 (asked by the user 2026-12-11): move decisions (1) to (8) of step 4 from this file into DESIGN.md, including how `tasks.planner_sdk_session_id` and `tasks.planner_token_hash` are used
-  - [ ] Tests: revise with inline edits, approve with edits, `planner_busy` and `plan_superseded` for both, `plan_invalid`, Cancel during a draft with the late result dropped, the Planner token refused after Confirm and after Cancel, skip-Planner unchanged, the first message after a failed start
+- [x] Step 5. Revise, approve, cancel, retry
+  - [x] `apps/app/src/routes/plans.ts` and the task routes; `SessionManager.startMain(task, plan)` for Confirm and the skip path; `buildSnapshot()` overrides
+  - [x] Confirm and Cancel clear `tasks.planner_token_hash`
+  - [x] Confirm sets the task's title from the approved plan, including an inline edit of the title (not from whatever plan is latest)
+  - [x] Asked by the user 2026-12-11: "out of turns without a plan" (`failed` `no_plan`) has a visible state with Retry and Revise. With a proposed plan, Revise is the plan's route (it already works while the Planner is `failed`). Without one (the first draft), a route that sends feedback to the Planner, for `stopped` and `failed`; the error's message says the Planner ran out of turns.
+  - [x] At the end of step 5 (asked by the user 2026-12-11): move decisions (1) to (8) of step 4 from this file into DESIGN.md, including how `tasks.planner_sdk_session_id` and `tasks.planner_token_hash` are used
+  - [x] Tests: revise with inline edits, approve with edits, `planner_busy` and `plan_superseded` for both, `plan_invalid`, Cancel during a draft with the late result dropped, the Planner token refused after Confirm and after Cancel, skip-Planner unchanged, the first message after a failed start
 - [ ] Step 6. UI: New task and the Planner node
   - [ ] The Planner node and the card without a plan for `failed` `no_plan` ("out of turns without a plan"): Retry, Revise and Cancel (asked by the user 2026-12-11)
   - [ ] Rail text for `stopped` and `failed` (step 2 left the generic "ถูกขัดจังหวะ" and "ผิดพลาด"); the session line's Planner text per state is a first version from step 2
@@ -89,9 +89,9 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: step 4, and the user's checks before step 5.
-- In progress: step 5.
-- Next: step 6.
+- Done: steps 0 to 5, and the user's checks before step 5.
+- In progress: none.
+- Next: step 6 (UI: New task and the Planner node).
 - Decided by the user 2026-12-10, after step 1: fix Claude Code's session-naming call in step 4, as its own commit (see step 4 above and step 1 in the log).
 
 ## Stop points
@@ -200,7 +200,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - Files, app: `src/planner/service.ts` (new), `src/planner/traffic.ts` (new: `planner-` ids to the PlannerService, the rest to the SessionManager, which never sees a Planner id at hello), `src/planner/input.ts` (`buildReplayMessage()`, `RETRY_MESSAGE_START` and `isRetryMessage()`, the `plan_answer` data tag), `src/harness.ts` and `src/context.ts` (wiring), `src/routes/sessions.ts` (New task without `skipPlanner` goes to the Planner; Stop task also stops a draft), `src/sessions/manager.ts` (`planner_not_ready` removed), `src/gateway/session-auth.ts` (`findCallerByToken()`: sessions first, then `tasks.planner_token_hash`), `src/gateway/routes.ts` (the caller may be a Planner: served only while the task is `planning`, the task and day caps without a card, usage with a null session), `src/services/budget.ts` (`checkTask()`), `src/services/tasks.ts` (each version's message, cost, duration and cache hit rate; `startedAt`), `src/sessions/session-files.ts` (the Bash check refuses `/sessions/planner-<uuid>`).
   - Tests: `apps/app/test/planner.test.ts` (new, 19 tests, both auth modes), `apps/app/test/session-files.test.ts` (3 cases), `apps/app/test/sessions.test.ts` (the `planner_not_ready` test now only checks `agent` without `skipPlanner`). Checked that the router, the token order and the gateway's task check each fail a test when broken.
   - Tests: typecheck and lint pass; 869 tests pass.
-  - Decisions made on the way (not in DESIGN.md, for the user to confirm):
+  - Decisions made on the way (moved into DESIGN.md "Planner" at the end of step 5, as the user asked):
     - Retry: when the last message has no answer, the same `planner_turns` row is sent again and its `created_at` moves to now. When it has one (a draft that ended `no_plan` after the harness's message), the last message the user sent is stored again and sent.
     - `planner.startedAt` and a version's duration start at the last message the user sent (also when Retry sent it again), not at the harness's message about a plan that did not pass: that message is part of the same draft.
     - A version's `message` is the request for v1 (not the whole first input) and the revise message after that. Its cost and cache hit rate cover all usage without a session after the previous version up to it, so a stopped or failed attempt in between counts toward the version that followed.
@@ -215,4 +215,16 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - Files: `apps/runner/src/workspace.ts` (`GIT_WORK_TREE`, comments), `apps/runner/test/workspace.test.ts` (4 new tests: no commits, a repository of another user via git's `GIT_TEST_ASSUME_DIFFERENT_OWNER`, the walk when git refuses or is missing, another `core.worktree`), `apps/app/src/planner/service.ts` (an `idle_timeout` end never stops a draft), `apps/app/test/planner.test.ts` (the race), `docs/DESIGN.md` (`workspace.scan`; the idle timer in "Planner").
 - Measured: in `harness-runner:latest` (git 2.39.5), a root-owned repository read as user 1000: exit 128 "detected dubious ownership" without `-c safe.directory`, the list with it. Locally (git 2.53), a `core.worktree` in the repository's config makes `ls-files` list another folder; `-c core.worktree` does not override it, `GIT_WORK_TREE` does. The tests of `GIT_WORK_TREE`, `safe.directory` and the idle-timer race each fail when that line is taken out. Tests: typecheck and lint pass; 874 tests pass.
 - Found: the scan already listed untracked files (`--others`) and already fell back when git exited non-zero; the existing tests ran on repositories without commits. The `core.worktree` leak and the idle-timer race were real and are fixed.
+
+### Step 5
+- Files, shared: `src/api.ts` (`ApiError.error.details`, `RevisePlannerRequest`).
+- Files, app: `src/routes/plans.ts` (new: revise, approve, cancel, `planner/retry`, `planner/revise`), `src/routes/api.ts` (registers it), `src/planner/service.ts` (`approve()`, `cancel()`, `redraft()`; the checks of revise and Confirm in one place, again inside Confirm's transaction; the `no_plan` message says when the Planner ran out of turns), `src/planner/input.ts` (`buildRedraftMessage()`), `src/sessions/manager.ts` (`startMain()`, used by Confirm and the skip path), `src/sessions/config-builder.ts` (`buildSnapshot()` takes the plan's model and effort as `overrides`), `src/http-error.ts` and `src/servers/common.ts` (`details`), `src/harness.ts` (the Planner gets the SessionManager).
+- Files, docs: `docs/DESIGN.md` (the `tasks` columns, how a draft ends, Retry, Revise without a plan, the numbers of each version, extra usage, replay, Confirm's transaction, Cancel, the gateway's Planner provider and 403 text, health's name, the API table, the Plan card without a plan).
+- Tests: `apps/app/test/planner.test.ts` (9 new tests through the routes: revise with the card's edits, answers and a long text; `planner_busy` and `plan_superseded` for revise and Confirm; Confirm with edits (approved plan, title, main on the plan's model, effort and budget, first message `plan` v1, the Planner closed); Confirm without edits and with edits equal to the plan; `plan_invalid` with its list and nothing written; a main session that cannot start and Resume sending the approved prompt; Cancel during a draft with a late result dropped; the Planner token refused after Confirm and after Cancel; out of turns without a plan, then Retry and Revise without a plan; Revise without a plan after a stopped first draft), `apps/app/test/planner-input.test.ts` (the redraft, retry and replay messages). The skip-Planner tests are unchanged and pass.
+- Tests: typecheck and lint pass; 886 tests pass.
+- Decisions made on the way (in DESIGN.md):
+  - Revise without a plan is its own route, `POST /api/tasks/:id/planner/revise` with `{ feedback }`, for a first draft that stopped or failed; with a waiting plan it answers 409 `plan_proposed`, because the plan's revise carries the card's answers and edits.
+  - Cancel closes the Planner (`session.close` also stops a running draft) instead of interrupting first, and sets a running draft to `stopped`.
+  - After Confirm and Cancel the Planner token is cleared, so the gateway answers 401 (unknown); a 403 is for a known token of a task that no longer plans.
+  - The skip path keeps its first message as the user's (`origin: user`) and runs the agent's own model and effort; only Confirm passes `overrides`.
 

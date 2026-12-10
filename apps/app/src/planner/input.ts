@@ -193,6 +193,14 @@ export function buildRevisionMessage({ feedback, answers = {}, edits = [] }: Rev
   return parts.join('\n\n');
 }
 
+/**
+ * The user's message when no plan waits: the first draft stopped or failed, also out of turns
+ * without a plan (DESIGN.md "Plan card"). A plan is still due, so it asks for one.
+ */
+export function buildRedraftMessage(feedback: string): string {
+  return ['There is no plan yet: the last draft ended without one. Draft the plan.', `Feedback from the user:\n${feedback.trim()}`].join('\n\n');
+}
+
 /** How the harness's message about a plan that did not pass begins. Nothing else sent to the Planner begins so. */
 export const RETRY_MESSAGE_START = 'The harness checked your plan and found these problems:';
 

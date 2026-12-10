@@ -2,6 +2,7 @@ import { ALWAYS_DENIED, CLAUDE_CODE_TOOLS, OLLAMA_PREFIX } from '@harness/shared
 import type {
   AgentDefinition,
   AuthMode,
+  Effort,
   McpServerConfig,
   PermissionDecision,
   SessionAuth,
@@ -44,6 +45,8 @@ export type SnapshotInput = {
   /** The protocol block of the session's role, after HARNESS_PROMPT; empty until P3. */
   protocol: string;
   idleTimeoutMs: number;
+  /** An approved plan's model and effort, in place of the agent's (DESIGN.md "Planner": Confirm). */
+  overrides?: { model: string; effort: Effort };
 };
 
 /** What the session may not use: the agent's deny list, what its model or role cannot have, and the always-denied tools. */
@@ -60,7 +63,9 @@ export function sessionTools(agent: Pick<AgentDefinition, 'model' | 'deny' | 'to
 }
 
 export function buildSnapshot(input: SnapshotInput): SessionConfigSnapshot {
-  const { agent, role } = input;
+  const { role } = input;
+  // What it cannot have depends on the model it runs on (no WebSearch on Ollama).
+  const agent = input.overrides ? { ...input.agent, ...input.overrides } : input.agent;
   const local = isOllama(agent.model);
   const denied = deniedTools(agent, role);
   return {
@@ -95,7 +100,7 @@ export function unexpectedTools(snapshot: Pick<SessionConfigSnapshot, 'tools' | 
 const allowed = (rules: readonly string[]) => unique(rules).filter((rule) => toolOf(rule) !== ASK);
 
 /** Nothing here may change between turns (no times, no random values): it is the start of the cached prefix. */
-function systemPrompt({ agent, claudeMd, protocol }: SnapshotInput): SessionConfig['systemPrompt'] {
+function systemPrompt({ agent, claudeMd, protocol }: Pick<SnapshotInput, 'agent' | 'claudeMd' | 'protocol'>): SessionConfig['systemPrompt'] {
   const text = [agent.body, claudeMdSection(claudeMd), HARNESS_PROMPT, protocol.trim()].filter(Boolean).join('\n\n');
   return agent.system_prompt === 'claude_code' ? { type: 'preset', preset: 'claude_code', append: text } : text;
 }

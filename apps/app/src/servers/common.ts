@@ -6,7 +6,7 @@ import { HttpError } from '../http-error.ts';
 export function installErrorHandler(app: FastifyInstance): void {
   app.setErrorHandler((error: FastifyError | HttpError | ZodError, request, reply) => {
     if (error instanceof HttpError) {
-      return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
+      return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message, ...(error.details && { details: error.details }) } });
     }
     if (error instanceof ZodError) {
       const message = error.issues.map((i) => `${i.path.join('.') || 'value'}: ${i.message}`).join('; ');

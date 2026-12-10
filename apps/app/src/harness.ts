@@ -120,6 +120,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     health,
     usage,
     planLimits,
+    sessions,
     prompt: plannerPrompt,
   });
   runner.serve(routeTraffic(planner, sessions));

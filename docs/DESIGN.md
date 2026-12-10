@@ -255,6 +255,9 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 
 **สถานะ**: migration 0002 เพิ่มใน `tasks`: `planner_model`, `planner_sdk_session_id`, `planner_token_hash` (unique), `planner_status` (`drafting` | `ready` | `stopped` | `failed` ว่างเมื่อข้าม Planner) และ `planner_error_json` สถานะที่ UI เห็นคิดจากค่าเหล่านี้ สถานะของ task และแผนล่าสุด:
 
+- `planner_sdk_session_id`: session id ของ SDK จาก `system/init` ของร่างล่าสุด ร่างถัดไปที่ต้องเปิด process ใหม่ resume จากค่านี้ ล้างเมื่อ resume ล้มและเล่นซ้ำจาก `planner_turns` แล้วเก็บค่าใหม่จาก init ของ session ใหม่
+- `planner_token_hash`: SHA-256 ของ token ของ Gateway ของ process ที่เปิดอยู่ (เฉพาะเมื่อผ่าน Gateway) ดู "อายุของ token" ว่าว่างเมื่อไหร่
+
 | สถานะ | เมื่อ | ไฟ |
 | --- | --- | --- |
 | `drafting` | กำลังร่าง | เขียว |
@@ -266,11 +269,27 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 | `skipped` | ข้าม Planner | เทา |
 
 - **ได้ผลลัพธ์**: parse และตรวจ (ดู "Plan") แล้วเก็บเป็นแผน vN `proposed` หรือส่งกลับ 1 ครั้ง เมื่อเก็บ version ใหม่ อันก่อนหน้าเป็น `superseded` ความล้มเหลวเก็บใน `planner_status` และ `planner_error_json`
-- **revise ที่ล้มหรือถูกหยุด**: แผนก่อนหน้ายัง `proposed` และยืนยันได้ การ์ดแสดงความล้มเหลวเป็นหมายเหตุพร้อมปุ่ม ลองใหม่
+- **ร่างจบแบบไหน** (ตัดสินใจ 2026-12-11):
+  - app ปิด process ระหว่างร่าง (รวม runner ปิดตัว) หรือร่างถูก interrupt โดยไม่มีใครสั่ง: `stopped`
+  - idle timeout ไม่ทำให้ร่างหยุด (ดู "Revise และ resume")
+  - Claude Code crash หรือออกเองระหว่างร่าง: `failed` `session_crashed` ส่วน `session.start` หรือ `session.send` ที่ไม่สำเร็จ: `failed` `start_failed`
+  - Gateway ตอบ 403 เพราะเปลี่ยนเป็นโหมด subscription: `failed` `auth_mode_changed` ลองใหม่เปิด process ใหม่บน plan
+  - ครบ `maxTurns` โดยไม่มีแผน นับเป็นคำตอบที่ไม่มีแผน (ดู "Plan"): ส่งกลับ 1 ครั้ง ครั้งที่สองเป็น `no_plan` ที่ข้อความบอกว่า Planner ใช้ turn หมดโดยไม่ได้แผน
+- **revise ที่ล้มหรือถูกหยุด**: แผนก่อนหน้ายัง `proposed` และยืนยันได้ การ์ดแสดงความล้มเหลวเป็นหมายเหตุพร้อมปุ่ม ลองใหม่ และยัง revise แผนนั้นได้
+- **ร่างแรกที่ล้มหรือถูกหยุด** (ยังไม่มีแผน รวม `no_plan` จากการใช้ turn หมด): การ์ดมี ลองใหม่, แก้แผน และ ยกเลิก แก้แผนส่งข้อความของ user ถึง Planner ผ่าน `POST /api/tasks/:id/planner/revise` ข้อความบอกว่ายังไม่มีแผนและขอแผน (`buildRedraftMessage()`) เมื่อมีแผนรออยู่ route นี้ตอบ 409 `plan_proposed` เพราะ revise ของแผนส่งคำตอบและการแก้ในการ์ดไปด้วย (ตัดสินใจ 2026-12-11 ตามที่ user ขอ)
 - **restart ระหว่างร่าง**: ที่ `runner.hello` Planner ที่ runner ไม่ได้ list เป็น `stopped` ลองใหม่ส่งข้อความที่ยังไม่ได้คำตอบซ้ำ
-- **ชน limit ของ plan**: error `limited` พร้อมเวลา reset ไม่ลองใหม่เอง ต้องกด ลองใหม่
+- **ลองใหม่** (ตัดสินใจ 2026-12-11): ถ้าข้อความล่าสุดยังไม่ได้คำตอบ ส่งแถวนั้นของ `planner_turns` ซ้ำ และเลื่อน `created_at` ของแถวเป็นตอนที่ส่ง ถ้าข้อความล่าสุดได้คำตอบแล้ว (ร่างที่จบด้วย `no_plan` หลังข้อความของ harness) เก็บข้อความล่าสุดที่ user ส่ง (ไม่ใช่ของ harness) เป็นแถวใหม่แล้วส่ง
+- **ชน limit ของ plan**: error `limited` พร้อมเวลา reset ไม่ลองใหม่เอง ต้องกด ลองใหม่ ถ้าบัญชีเปิด extra usage ไว้ app interrupt ร่างแบบเดียวกับ turn ของ session (ดู "Plan limits") แล้วร่างล้มด้วย `limited` พร้อมเวลา reset
+- **การเล่นซ้ำ** (ดู "Revise และ resume") ไม่เก็บข้อความที่เล่นซ้ำลง `planner_turns` แถวต่างๆ คงเป็นบทสนทนาตามที่เกิดขึ้นจริง
+- **ตัวเลขของแต่ละ version** ใน Task view (ตัดสินใจ 2026-12-11):
+  - ข้อความของ version คือคำขอของ user สำหรับ v1 (ไม่ใช่ input แรกทั้งก้อน) แล้วเป็นข้อความ revise ของ version นั้น คือข้อความล่าสุดที่ user ส่งในช่วงหลัง version ก่อนหน้าจนถึง version นี้
+  - เวลาที่ร่างใช้ และ `planner.startedAt` นับจากตอนที่ข้อความนั้นถูกส่งครั้งล่าสุด (ลองใหม่ส่งซ้ำแล้วเริ่มนับใหม่) ไม่นับจากข้อความของ harness ที่ส่งแผนที่ไม่ผ่านกลับ เพราะข้อความนั้นเป็นส่วนของร่างเดียวกัน
+  - ค่าใช้จ่ายและ cache hit rate รวม usage ที่ไม่มี session ทั้งหมดหลัง version ก่อนหน้าจนถึง version นี้ ร่างที่ถูกหยุดหรือล้มในช่วงนั้นจึงนับรวมกับ version ที่ตามมา
 
 **Confirm**: เก็บ `edited_json` (เฉพาะเมื่อต่างจากแผน) ตั้งแผนเป็น `approved` และ task เป็น `running` ตั้งชื่องานเป็น `title` ของแผนที่อนุมัติ (รวมที่แก้ในการ์ด ไม่ใช่ของแผนล่าสุดที่เห็น) ปิด Planner และล้าง `tasks.planner_token_hash`
+
+- ตรวจทุกอย่างที่ปฏิเสธได้ก่อนเขียน (แผน, agent, auth, workspace) แล้วเขียนแผน, task และ session ของ main ใน transaction เดียว ซึ่งตรวจซ้ำว่าแผนยังเป็นแผน `proposed` และไม่ได้กำลังร่าง เพราะระหว่าง scan workspace อาจมีร่างใหม่เริ่ม (`SessionManager.startMain()` ใช้ร่วมกับทางข้าม Planner)
+- `plan_invalid` ตอบรายการ error ใน `error.details`
 
 - แล้วเริ่ม main จาก `plan.main`: agent จาก AGENT.md กับ model, effort และ budget ของแผน (budget ไม่เกิน cap ของ task) `buildSnapshot()` รับ model และ effort ที่ override และ provider ตาม model
 - ข้อความแรกของ main คือ prompt ที่อนุมัติ เก็บเป็น `harness.message` ที่มี origin ใหม่ `plan` ซึ่งนับเป็นข้อความของ user Resume หลังเริ่มไม่สำเร็จจึงส่งซ้ำ ใน transcript เขียนว่า "prompt จากแผน vN"
@@ -278,7 +297,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - ยืนยันแผนที่ไม่ใช่แผน `proposed` ปัจจุบัน (version ใหม่เพิ่งมา) ได้ 409 `plan_superseded` และการ์ดแสดง version ใหม่
 - เหตุที่ไม่ "หยุดร่างแล้วยืนยันเลย": Confirm ไม่ควรหยุดอะไรเป็นผลข้างเคียง และควรยืนยันเฉพาะแผนที่ user เห็น ร่างอาจเสร็จระหว่างที่กดกับตอนที่ request ถึง app การปฏิเสธครอบกรณีนี้ด้วย
 
-**Cancel** (บนการ์ดแผนหรือการ์ด error): `POST /api/tasks/:id/cancel` ใช้ได้เฉพาะตอน task ยัง `planning` รวมระหว่างร่าง: interrupt และปิด Planner ล้าง `tasks.planner_token_hash` แผน `proposed` เป็น `cancelled` และ task เป็น `cancelled` ผลลัพธ์ที่มาทีหลังถูกทิ้ง แต่ usage ยังถูกบันทึก
+**Cancel** (บนการ์ดแผนหรือการ์ด error): `POST /api/tasks/:id/cancel` ใช้ได้เฉพาะตอน task ยัง `planning` รวมระหว่างร่าง: ปิด Planner (`session.close` หยุดร่างที่รันอยู่ไปด้วย) ล้าง `tasks.planner_token_hash` แผน `proposed` เป็น `cancelled` task เป็น `cancelled` และร่างที่รันอยู่เป็น `stopped` ผลลัพธ์ที่มาทีหลังถูกทิ้ง แต่ usage ยังถูกบันทึก
 
 **Stop task** ระหว่างร่าง (ปุ่ม Stop ข้าง "กำลังร่างแผน…" ก็คือปุ่มนี้) interrupt Planner และ Planner เป็น `stopped`
 
@@ -291,7 +310,8 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 
 **โหมด API key**: Planner ได้ token ของ Gateway เป็นของตัวเอง ใหม่ทุกครั้งที่ process เริ่ม เหมือน session (ดู "อายุของ token" ใน "Model Gateway")
 
-- Gateway เช็ค cap ของ task และของวัน (Planner ไม่มี cap ของ session) และบันทึก usage ที่ `session_id` ว่าง
+- Gateway เช็ค cap ของ task และของวัน (Planner ไม่มี cap ของ session) และบันทึก usage ที่ `session_id` ว่าง provider ของ Planner คิดจาก model (`ollama:` เป็น Ollama) แบบเดียวกับ config ของ session
+- 403 ในโหมด subscription ของ token ของ Planner บอก "Retry the draft to continue on the plan." (ของ session บอกให้ Resume)
 - ไม่มี call ตั้งชื่อ session ของ Claude Code (ข้อ 19) เพราะ runner ตั้ง `title` ให้ทุก session รวม Planner input ของ Planner จึงไม่ถูกส่งซ้ำ
 - เมื่อถูกปฏิเสธ ร่างนั้นจบด้วย error `budget` ไม่มีการ์ด budget เพราะการ์ดเป็นของ session
 
@@ -300,7 +320,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - usage มาจาก SDK message ของ Planner ผ่าน `UsageTracker` (`source = sdk`, task id และ `session_id` ว่าง) แบบเดียวกับ `LimitRefreshService`
 - `rate_limit_event` อัปเดต limit ของ plan
 - ผล login นับเป็น health ของ Claude
-- `system/init` ที่มี tool อื่นนอกจาก `StructuredOutput` ถูกเขียนลง log และทำให้ health ของ Claude เป็นสีอำพัน เหมือน session
+- `system/init` ที่มี tool อื่นนอกจาก `StructuredOutput` ถูกเขียนลง log และทำให้ health ของ Claude เป็นสีอำพัน เหมือน session รายละเอียดของ health เรียก Planner ว่า "Planner" แทนชื่อ agent
 
 **Cap**: ก่อนทุกร่าง ถ้าถึง cap ของ task (หรือของวันในโหมด API key) ร่างนั้นไม่รันและ error เป็น `budget` ในโหมด subscription ร่างจึงเกิน cap ได้ไม่เกิน 1 ร่าง เหมือน session ที่เกินได้ 1 message ส่วนโหมด API key Gateway เช็คทุก request ด้วย
 
@@ -527,7 +547,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 7. ปุ่ม ยืนยันแผน (น้ำเงิน, `Ctrl+Enter`), แก้แผน (focus ช่องพิมพ์), ยกเลิก
 
 - **ระหว่างร่าง**: ขึ้น "กำลังร่างแผน… mm:ss" กับปุ่ม Stop การ์ดของ version ก่อนหน้า (ถ้ามี) กดไม่ได้ ส่วนปุ่ม ยืนยันแผน บอกให้หยุดร่างก่อน
-- **หยุดหรือล้ม**: ถ้ายังไม่มีแผน การ์ด stopped หรือ error มีปุ่ม ลองใหม่ และ ยกเลิก ถ้ามีแผนก่อนหน้า การ์ดแผนแสดงหมายเหตุพร้อม ลองใหม่ และยังยืนยันได้
+- **หยุดหรือล้ม**: ถ้ายังไม่มีแผน การ์ด stopped หรือ error มีปุ่ม ลองใหม่, แก้แผน (ช่องพิมพ์ส่งถึง Planner) และ ยกเลิก รวมเมื่อ Planner ใช้ turn หมดโดยไม่ได้แผน (`no_plan`) ซึ่งการ์ดบอกตรงๆ ถ้ามีแผนก่อนหน้า การ์ดแผนแสดงหมายเหตุพร้อม ลองใหม่ และยังแก้แผนและยืนยันได้
 
 การแก้ในการ์ด (title, model, effort, budget, การเริ่ม, prompt, brief) ไม่เรียก Planner และอยู่ใน browser (store ต่อ plan id อยู่รอดเมื่อเปลี่ยนหน้า แต่ไม่รอด reload) จนกว่าจะส่งไปกับ ยืนยันแผน ซึ่งเก็บลง `edited_json` เมื่อต่างจากแผน หรือกับ revise ซึ่งบอก Planner ว่าแก้อะไรไปและให้คงไว้ ถ้าต้องคิดแผนใหม่ ให้กด แก้แผน แล้วพิมพ์ในช่องพิมพ์ซึ่งระหว่างนี้ส่งถึง Planner หรือเลือกคำตอบแล้วกด "ส่งคำตอบให้ Planner" ทั้งสองทางได้ version ใหม่
 
@@ -562,7 +582,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 
 | ตาราง | field หลัก |
 | --- | --- |
-| `tasks` | id, title, request (ข้อความที่ user พิมพ์ตอน New task แสดงเป็นคำขอแบบย่อในหัวงาน และใช้ได้แม้ข้าม Planner), workspace\_id, status (planning/running/waiting/idle/done/cancelled), budget\_cap\_usd, planner\_effort (xhigh/high), planner\_model, planner\_sdk\_session\_id, planner\_token\_hash (unique, ดู "อายุของ token"), planner\_status (drafting/ready/stopped/failed ว่าง = ข้าม Planner), planner\_error\_json, created\_at |
+| `tasks` | id, title, request (ข้อความที่ user พิมพ์ตอน New task แสดงเป็นคำขอแบบย่อในหัวงาน และใช้ได้แม้ข้าม Planner), workspace\_id, status (planning/running/waiting/idle/done/cancelled), budget\_cap\_usd, planner\_effort (xhigh/high), planner\_model, planner\_sdk\_session\_id (resume ร่างถัดไป ดู "Planner"), planner\_token\_hash (unique, ดู "อายุของ token"), planner\_status (drafting/ready/stopped/failed ว่าง = ข้าม Planner), planner\_error\_json, created\_at |
 | `planner_turns` | id, task\_id, role (user/assistant), content (ทุกข้อความที่ส่งถึง Planner และทุกแผนที่ได้กลับ), plan\_id, created\_at |
 | `plans` | id, task\_id, version, json, edited\_json, status (proposed/approved/superseded/cancelled), created\_at |
 | `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama/mock: mock ใช้ใน test เท่านั้น), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash (ของ Gateway ล้างเมื่อ process จบ ดู "อายุของ token"), config\_json (SessionConfig ตอนเริ่ม ไม่มี env และ token เก็บ MCP server แค่ชื่อ), created\_at |
@@ -587,9 +607,10 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `GET /api/tasks`, `GET /api/tasks/:id` | รายการ (มี `plannerState`) / รายละเอียด + session tree + usage + `planner` (state, model, effort, startedAt, error, costUsd) + `plans` (ทุก version ใหม่สุดก่อน แต่ละอันมีแผน, การแก้, คำเตือน, ข้อความที่ส่งแล้วได้แผนนี้, costUsd, durationMs และ cacheHitRate จากแถว `usage` ในช่วงเวลาของร่างนั้น) + ตัวเลขที่การ์ดใช้ตรวจการแก้ inline |
 | `POST /api/tasks/:id/stop`, `POST /api/tasks/:id/done` | หยุด (ระหว่างร่าง interrupt Planner) / ปิด task |
 | `POST /api/tasks/:id/cancel` | ยกเลิก task ที่ยัง `planning` รวมระหว่างร่าง (ดู "Planner") |
-| `POST /api/tasks/:id/planner/retry` | ร่างใหม่หลังร่างที่ถูกหยุดหรือล้ม (รวม revise) โดยส่งข้อความที่ยังไม่ได้คำตอบซ้ำ |
+| `POST /api/tasks/:id/planner/retry` | ร่างใหม่หลังร่างที่ถูกหยุดหรือล้ม (รวม revise) โดยส่งข้อความที่ยังไม่ได้คำตอบซ้ำ (ดู "ลองใหม่" ใน "Planner") ตอบ 202 |
+| `POST /api/tasks/:id/planner/revise` | body `{ feedback }` ส่งข้อความถึง Planner เมื่อยังไม่มีแผนรออยู่ (ร่างแรกถูกหยุดหรือล้ม) ตอบ 202 ตอบ 409 `planner_busy` ระหว่างร่าง และ 409 `plan_proposed` เมื่อมีแผนรออยู่ |
 | `POST /api/plans/:id/revise` | body `{ feedback?, answers?, edited? }` ต้องมี feedback หรือ answers ตอบ 202 แล้ว version ใหม่มาทาง `plan.updated` ตอบ 409 `plan_superseded` เมื่อไม่ใช่แผน `proposed` ปัจจุบัน และ 409 `planner_busy` ระหว่างร่าง |
-| `POST /api/plans/:id/approve` | body `{ edited? }` (แผนที่แก้ในการ์ด) ตอบ `{ sessionId }` ของ main ตอบ 409 สองแบบเดียวกับ revise และ 400 `plan_invalid` พร้อมรายการ error |
+| `POST /api/plans/:id/approve` | body `{ edited? }` (แผนที่แก้ในการ์ด) ตอบ `{ sessionId }` ของ main ตอบ 409 สองแบบเดียวกับ revise และ 400 `plan_invalid` พร้อมรายการ error ใน `error.details` |
 | `POST /api/sessions/:id/messages` | ส่งข้อความเข้า session |
 | `POST /api/sessions/:id/{interrupt,resume,fork,handoff}` | ควบคุม session |
 | `GET /api/sessions/:id/events?after=` | history |

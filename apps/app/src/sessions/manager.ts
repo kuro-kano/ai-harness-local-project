@@ -15,10 +15,12 @@ import {
   titleFromRequest,
 } from '@harness/shared';
 import type {
+  AgentDefinition,
   ApprovalDecision,
   AuthMode,
   CreateTaskRequest,
   CreateTaskResponse,
+  Effort,
   PermissionCancelledParams,
   PermissionRequestParams,
   PermissionResult,
@@ -32,6 +34,7 @@ import type {
   SessionEventsResponse,
   SessionStatus,
 } from '@harness/shared';
+import type { HarnessMessageEvent as HarnessMessage } from '@harness/shared';
 import type { AgentsService } from '../agents/service.ts';
 import type { AppConfig } from '../config.ts';
 import type { Db } from '../db/client.ts';
@@ -138,31 +141,14 @@ export class SessionManager implements SessionTraffic {
 
   /** The skip-Planner path: an approved single-mode plan, and its main session started at once. */
   async createTask(request: CreateTaskRequest): Promise<CreateTaskResponse> {
-    const { db, settings, models, agents, events, hub } = this.#deps;
+    const { db, settings, agents } = this.#deps;
     // A task with the Planner is the PlannerService's.
     if (request.skipPlanner !== true || request.agent === undefined) throw new Error('createTask: only the skip-Planner path starts here');
     const workspace = db.select().from(workspaces).where(eq(workspaces.id, request.workspaceId)).get();
     if (!workspace) throw new HttpError(404, 'workspace_not_found', 'No such workspace.');
     const agent = agents.forSession(request.agent, 'main');
-    const { workspacesDir } = this.#requireRunner();
 
     const taskId = newId();
-    const sessionId = newId();
-    const provider = models.has(agent.model, 'ollama') ? 'ollama' : 'anthropic';
-    this.#requireAuth(provider);
-    const { claudeMd } = await this.#deps.workspaces.scan(workspace.name);
-    const snapshot = buildSnapshot({
-      sessionId,
-      agent,
-      role: 'main',
-      authMode: settings.get('claude.auth_mode'),
-      cwd: `${workspacesDir.replace(/\/+$/, '')}/${workspace.name}`,
-      claudeMd,
-      protocol: '',
-      idleTimeoutMs: settings.get('sessions.idle_close_minutes') * 60_000,
-    });
-    const prepared = this.#prepare({ id: sessionId, agent: agent.name, provider, sdkSessionId: null, configJson: snapshot });
-
     const budgetCapUsd = request.budgetUsd ?? settings.get('budget.task_usd');
     const budgetUsd = Math.min(agent.budget_usd, budgetCapUsd);
     const title = titleFromRequest(request.request);
@@ -176,43 +162,95 @@ export class SessionManager implements SessionTraffic {
       questions: [],
       assumptions: [],
     };
+    const sessionId = await this.startMain({
+      taskId,
+      workspace: workspace.name,
+      agent,
+      budgetUsd,
+      // The agent as it is: no model or effort of a plan.
+      message: { text: request.request, origin: 'user' },
+      write: () => {
+        db.insert(tasks)
+          .values({
+            id: taskId,
+            title,
+            request: request.request,
+            workspaceId: workspace.id,
+            status: 'running',
+            budgetCapUsd,
+            plannerEffort: request.plannerEffort ?? settings.get('planner.effort'),
+          })
+          .run();
+        db.insert(plans).values({ id: newId(), taskId, version: 1, json: plan, status: 'approved' }).run();
+      },
+    });
+    return { taskId, sessionId };
+  }
+
+  /**
+   * Starts the main session of an approved plan: Confirm (DESIGN.md "Planner") and the skip path.
+   * Whatever can refuse is checked before anything is written. `write` stores what goes with the
+   * session in the same transaction, and may still refuse (then nothing is written).
+   */
+  async startMain(start: {
+    taskId: string;
+    workspace: string;
+    agent: AgentDefinition;
+    /** The plan's model and effort; omitted on the skip path, which runs the agent as it is. */
+    overrides?: { model: string; effort: Effort };
+    budgetUsd: number;
+    /** The first message, also what Resume sends again when the start fails. */
+    message: HarnessMessage;
+    write: () => void;
+  }): Promise<string> {
+    const { db, settings, models, events, hub } = this.#deps;
+    const { workspacesDir } = this.#requireRunner();
+    const sessionId = newId();
+    const model = start.overrides?.model ?? start.agent.model;
+    const provider = models.has(model, 'ollama') ? 'ollama' : 'anthropic';
+    // An Ollama session has no effort.
+    const effort = provider === 'ollama' ? null : (start.overrides?.effort ?? start.agent.effort ?? null);
+    this.#requireAuth(provider);
+    const { claudeMd } = await this.#deps.workspaces.scan(start.workspace);
+    const snapshot = buildSnapshot({
+      sessionId,
+      agent: start.agent,
+      ...(start.overrides && { overrides: start.overrides }),
+      role: 'main',
+      authMode: settings.get('claude.auth_mode'),
+      cwd: `${workspacesDir.replace(/\/+$/, '')}/${start.workspace}`,
+      claudeMd,
+      protocol: '',
+      idleTimeoutMs: settings.get('sessions.idle_close_minutes') * 60_000,
+    });
+    const prepared = this.#prepare({ id: sessionId, agent: start.agent.name, provider, sdkSessionId: null, configJson: snapshot });
+
     db.transaction(() => {
-      db.insert(tasks)
-        .values({
-          id: taskId,
-          title,
-          request: request.request,
-          workspaceId: workspace.id,
-          status: 'running',
-          budgetCapUsd,
-          plannerEffort: request.plannerEffort ?? settings.get('planner.effort'),
-        })
-        .run();
-      db.insert(plans).values({ id: newId(), taskId, version: 1, json: plan, status: 'approved' }).run();
+      start.write();
       db.insert(sessions)
         .values({
           id: sessionId,
-          taskId,
+          taskId: start.taskId,
           role: 'main',
           key: 'main',
-          agent: agent.name,
+          agent: start.agent.name,
           provider,
-          model: agent.model,
-          effort: agent.effort ?? null,
+          model,
+          effort,
           status: 'running',
-          budgetUsd,
+          budgetUsd: start.budgetUsd,
           configJson: prepared.snapshot,
         })
         .run();
-      events.store(sessionId, HARNESS_EVENT.message, { text: request.request, origin: 'user' } satisfies HarnessMessageEvent);
+      events.store(sessionId, HARNESS_EVENT.message, start.message);
       this.#starting.add(sessionId);
     });
-    hub.broadcast({ type: 'task.updated', taskId });
+    hub.broadcast({ type: 'task.updated', taskId: start.taskId });
 
     await this.#inOrder(sessionId, async () => {
       try {
         await this.#start(sessionId, prepared);
-        await this.#deps.runner.request('session.send', { id: sessionId, message: request.request });
+        await this.#deps.runner.request('session.send', { id: sessionId, message: start.message.text });
       } catch (error) {
         // The task exists by now, so it shows the reason and offers Resume.
         this.#fail(sessionId, 'start_failed', messageOf(error));
@@ -220,7 +258,7 @@ export class SessionManager implements SessionTraffic {
         this.#starting.delete(sessionId);
       }
     });
-    return { taskId, sessionId };
+    return sessionId;
   }
 
   async send(sessionId: string, text: string): Promise<void> {

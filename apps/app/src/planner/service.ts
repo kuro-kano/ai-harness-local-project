@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { and, asc, eq, inArray, isNotNull, max } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import {
@@ -16,12 +17,15 @@ import {
   validatePlan,
 } from '@harness/shared';
 import type {
+  ApprovePlanRequest,
+  ApprovePlanResponse,
   CreateTaskRequest,
   CreateTaskResponse,
   PermissionResult,
   PlannerErrorCode,
   PlannerStatus,
   RevisePlanRequest,
+  RevisePlannerRequest,
   RunnerHello,
   SessionAuth,
   SessionConfig,
@@ -47,10 +51,11 @@ import type { TasksService } from '../services/tasks.ts';
 import type { UsageService } from '../services/usage.ts';
 import type { WorkspacesService } from '../services/workspaces.ts';
 import { buildSessionConfig, sessionAuth } from '../sessions/config-builder.ts';
+import type { SessionManager } from '../sessions/manager.ts';
 import { asSdkMessage, isRecord, turnOutcome } from '../sessions/messages.ts';
 import type { SdkMessage } from '../sessions/messages.ts';
 import { UsageTracker } from '../sessions/usage-tracker.ts';
-import { buildPlannerInput, buildReplayMessage, buildRetryMessage, buildRevisionMessage, isRetryMessage } from './input.ts';
+import { buildPlannerInput, buildRedraftMessage, buildReplayMessage, buildRetryMessage, buildRevisionMessage, isRetryMessage } from './input.ts';
 import type { PlannerTurn } from './input.ts';
 
 /** Runner session ids of Planners: `planner-<task id>` (DESIGN.md "Planner"). */
@@ -103,7 +108,7 @@ export type PlannerServiceDeps = {
   log: Logger;
   settings: Pick<SettingsService, 'get'>;
   models: Pick<ModelsService, 'load'>;
-  agents: Pick<AgentsService, 'ready'>;
+  agents: Pick<AgentsService, 'ready' | 'forSession'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
   runner: Pick<RunnerHub, 'request' | 'hello'>;
   hub: Pick<EventsHub, 'broadcast'>;
@@ -112,6 +117,8 @@ export type PlannerServiceDeps = {
   health: Pick<HealthService, 'reportSession' | 'reportTools'>;
   usage: Pick<UsageService, 'record'>;
   planLimits: Pick<PlanLimitsService, 'record'>;
+  /** Confirm starts the main session there. */
+  sessions: Pick<SessionManager, 'startMain'>;
   /** assets/prompts/planner.md */
   prompt: string;
 };
@@ -182,9 +189,7 @@ export class PlannerService implements SessionTraffic {
     const { db } = this.#deps;
     const plan = db.select().from(plans).where(eq(plans.id, planId)).get();
     if (!plan) throw new HttpError(404, 'plan_not_found', 'No such plan.');
-    const task = this.#task(plan.taskId);
-    if (task.status !== 'planning' || plan.status !== 'proposed') throw new HttpError(409, 'plan_superseded', 'This is not the plan that waits for you.');
-    if (task.plannerStatus === 'drafting') throw new HttpError(409, 'planner_busy', 'The Planner is drafting. Stop the draft first.');
+    const task = this.#requireCurrent(plan);
     this.#requireRunner();
     this.#requireAuth(task.plannerModel);
     const text = buildRevisionMessage({
@@ -218,6 +223,100 @@ export class PlannerService implements SessionTraffic {
       else this.#addTurn(taskId, 'user', text);
     });
     await this.#inOrder(taskId, () => this.#begin(taskId, text)).finally(() => this.#starting.delete(taskId));
+  }
+
+  /**
+   * Revise when no plan waits: the first draft stopped or failed, also out of turns without a plan.
+   * With a plan, the plan's own revise carries the card's answers and edits.
+   */
+  async redraft(taskId: string, { feedback }: RevisePlannerRequest): Promise<void> {
+    const task = this.#task(taskId);
+    if (task.status !== 'planning') throw new HttpError(409, 'not_planning', 'The task is not being planned.');
+    if (task.plannerStatus === 'drafting') throw new HttpError(409, 'planner_busy', 'The Planner is drafting. Stop the draft first.');
+    if (this.#proposed(taskId)) throw new HttpError(409, 'plan_proposed', 'A plan waits for you: revise that plan.');
+    this.#requireRunner();
+    this.#requireAuth(task.plannerModel);
+    const text = buildRedraftMessage(feedback);
+    this.#newDraft(taskId, () => this.#addTurn(taskId, 'user', text));
+    await this.#inOrder(taskId, () => this.#begin(taskId, text)).finally(() => this.#starting.delete(taskId));
+  }
+
+  /**
+   * Confirm (DESIGN.md "Planner"): the plan as the card shows it becomes `approved` and the task
+   * `running`, with the plan's title; the Planner is closed and its token cleared; then main starts
+   * with the approved prompt. Only the plan that waits, never while drafting, never with errors.
+   */
+  async approve(planId: string, { edited }: ApprovePlanRequest): Promise<ApprovePlanResponse> {
+    const { db, hub } = this.#deps;
+    const plan = db.select().from(plans).where(eq(plans.id, planId)).get();
+    if (!plan) throw new HttpError(404, 'plan_not_found', 'No such plan.');
+    const { taskId } = plan;
+    return this.#inOrder(taskId, async () => {
+      const task = this.#requireCurrent(plan);
+      const approved = edited ?? plan.json;
+      const errors = validatePlan(approved, this.#deps.tasks.planValidation(task.budgetCapUsd));
+      if (errors.length > 0) throw new HttpError(400, 'plan_invalid', 'The plan does not pass its checks.', errors);
+      const workspace = db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, task.workspaceId)).get();
+      if (!workspace) throw new Error(`task ${taskId} has no workspace`);
+      const { main } = approved;
+      const sessionId = await this.#deps.sessions.startMain({
+        taskId,
+        workspace: workspace.name,
+        agent: this.#deps.agents.forSession(main.agent, 'main'),
+        overrides: { model: main.model, effort: main.effort },
+        budgetUsd: Math.min(main.budget_usd, task.budgetCapUsd),
+        message: { origin: 'plan', text: main.prompt, planVersion: plan.version },
+        write: () => {
+          // Again inside the transaction: nothing may have changed while the workspace was scanned.
+          this.#requireCurrent(plan);
+          db.update(plans)
+            .set({ status: 'approved', editedJson: edited && !isDeepStrictEqual(edited, plan.json) ? edited : null })
+            .where(eq(plans.id, planId))
+            .run();
+          db.update(tasks).set({ status: 'running', title: approved.title, plannerTokenHash: null }).where(eq(tasks.id, taskId)).run();
+        },
+      });
+      hub.broadcast({ type: 'plan.updated', taskId, planId });
+      this.#closeInBackground(taskId);
+      return { sessionId };
+    });
+  }
+
+  /**
+   * Cancel while planning, also during a draft (DESIGN.md "Planner"): the Planner is closed and its
+   * token cleared, the waiting plan and the task become `cancelled`. A late result is dropped; its
+   * usage is still recorded.
+   */
+  async cancel(taskId: string): Promise<void> {
+    const { db, hub } = this.#deps;
+    const task = db.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, taskId)).get();
+    if (!task) throw new HttpError(404, 'task_not_found', 'No such task.');
+    if (task.status !== 'planning') throw new HttpError(409, 'not_planning', 'Only a task that is being planned can be cancelled.');
+    await this.#inOrder(taskId, async () => {
+      const proposed = this.#proposed(taskId);
+      const { changes } = db.transaction(() => {
+        db.update(plans)
+          .set({ status: 'cancelled' })
+          .where(and(eq(plans.taskId, taskId), eq(plans.status, 'proposed')))
+          .run();
+        // Nothing drafts any more.
+        db.update(tasks)
+          .set({ plannerStatus: 'stopped' })
+          .where(and(eq(tasks.id, taskId), eq(tasks.plannerStatus, 'drafting')))
+          .run();
+        return db
+          .update(tasks)
+          .set({ status: 'cancelled', plannerTokenHash: null })
+          .where(and(eq(tasks.id, taskId), eq(tasks.status, 'planning')))
+          .run();
+      });
+      if (changes === 0) throw new HttpError(409, 'not_planning', 'Only a task that is being planned can be cancelled.');
+      hub.broadcast({ type: 'task.updated', taskId });
+      if (proposed) hub.broadcast({ type: 'plan.updated', taskId, planId: proposed.id });
+      if (this.#live.has(taskId)) {
+        await this.#close(taskId).catch((error: unknown) => this.#deps.log.warn({ err: error, taskId }, 'could not close the Planner'));
+      }
+    });
   }
 
   /** Stop task while drafting: the draft is interrupted and the Planner is `stopped`. Does nothing otherwise. */
@@ -392,7 +491,11 @@ export class PlannerService implements SessionTraffic {
 
     if (!parsed?.success) {
       this.#addTurn(taskId, 'assistant', content);
-      if (retried) return this.#fail(taskId, 'no_plan', 'The Planner answered twice without a plan that parses.');
+      if (retried) {
+        // "Out of turns without a plan" when it never called StructuredOutput (DESIGN.md "Plan").
+        const why = structured === undefined ? 'ran out of turns without a plan' : 'answered with a plan that does not parse';
+        return this.#fail(taskId, 'no_plan', `After the harness sent its answer back, the Planner again ${why}.`);
+      }
       const errors = parsed ? parsed.error.issues.map((i) => `${i.path.join('.') || 'plan'}: ${i.message}`) : ['Your answer has no plan. Answer by calling the StructuredOutput tool with the whole plan.'];
       return this.#sendBack(taskId, errors);
     }
@@ -627,6 +730,23 @@ export class PlannerService implements SessionTraffic {
       .set({ plannerTokenHash: null })
       .where(and(eq(tasks.id, taskId), isNotNull(tasks.plannerTokenHash)))
       .run();
+  }
+
+  /** The plan that waits for the user, while the Planner is not drafting; for revise and Confirm. */
+  #requireCurrent(plan: { id: string; taskId: string }): TaskRow {
+    const task = this.#task(plan.taskId);
+    const current = this.#deps.db.select({ status: plans.status }).from(plans).where(eq(plans.id, plan.id)).get();
+    if (task.status !== 'planning' || current?.status !== 'proposed') throw new HttpError(409, 'plan_superseded', 'This is not the plan that waits for you.');
+    if (task.plannerStatus === 'drafting') throw new HttpError(409, 'planner_busy', 'The Planner is drafting. Stop the draft first.');
+    return task;
+  }
+
+  #proposed(taskId: string): { id: string } | undefined {
+    return this.#deps.db
+      .select({ id: plans.id })
+      .from(plans)
+      .where(and(eq(plans.taskId, taskId), eq(plans.status, 'proposed')))
+      .get();
   }
 
   #task(taskId: string): TaskRow {

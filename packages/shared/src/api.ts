@@ -19,7 +19,8 @@ import { WorkspaceName } from './workspace.ts';
 /** Request and response bodies of the browser ↔ app REST API. Times are epoch milliseconds. */
 
 export const ApiError = z.object({
-  error: z.object({ code: z.string(), message: z.string() }),
+  /** `details`: a list that goes with the code, such as the errors of a plan with `plan_invalid`. */
+  error: z.object({ code: z.string(), message: z.string(), details: z.array(z.string()).optional() }),
 });
 export type ApiError = z.infer<typeof ApiError>;
 
@@ -230,6 +231,13 @@ export const RevisePlanRequest = z
 export type RevisePlanRequest = z.infer<typeof RevisePlanRequest>;
 
 /** POST /api/plans/:id/approve. `edited`: the plan as changed in the card. */
+/**
+ * POST /api/tasks/:id/planner/revise: a message to the Planner when no plan waits, after a first
+ * draft that stopped or failed (also "out of turns without a plan"). With a plan, revise the plan.
+ */
+export const RevisePlannerRequest = z.strictObject({ feedback: MessageText });
+export type RevisePlannerRequest = z.infer<typeof RevisePlannerRequest>;
+
 export const ApprovePlanRequest = z.strictObject({ edited: Plan.optional() });
 export type ApprovePlanRequest = z.infer<typeof ApprovePlanRequest>;
 
