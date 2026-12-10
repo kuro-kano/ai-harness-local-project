@@ -59,15 +59,24 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
     - [x] Take the small model's id from `models.yaml`: not needed (no redirect).
     - [x] The gateway accepts that model … with a test: not needed (no call). The contract test checks there is no naming call, in both auth modes, also for the Planner.
     - [x] DESIGN.md: row 19 and the known limit say what was done.
+- [x] Before step 5, asked by the user 2026-12-11 (its own commit)
+  - [x] The scan lists untracked files (`--others`), so a repository with no commits is not empty; a test for one
+  - [x] When git refuses the repository (dubious ownership under 1000:1000), the scan walks the folder instead of answering an empty list; a test with git's real refusal and one without git. Checked in the runner image (git 2.39.5): our `-c safe.directory` gets past the check.
+  - [x] Found on the way: a repository's own config could point `core.worktree` at another folder and list its files; `GIT_WORK_TREE` pins the scan to the workspace, with a test
+  - [x] The Planner's idle timer runs only between turns (the runner starts it at `session.start` and at each result; every send stops it). Fixed a race: an idle timeout reported just before a message is refused marked the draft `stopped`, and the result was then dropped. Now the message goes to a new process and the draft goes on; a test for it.
 - [ ] Step 5. Revise, approve, cancel, retry
   - [ ] `apps/app/src/routes/plans.ts` and the task routes; `SessionManager.startMain(task, plan)` for Confirm and the skip path; `buildSnapshot()` overrides
   - [ ] Confirm and Cancel clear `tasks.planner_token_hash`
   - [ ] Confirm sets the task's title from the approved plan, including an inline edit of the title (not from whatever plan is latest)
+  - [ ] Asked by the user 2026-12-11: "out of turns without a plan" (`failed` `no_plan`) has a visible state with Retry and Revise. With a proposed plan, Revise is the plan's route (it already works while the Planner is `failed`). Without one (the first draft), a route that sends feedback to the Planner, for `stopped` and `failed`; the error's message says the Planner ran out of turns.
+  - [ ] At the end of step 5 (asked by the user 2026-12-11): move decisions (1) to (8) of step 4 from this file into DESIGN.md, including how `tasks.planner_sdk_session_id` and `tasks.planner_token_hash` are used
   - [ ] Tests: revise with inline edits, approve with edits, `planner_busy` and `plan_superseded` for both, `plan_invalid`, Cancel during a draft with the late result dropped, the Planner token refused after Confirm and after Cancel, skip-Planner unchanged, the first message after a failed start
 - [ ] Step 6. UI: New task and the Planner node
+  - [ ] The Planner node and the card without a plan for `failed` `no_plan` ("out of turns without a plan"): Retry, Revise and Cancel (asked by the user 2026-12-11)
   - [ ] Rail text for `stopped` and `failed` (step 2 left the generic "ถูกขัดจังหวะ" and "ผิดพลาด"); the session line's Planner text per state is a first version from step 2
 - [ ] Step 7. UI: Plan card
   - [ ] The title is editable inline (at most 60 characters), like the other fields
+  - [ ] A failed revision (also `no_plan`) is a note on the plan card with Retry; Revise and Confirm stay available
 - [ ] Step 8. UI: plan history and diff
   - [ ] "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate; the actual rate in a tooltip is optional
 - [ ] Step 9. Final check
@@ -80,9 +89,9 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: step 4 (the Phase 1 session-token fix and the session-naming fix each in its own commit, then the scan and the PlannerService in the step's commit).
-- In progress: none.
-- Next: step 5 (revise, approve, cancel and retry routes; Confirm starts main).
+- Done: step 4, and the user's checks before step 5.
+- In progress: step 5.
+- Next: step 6.
 - Decided by the user 2026-12-10, after step 1: fix Claude Code's session-naming call in step 4, as its own commit (see step 4 above and step 1 in the log).
 
 ## Stop points
@@ -200,4 +209,10 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
     - The replay message is not stored in `planner_turns`: the turns stay the conversation as it happened. `planner_sdk_session_id` is cleared and set again from the new session's init.
     - Health names the Planner "Planner" in the unexpected-tools detail; the subscription 403 to a Planner token says "Retry the draft to continue on the plan."
     - The gateway takes the Planner's provider from its model (`ollama:` prefix), like the sessions' config does.
+
+### Before step 5
+- Asked by the user 2026-12-11, after step 4: check that the scan lists untracked files and falls back when git refuses the repository; confirm the Planner's idle timer never stops a draft; a visible state for "out of turns without a plan" with Retry and Revise (step 5's routes, steps 6 and 7's UI); at the end of step 5, move step 4's decisions into DESIGN.md.
+- Files: `apps/runner/src/workspace.ts` (`GIT_WORK_TREE`, comments), `apps/runner/test/workspace.test.ts` (4 new tests: no commits, a repository of another user via git's `GIT_TEST_ASSUME_DIFFERENT_OWNER`, the walk when git refuses or is missing, another `core.worktree`), `apps/app/src/planner/service.ts` (an `idle_timeout` end never stops a draft), `apps/app/test/planner.test.ts` (the race), `docs/DESIGN.md` (`workspace.scan`; the idle timer in "Planner").
+- Measured: in `harness-runner:latest` (git 2.39.5), a root-owned repository read as user 1000: exit 128 "detected dubious ownership" without `-c safe.directory`, the list with it. Locally (git 2.53), a `core.worktree` in the repository's config makes `ls-files` list another folder; `-c core.worktree` does not override it, `GIT_WORK_TREE` does. The tests of `GIT_WORK_TREE`, `safe.directory` and the idle-timer race each fail when that line is taken out. Tests: typecheck and lint pass; 874 tests pass.
+- Found: the scan already listed untracked files (`--others`) and already fell back when git exited non-zero; the existing tests ran on repositories without commits. The `core.worktree` leak and the idle-timer race were real and are fixed.
 

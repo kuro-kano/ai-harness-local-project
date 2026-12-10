@@ -58,15 +58,20 @@ export async function scanWorkspace(root: string, name: string, deps: ScanDeps):
   };
 }
 
-/** The files git shows in the workspace, or null when git cannot tell (not a repository, no git). */
+/**
+ * The files git shows in the workspace, or null when git cannot tell (not a repository, git refuses
+ * it, no git): then the caller walks the folder, so a refusal never makes the list empty.
+ */
 async function gitFiles(dir: string, { exec, env }: ScanDeps): Promise<string[] | null> {
   const git = (args: readonly string[]) =>
     exec(
       'git',
       // The folder may belong to another user (a bind mount). fsmonitor would run a program named in the repository's config.
       ['-c', `safe.directory=${dir}`, '-c', 'core.fsmonitor=false', '-C', dir, 'ls-files', '-z', ...args],
-      // Never the repository of a folder above the workspace; and nothing written to the index.
-      { env: { ...env, GIT_CEILING_DIRECTORIES: path.dirname(dir), GIT_OPTIONAL_LOCKS: '0' }, timeoutMs: 15_000 },
+      // Never the repository of a folder above the workspace, and nothing written to the index. The
+      // files are always the workspace's: the repository's config may name another core.worktree,
+      // and only the environment overrides it (`-c core.worktree` does not).
+      { env: { ...env, GIT_CEILING_DIRECTORIES: path.dirname(dir), GIT_WORK_TREE: dir, GIT_OPTIONAL_LOCKS: '0' }, timeoutMs: 15_000 },
     );
   try {
     const [listed, deleted] = await Promise.all([git(['--cached', '--others', '--exclude-standard']), git(['--deleted'])]);

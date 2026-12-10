@@ -295,10 +295,14 @@ export class PlannerService implements SessionTraffic {
     this.#live.delete(taskId);
     this.#clearToken(taskId);
     if (live.replacing || live.awaiting === 0) return;
+    // The runner's idle timer runs only between turns: it starts at session.start and at each
+    // result, and every send stops it. So it never ends a draft. A message it raced is refused
+    // (SESSION_NOT_LIVE), and #send opens the process again.
+    if (reason === 'idle_timeout') return;
     const task = this.#deps.db.select().from(tasks).where(eq(tasks.id, taskId)).get();
     if (task?.status !== 'planning' || task.plannerStatus !== 'drafting') return;
-    // Closed by app, or by the idle timer, which only runs between turns: the result was lost.
-    if (reason === 'closed' || reason === 'idle_timeout') this.#setStatus(taskId, 'stopped');
+    // Closed by app (or the runner shutting down): the result was lost.
+    if (reason === 'closed') this.#setStatus(taskId, 'stopped');
     else this.#fail(taskId, 'session_crashed', error ?? 'Claude Code ended in the middle of a draft.');
   }
 

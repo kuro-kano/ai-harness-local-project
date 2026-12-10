@@ -350,6 +350,33 @@ describe('revise, stop and retry', () => {
     await expect(h.ctx.planner.revise(v1, { feedback: 'Old' })).rejects.toMatchObject({ statusCode: 409, code: 'plan_superseded' });
   });
 
+  it('an idle timeout as a message goes out never stops the draft: the message goes to a new process', async () => {
+    let idleOnNextSend = false;
+    await boot(
+      {},
+      {
+        // The runner's idle timer fires just before the message arrives: it reports the end, then refuses the message.
+        onSession: (method, id) => {
+          if (method !== 'session.send' || !idleOnNextSend) return;
+          idleOnNextSend = false;
+          runner.live.delete(id);
+          runner.peer.notify('session.ended', { id, subtype: 'success', reason: 'idle_timeout', error: null });
+        },
+      },
+    );
+    const { taskId, v1 } = await ready();
+    idleOnNextSend = true;
+    await h.ctx.planner.revise(v1, { feedback: 'Shorter.' });
+    expect(starts()).toHaveLength(2);
+    expect(starts()[1]).toMatchObject({ resume: 'sdk-p1' });
+    expect(messages().slice(1)).toEqual([turns(taskId).at(-1)!.content, turns(taskId).at(-1)!.content]);
+    expect(task(taskId).plannerStatus).toBe('drafting');
+    await play(taskId, INIT, answer({ ...PLAN, title: 'Shorter' }));
+    await settled(taskId);
+    expect(task(taskId)).toMatchObject({ plannerStatus: 'ready', title: 'Shorter' });
+    expect(versions(taskId)).toHaveLength(2);
+  });
+
   it('Stop task interrupts the draft; its late result is dropped, its usage kept; Retry sends the same message again', async () => {
     await boot();
     const { taskId, v1 } = await ready();

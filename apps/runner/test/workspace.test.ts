@@ -257,6 +257,51 @@ describe('scanWorkspace', () => {
       expect((await scan()).files).toEqual(['ignored.txt']);
     });
 
+    it('lists the untracked files of a repository with no commits', async () => {
+      put('src/a.ts');
+      put('README.md');
+      expect(() => git('rev-parse', '--verify', 'HEAD')).toThrow();
+      expect((await scan()).files).toEqual(['README.md', 'src/a.ts']);
+    });
+
+    it('reads a repository that belongs to another user (a bind mount under 1000:1000)', async () => {
+      put('.gitignore', 'dist/\n');
+      put('dist/x.js');
+      put('a.ts');
+      // Git's own hook for its ownership check: without safe.directory it refuses the repository.
+      const env = { ...deps().env, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+      expect(() => execFileSync('git', ['-C', dir, 'ls-files'], { env, stdio: 'pipe' })).toThrow(/dubious ownership/);
+      expect((await scanWorkspace(root, 'demo', { exec: execProcess, env })).files).toEqual(['.gitignore', 'a.ts']);
+    });
+
+    it('walks the folder when git refuses the repository or is missing, never answering an empty list', async () => {
+      put('.gitignore', 'dist/\n');
+      put('dist/x.js');
+      put('a.ts');
+      const walked = ['.gitignore', 'a.ts', 'dist/x.js'];
+      // The real refusal: git without our safe.directory, on a repository of another user.
+      const withoutSafeDirectory: ExecFn = (file, args, options) =>
+        execProcess(
+          file,
+          args.filter((arg, i) => !String(arg).startsWith('safe.directory') && !String(args[i + 1]).startsWith('safe.directory')),
+          options,
+        );
+      const env = { ...deps().env, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+      expect((await scanWorkspace(root, 'demo', { exec: withoutSafeDirectory, env })).files).toEqual(walked);
+      const missing: ExecFn = () => Promise.reject(Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }));
+      expect((await scanWorkspace(root, 'demo', { exec: missing, env: deps().env })).files).toEqual(walked);
+    });
+
+    it("stays in the workspace when the repository's config names another work tree", async () => {
+      const other = path.join(root, 'other');
+      mkdirSync(other);
+      writeFileSync(path.join(other, 'secret-name.txt'), '');
+      // As an agent could write it; `git config` itself would refuse to run with it.
+      writeFileSync(path.join(dir, '.git', 'config'), `${readFileSync(path.join(dir, '.git', 'config'), 'utf8')}\tworktree = ${other}\n`);
+      put('a.ts');
+      expect((await scan()).files).toEqual(['a.ts']);
+    });
+
     it('does not run the program a repository names as its fsmonitor', async () => {
       const marker = path.join(root, 'ran');
       git('config', 'core.fsmonitor', `touch ${marker} #`);
