@@ -60,8 +60,10 @@ describe('live transcript', () => {
   it.each([
     ['drafting', 'กำลังร่างแผน', 'run'],
     ['waiting', 'รอคุณยืนยัน', 'need'],
-    ['stopped', 'หยุดแล้ว', 'hold'],
-    ['failed', 'ผิดพลาด', 'err'],
+    ['stopped', 'หยุดร่างแล้ว', 'hold'],
+    ['failed', 'ร่างไม่สำเร็จ', 'err'],
+    ['approved', 'ยืนยัน v1 แล้ว', 'done'],
+    ['cancelled', 'ยกเลิกแล้ว', 'done'],
     ['skipped', 'ข้าม Planner', 'done'],
   ] as const)('shows a %s Planner in the session line', async (state, text, lamp) => {
     const detail = taskDetail();

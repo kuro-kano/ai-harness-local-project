@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { plannerLamp, sessionLamp } from '@harness/shared';
 import type { Lamp as LampKind, PlannerState, SessionDto, TaskDetail } from '@harness/shared';
+import { plannerErrorText } from '@/lib/error-text.ts';
 import { modelLabel } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
 import { Lamp } from './lamp.tsx';
@@ -18,18 +19,29 @@ export const SESSION_STATUS_TEXT: Record<SessionDto['status'], string> = {
   interrupted: 'ถูกขัดจังหวะ',
 };
 
+/** The Planner's state in a few words. `failed` and `approved` say more in `plannerText()`. */
 export const PLANNER_STATE_TEXT: Record<PlannerState, string> = {
   drafting: 'กำลังร่างแผน',
   waiting: 'รอคุณยืนยัน',
-  stopped: 'หยุดแล้ว',
-  failed: 'ผิดพลาด',
+  stopped: 'หยุดร่างแล้ว',
+  failed: 'ร่างไม่สำเร็จ',
   approved: 'ยืนยันแล้ว',
   cancelled: 'ยกเลิกแล้ว',
   skipped: 'ข้าม Planner',
 };
 
-function plannerState({ planner }: TaskDetail): { lamp: LampKind; text: string } {
-  return { lamp: plannerLamp(planner.state), text: PLANNER_STATE_TEXT[planner.state] };
+/** The status line of the Planner node: why a draft failed, and which version was approved. */
+export function plannerText({ planner, plans }: Pick<TaskDetail, 'planner' | 'plans'>): string {
+  if (planner.state === 'failed' && planner.error) return plannerErrorText(planner.error).short;
+  if (planner.state === 'approved') {
+    const approved = plans.find((p) => p.status === 'approved');
+    if (approved) return `ยืนยัน v${approved.version} แล้ว`;
+  }
+  return PLANNER_STATE_TEXT[planner.state];
+}
+
+function plannerState(detail: TaskDetail): { lamp: LampKind; text: string } {
+  return { lamp: plannerLamp(detail.planner.state), text: plannerText(detail) };
 }
 
 function Node({

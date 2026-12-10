@@ -1,4 +1,4 @@
-import type { SessionErrorCode } from '@harness/shared';
+import type { PlannerError, SessionErrorCode } from '@harness/shared';
 import { ApiRequestError } from './api.ts';
 
 const TEXT: Record<string, string> = {
@@ -17,6 +17,12 @@ const TEXT: Record<string, string> = {
   task_active: 'หยุดงานก่อนแล้วจึงปิดงานได้',
   workspace_not_found: 'ไม่พบ workspace นี้',
   workspace_folder_missing: 'โฟลเดอร์ของ workspace นี้หายไปจาก ~/harness/workspaces/',
+  planner_busy: 'Planner กำลังร่างอยู่ หยุดร่างก่อนแล้วลองอีกครั้ง',
+  plan_proposed: 'แผนเพิ่งมาถึง ข้อความยังอยู่ในช่องพิมพ์ กดส่งอีกครั้งเพื่อแก้แผนนี้',
+  plan_superseded: 'มีแผน version ใหม่กว่าแล้ว ดูแผนนี้ก่อนแล้วลองอีกครั้ง',
+  nothing_to_retry: 'ไม่มีร่างที่ต้องลองใหม่',
+  not_planning: 'งานนี้ไม่ได้วางแผนอยู่แล้ว',
+  planner_skipped: 'งานนี้ข้าม Planner',
 };
 
 /** Thai for the errors a user can meet; the English message for the rest. */
@@ -35,3 +41,38 @@ export const SESSION_ERROR_TEXT: Record<SessionErrorCode, { title: string; help:
   execution_error: { title: 'หยุดเพราะเกิดข้อผิดพลาด', help: 'turn นี้จบไม่สำเร็จ งานที่ทำแล้วยังอยู่ครบ' },
   session_crashed: { title: 'หยุดกลางทาง', help: 'Claude Code ปิดตัวกลาง turn ลองต่อเพื่อเริ่มใหม่จาก transcript' },
 };
+
+/**
+ * The Planner's failed draft in Thai (DESIGN.md "Plan card"): a card title, the session line's
+ * short text, what helps, and whether Settings is where it can be fixed (the daily budget).
+ */
+export type PlannerErrorCopy = { title: string; short: string; help: string | null; settings?: boolean };
+
+export function plannerErrorText({ code, message }: PlannerError): PlannerErrorCopy {
+  switch (code) {
+    case 'no_plan':
+      return {
+        // app says which of the two it was (planner/service.ts).
+        title: message.includes('does not parse') ? 'Planner ตอบแผนที่อ่านไม่ได้ 2 ครั้ง' : 'Planner ใช้ turn หมดโดยไม่ได้แผน',
+        short: 'ไม่ได้แผน',
+        help: 'กดลองใหม่เพื่อส่งคำขอเดิมอีกครั้ง หรือกดแก้แผนแล้วพิมพ์บอก Planner เพิ่มเติม',
+      };
+    case 'limited':
+      return { title: 'ชน limit ของ plan', short: 'ชน limit ของ plan', help: 'Planner ไม่ลองใหม่เอง กดลองใหม่หลัง limit reset ถ้ากดก่อนจะชนอีก' };
+    case 'budget': {
+      // The message names the caps: "task budget $5.00 reached …; day budget …".
+      const task = /\btask budget\b/.test(message);
+      const day = /\bday budget\b/.test(message);
+      const help = [
+        task ? 'ยังเพิ่ม budget ของงานระหว่างวางแผนไม่ได้ ยกเลิกงานนี้แล้วสร้างงานใหม่ที่ budget สูงขึ้น' : null,
+        day ? 'เพิ่ม budget ต่อวันใน Settings หรือรอเที่ยงคืน แล้วกดลองใหม่' : null,
+      ].filter(Boolean);
+      const title = task && day ? 'ถึง budget ของงานและของวัน' : task ? 'ถึง budget ของงาน' : day ? 'ถึง budget ต่อวัน' : 'ถึง budget';
+      return { title, short: 'ถึง budget', help: help.length > 0 ? help.join(' ') : null, settings: day };
+    }
+    case 'auth_mode_changed':
+      return { title: 'หยุดเพราะเปลี่ยนโหมด auth', short: 'เปลี่ยนโหมด auth', help: 'Claude auth เปลี่ยนเป็น subscription ระหว่างร่าง กดลองใหม่เพื่อร่างต่อด้วย plan' };
+    default:
+      return { title: 'ร่างแผนไม่สำเร็จ', short: 'ร่างไม่สำเร็จ', help: null };
+  }
+}

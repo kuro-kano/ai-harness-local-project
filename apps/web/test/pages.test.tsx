@@ -43,23 +43,68 @@ describe('New task', () => {
     return { ...renderApp(path), posts: () => calls.filter((c) => c.method === 'POST') };
   };
 
-  it('offers main agents only, takes the budget from Settings, and opens the task', async () => {
-    const { user, router, posts } = start();
+  it('drafts a plan by default: the effort from Settings, no agent, and opens the task', async () => {
+    const { user, router, posts } = start({ 'GET /settings': settingsResponse({ 'budget.task_usd': 3, 'planner.effort': 'high' }) });
     const request = await screen.findByRole('textbox', { name: 'อยากให้ทำอะไร' });
     expect(request).toHaveFocus();
-    const agentSelect = screen.getByRole('combobox', { name: 'Agent' });
-    expect(within(agentSelect).getAllByRole('option').map((o) => o.textContent)).toEqual(['coder', 'assistant', 'warned']);
-    expect(agentSelect).toHaveValue('assistant');
+    expect(screen.getByRole('switch', { name: 'ข้าม Planner' })).not.toBeChecked();
+    expect(screen.queryByRole('combobox', { name: 'Agent' })).not.toBeInTheDocument();
+    const effort = screen.getByRole('group', { name: 'Planner effort' });
+    expect(within(effort).getByRole('button', { name: 'high' })).toHaveAttribute('aria-pressed', 'true');
+    expect(effort).toHaveAccessibleDescription('เร็วและถูกกว่า เหมาะกับงานตรงไปตรงมา');
     expect(screen.getByRole('textbox', { name: /Budget/ })).toHaveValue('3.00');
-    expect(screen.getByText(/Phase 2/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /เริ่มงาน/ })).toBeDisabled();
+    expect(screen.getByText(/Planner ใช้ Opus 5.5/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /ร่างแผน/ })).toBeDisabled();
 
-    await user.selectOptions(agentSelect, 'coder');
+    await user.click(within(effort).getByRole('button', { name: 'xhigh' }));
+    expect(effort).toHaveAccessibleDescription('ร่างละเอียดที่สุด เหมาะกับงานหลายขั้น');
     await user.selectOptions(screen.getByRole('combobox', { name: 'Workspace' }), 'site');
     await user.type(request, 'create hello.txt');
     await user.keyboard('{Control>}{Enter}{/Control}');
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/t1'));
-    expect(posts()).toEqual([{ method: 'POST', path: '/tasks', body: { request: 'create hello.txt', workspaceId: 'w2', skipPlanner: true, agent: 'coder', budgetUsd: 3 } }]);
+    expect(posts()).toEqual([{ method: 'POST', path: '/tasks', body: { request: 'create hello.txt', workspaceId: 'w2', budgetUsd: 3, plannerEffort: 'xhigh' } }]);
+  });
+
+  it('lists the agents the Planner can choose from: ready, and main until Phase 3', async () => {
+    start();
+    const list = within(await screen.findByRole('region', { name: 'Agents ที่ Planner เลือกได้' }));
+    expect(list.getAllByRole('listitem').map((li) => li.firstChild?.textContent)).toEqual(['coder', 'assistant']);
+    expect(list.getAllByRole('listitem')[0]).toHaveTextContent('About coder.');
+    expect(list.getAllByRole('listitem')[0]).toHaveTextContent('Sonnet 5.5');
+    expect(list.getByText(/อีก 1 agent มีคำเตือน/)).toBeInTheDocument();
+    expect(list.getByRole('link', { name: 'จัดการ agents' })).toHaveAttribute('href', '/agents');
+  });
+
+  it('skip Planner: the agent instead of the effort, and the task starts at once', async () => {
+    const { user, router, posts } = start();
+    const request = await screen.findByRole('textbox', { name: 'อยากให้ทำอะไร' });
+    await user.click(screen.getByText('ข้าม Planner'));
+    expect(screen.getByRole('switch', { name: 'ข้าม Planner' })).toBeChecked();
+    expect(screen.queryByRole('group', { name: 'Planner effort' })).not.toBeInTheDocument();
+    const agentSelect = screen.getByRole('combobox', { name: 'Agent' });
+    expect(within(agentSelect).getAllByRole('option').map((o) => o.textContent)).toEqual(['coder', 'assistant', 'warned']);
+    expect(agentSelect).toHaveValue('assistant');
+    expect(screen.getByText('เริ่มทันทีด้วย agent ที่เลือก ไม่มีค่าร่างแผน')).toBeInTheDocument();
+
+    await user.selectOptions(agentSelect, 'coder');
+    await user.type(request, 'create hello.txt');
+    await user.click(screen.getByRole('button', { name: /เริ่มงาน/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/t1'));
+    expect(posts()).toEqual([{ method: 'POST', path: '/tasks', body: { request: 'create hello.txt', workspaceId: 'w1', skipPlanner: true, agent: 'coder', budgetUsd: 3 } }]);
+  });
+
+  it('takes the switch from Settings, and Ctrl+Enter works from it', async () => {
+    const { user, posts } = start({ 'GET /settings': settingsResponse({ 'planner.skip_by_default': true }) });
+    await user.type(await screen.findByRole('textbox', { name: 'อยากให้ทำอะไร' }), 'x');
+    const skip = screen.getByRole('switch', { name: 'ข้าม Planner' });
+    expect(skip).toBeChecked();
+    expect(screen.getByRole('button', { name: /เริ่มงาน/ })).toBeEnabled();
+    await user.click(skip);
+    expect(screen.getByRole('button', { name: /ร่างแผน/ })).toBeEnabled();
+    expect(skip).toHaveFocus();
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]!.body).toEqual({ request: 'x', workspaceId: 'w1', budgetUsd: 5, plannerEffort: 'xhigh' });
   });
 
   it('refuses a budget that is not an amount, and takes the workspace from the link', async () => {
@@ -70,7 +115,7 @@ describe('New task', () => {
     for (const bad of ['0', '-1', '1001', '1e2', 'abc']) {
       await user.clear(budget);
       await user.type(budget, bad);
-      expect(screen.getByRole('button', { name: /เริ่มงาน/ })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /ร่างแผน/ })).toBeDisabled();
     }
     await user.keyboard('{Control>}{Enter}{/Control}');
     expect(posts()).toEqual([]);
@@ -80,9 +125,12 @@ describe('New task', () => {
     const { user } = start({ 'POST /tasks': () => errorResponse(503, 'runner_offline') });
     const request = await screen.findByRole('textbox', { name: 'อยากให้ทำอะไร' });
     await user.type(request, 'x');
-    await user.click(screen.getByRole('button', { name: /เริ่มงาน/ }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('เริ่มงานไม่ได้: runner ไม่ได้เชื่อมต่อ');
+    await user.click(screen.getByRole('button', { name: /ร่างแผน/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('ส่งให้ Planner ไม่ได้: runner ไม่ได้เชื่อมต่อ');
     expect(request).toHaveValue('x');
+    await user.click(screen.getByText('ข้าม Planner'));
+    await user.click(screen.getByRole('button', { name: /เริ่มงาน/ }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('เริ่มงานไม่ได้: runner ไม่ได้เชื่อมต่อ'));
   });
 
   it('sends the user to Workspaces when there is none', async () => {

@@ -1,10 +1,11 @@
+import type { UseMutationResult } from '@tanstack/react-query';
 import { ArrowUp } from 'lucide-react';
 import { useId, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
-import type { SessionDto } from '@harness/shared';
+import type { SessionDto, TaskDetail } from '@harness/shared';
 import { errorText } from '@/lib/error-text.ts';
 import { sessionName } from '@/lib/format.ts';
-import { useSendMessage } from '@/lib/queries.ts';
+import { usePlannerMessage, useSendMessage } from '@/lib/queries.ts';
 
 const HINT: Partial<Record<SessionDto['status'], string>> = {
   running: 'พิมพ์เพิ่มได้ระหว่างทำงาน agent จะอ่านหลัง tool call ปัจจุบัน',
@@ -14,11 +15,57 @@ const HINT: Partial<Record<SessionDto['status'], string>> = {
 
 /** Sends to the session picked in the session line; a closed one is resumed by app. */
 export function Composer({ session }: { session: SessionDto }) {
-  const id = useId();
-  const [text, setText] = useState('');
   const send = useSendMessage(session.id);
   const name = sessionName(session);
-  const ready = text.trim() !== '' && !send.isPending;
+  return <MessageBox to={name} label={`ข้อความในช่องนี้ส่งถึง ${name}`} placeholder={HINT[session.status] ?? `พิมพ์ถึง ${name}`} send={send} />;
+}
+
+/** The id of the Planner's composer, which "แก้แผน" focuses. */
+export const plannerComposerId = (taskId: string) => `planner-composer-${taskId}`;
+
+/**
+ * While planning the composer talks to the Planner (DESIGN.md "ช่องพิมพ์"): a revision of the
+ * proposed plan, or without one a message that asks for a plan. Nothing goes while a draft runs.
+ * When app answers that a plan has just arrived (409 `plan_proposed`) or a newer one has
+ * (`plan_superseded`), the task is read again and the text stays, to send to that plan.
+ */
+export function PlannerComposer({ detail }: { detail: TaskDetail }) {
+  const proposed = detail.plans.find((p) => p.status === 'proposed') ?? null;
+  const send = usePlannerMessage(detail.task.id, proposed?.id ?? null);
+  const drafting = detail.planner.state === 'drafting';
+  return (
+    <MessageBox
+      id={plannerComposerId(detail.task.id)}
+      to="Planner"
+      label={proposed ? 'ข้อความในช่องนี้ส่งถึง Planner เพื่อแก้แผน' : 'ข้อความในช่องนี้ส่งถึง Planner เพื่อขอแผน'}
+      placeholder={drafting ? 'รอ Planner ร่างเสร็จ หรือกด Stop ก่อนแล้วจึงส่ง' : 'เช่น ไม่ต้องใช้ researcher ให้ coder หาข้อมูลเอง'}
+      blocked={drafting}
+      send={send}
+    />
+  );
+}
+
+function MessageBox({
+  id: givenId,
+  to,
+  label,
+  placeholder,
+  blocked = false,
+  send,
+}: {
+  id?: string;
+  /** Who gets the text, for the send button. */
+  to: string;
+  label: string;
+  placeholder: string;
+  /** Text can be typed but not sent. */
+  blocked?: boolean;
+  send: UseMutationResult<unknown, Error, string>;
+}) {
+  const ownId = useId();
+  const id = givenId ?? ownId;
+  const [text, setText] = useState('');
+  const ready = text.trim() !== '' && !send.isPending && !blocked;
 
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
@@ -39,7 +86,7 @@ export function Composer({ session }: { session: SessionDto }) {
   return (
     <form onSubmit={submit}>
       <label htmlFor={id} className="mb-1.5 block text-small text-muted">
-        ข้อความในช่องนี้ส่งถึง {name} (Enter ส่ง, Shift+Enter ขึ้นบรรทัดใหม่)
+        {label} (Enter ส่ง, Shift+Enter ขึ้นบรรทัดใหม่)
       </label>
       <div className="flex items-end gap-2 rounded-[12px] border border-line py-1.5 pr-1.5 pl-3.5 focus-within:border-accent">
         <textarea
@@ -48,13 +95,13 @@ export function Composer({ session }: { session: SessionDto }) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder={HINT[session.status] ?? `พิมพ์ถึง ${name}`}
+          placeholder={placeholder}
           className="field-sizing-content max-h-60 min-w-0 flex-1 resize-none border-0 bg-transparent py-2 text-body leading-normal outline-none placeholder:text-muted"
         />
         <button
           type="submit"
           disabled={!ready}
-          aria-label={`ส่งถึง ${name}`}
+          aria-label={`ส่งถึง ${to}`}
           className="grid size-11 flex-none cursor-pointer place-items-center rounded-[8px] border-0 bg-ink text-on-ink disabled:cursor-not-allowed disabled:opacity-50"
         >
           <ArrowUp aria-hidden="true" className="size-5" strokeWidth={2} />

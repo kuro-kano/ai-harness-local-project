@@ -10,14 +10,21 @@ import { RailMeters } from './rail-meters.tsx';
 
 const lampOf = (task: TaskListItem) => taskLamp(task.status, task.plannerState, task.mainStatus);
 
+/** A planning task says what its Planner does (DESIGN.md "Planner", the states table). */
+const PLANNING_TEXT: Partial<Record<TaskListItem['plannerState'], string>> = {
+  drafting: 'Planner กำลังร่างแผน',
+  waiting: 'รอคุณยืนยันแผน',
+  stopped: 'หยุดร่างแผนแล้ว',
+  failed: 'ร่างแผนไม่สำเร็จ',
+};
+
 /** The status line under a task title in the rail. */
 export function taskStatusText(task: TaskListItem): string {
+  if (task.status === 'planning') return PLANNING_TEXT[task.plannerState] ?? 'กำลังวางแผน';
   const lamp = lampOf(task);
   if (lamp === 'err') return 'ผิดพลาด';
   if (lamp === 'hold') return 'ถูกขัดจังหวะ';
   switch (task.status) {
-    case 'planning':
-      return task.plannerState === 'waiting' ? 'รอคุณยืนยันแผน' : 'Planner กำลังร่างแผน';
     case 'waiting':
       return 'รอคุณ';
     case 'running':

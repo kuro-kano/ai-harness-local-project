@@ -43,6 +43,11 @@ describe('status lamps', () => {
   it('writes a status line for each task status', () => {
     expect(taskStatusText(task({ status: 'planning', plannerState: 'waiting' }))).toBe('รอคุณยืนยันแผน');
     expect(taskStatusText(task({ status: 'planning', plannerState: 'drafting' }))).toBe('Planner กำลังร่างแผน');
+    expect(taskStatusText(task({ status: 'planning', plannerState: 'stopped' }))).toBe('หยุดร่างแผนแล้ว');
+    expect(taskStatusText(task({ status: 'planning', plannerState: 'failed' }))).toBe('ร่างแผนไม่สำเร็จ');
+    expect(taskLamp('planning', 'stopped', null)).toBe('hold');
+    expect(taskLamp('planning', 'failed', null)).toBe('err');
+    expect(taskStatusText(task({ status: 'cancelled', plannerState: 'cancelled' }))).toBe('ยกเลิกแล้ว');
     expect(taskStatusText(task({ status: 'running' }))).toBe('ทำงานอยู่ 2 session');
     expect(taskStatusText(task({ status: 'done' }))).toBe('เสร็จแล้ว');
     expect(taskLamp('planning', 'waiting', null)).toBe('need');

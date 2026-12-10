@@ -27,6 +27,25 @@ export function formatUpdated(ms: number, now = Date.now()): string {
   return sameDay ? formatTime(ms) : `${formatDay(ms)} ${formatTime(ms)}`;
 }
 
+/** A running timer: "00:42", "12:05", "1:02:03" after an hour. Never below zero. */
+export function formatClock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mmss = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return h > 0 ? `${h}:${mmss}` : mmss;
+}
+
+/** How long something took: "52 วินาที", "3 นาที 05 วินาที". */
+export function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total < 60) return `${total} วินาที`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return s === 0 ? `${m} นาที` : `${m} นาที ${String(s).padStart(2, '0')} วินาที`;
+}
+
 export function formatDay(ms: number): string {
   return dayMonth.format(new Date(ms));
 }

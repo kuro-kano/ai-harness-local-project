@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   AgentDetail,
   AgentsResponse,
+  ApprovePlanResponse,
   CreateTaskResponse,
   CreateWorkspaceResponse,
   HealthResponse,
@@ -87,7 +88,7 @@ export function useCreateTask() {
 }
 
 /** Reads the tasks again after an action, also a failed one: the screen was probably out of date. */
-function useTaskMutation<V>(mutationFn: (variables: V) => Promise<unknown>) {
+function useTaskMutation<V, D = unknown>(mutationFn: (variables: V) => Promise<D>) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn,
@@ -97,8 +98,23 @@ function useTaskMutation<V>(mutationFn: (variables: V) => Promise<unknown>) {
 
 const post = (path: string, body?: unknown) => api(path, { method: 'POST', body });
 
+/** `stop` also stops a draft; `cancel` and `planner/retry` only while the task is planning. */
 export const useTaskAction = (taskId: string) =>
-  useTaskMutation((action: 'stop' | 'done') => post(`/tasks/${encodeURIComponent(taskId)}/${action}`));
+  useTaskMutation((action: 'stop' | 'done' | 'cancel' | 'planner/retry') => post(`/tasks/${encodeURIComponent(taskId)}/${action}`));
+
+/**
+ * A message to the Planner: a revision of the proposed plan, or without one (a first draft that
+ * stopped or failed) a message to the Planner itself. Both answer 202; the new plan comes as `plan.updated`.
+ */
+export const usePlannerMessage = (taskId: string, proposedPlanId: string | null) =>
+  useTaskMutation((feedback: string) =>
+    proposedPlanId === null
+      ? post(`/tasks/${encodeURIComponent(taskId)}/planner/revise`, { feedback })
+      : post(`/plans/${encodeURIComponent(proposedPlanId)}/revise`, { feedback }),
+  );
+
+export const useApprovePlan = (planId: string) =>
+  useTaskMutation(() => api(`/plans/${encodeURIComponent(planId)}/approve`, { method: 'POST', body: {}, schema: ApprovePlanResponse }));
 
 export const useSessionAction = (sessionId: string) =>
   useTaskMutation((action: 'interrupt' | 'resume') => post(`/sessions/${encodeURIComponent(sessionId)}/${action}`));

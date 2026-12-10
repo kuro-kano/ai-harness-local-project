@@ -78,17 +78,19 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] A late 401 to the old Planner token after Confirm or Cancel never turns Claude's health red (it did: fixed, with a test); a session's 403 after Stop does not either (test)
   - [x] `ollama:*` as the Planner model: Settings already refused it (only Claude models in `models.yaml`); a test with a registered Ollama model
   - [x] DESIGN.md: `workspace.scan`, `usage.kind`, the endpoints and their 409s, the gateway and the Planner token (also the 401 after Confirm and Cancel), the Planner under "เปลี่ยนโหมด auth", the Plan card's states for `no_plan`, `failed`, `limited` and the others
-- [ ] Step 6. UI: New task and the Planner node
-  - [ ] `pages/new-task.tsx` after `docs/ui/NewTask.dc.html`: effort chips xhigh and high with their hints; the "ข้าม Planner" switch, with Agent shown only when skipping; "ร่างแผน" or "เริ่มงาน" on the button; the agent list beside the form. It now always sends `skipPlanner: true` (since step 2).
-  - [ ] Session line, rail lamp and rail text for each Planner state
-  - [ ] With the Planner selected: "กำลังร่างแผน… mm:ss" (with `use-now.ts`) and Stop; the error and stopped cards with Retry and Cancel; the composer sends to the Planner; the status strip and ⋯ popover show the Planner's model, effort, last draft time and cost
-  - [ ] In the header, "ปิดงาน" is hidden while the task is planning
-  - [ ] A 409 `plan_proposed` from Revise without a plan shows the plan that just arrived and keeps the typed text (asked by the user 2026-12-11)
-  - [ ] The Planner node and the card without a plan for `failed` `no_plan` ("out of turns without a plan"): Retry, Revise and Cancel (asked by the user 2026-12-11)
-  - [ ] Rail text for `stopped` and `failed` (step 2 left the generic "ถูกขัดจังหวะ" and "ผิดพลาด"); the session line's Planner text per state is a first version from step 2
+- [x] Step 6. UI: New task and the Planner node
+  - [x] `pages/new-task.tsx` after `docs/ui/NewTask.dc.html`: effort chips xhigh and high with their hints; the "ข้าม Planner" switch, with Agent shown only when skipping; "ร่างแผน" or "เริ่มงาน" on the button; the agent list beside the form. The switch starts from `planner.skip_by_default` and the chip from `planner.effort`; without the switch the form sends `plannerEffort` and no `agent`.
+  - [x] Session line, rail lamp and rail text for each Planner state
+  - [x] With the Planner selected: "กำลังร่างแผน… mm:ss" (with `use-now.ts`) and Stop; the error and stopped cards with Retry and Cancel; the composer sends to the Planner; the status strip and ⋯ popover show the Planner's model, effort, last draft time and cost
+  - [x] In the header, "ปิดงาน" is hidden while the task is planning
+  - [x] A 409 `plan_proposed` from Revise without a plan shows the plan that just arrived and keeps the typed text (asked by the user 2026-12-11)
+  - [x] The Planner node and the card without a plan for `failed` `no_plan` ("out of turns without a plan"): Retry, Revise and Cancel (asked by the user 2026-12-11)
+  - [x] Rail text for `stopped` and `failed` (step 2 left the generic "ถูกขัดจังหวะ" and "ผิดพลาด"); the session line's Planner text per state is a first version from step 2
 - [ ] Step 7. UI: Plan card
+  - [ ] Step 6 left a first version of the card (`components/planner-panel.tsx` `PlanCard`: version, total budget, title, summary, ยืนยันแผน without edits, แก้แผน, ยกเลิก, and only ยกเลิก during a draft). Step 7 adds the sessions table, the prompt, the questions with the `assumed` line, assumptions and warnings, the inline edits sent with Confirm and with revise (the composer sends only `feedback` now), and `plan_invalid` with its list (`ApiRequestError` does not keep `error.details` yet)
   - [ ] The title is editable inline (at most 60 characters), like the other fields
   - [ ] A failed revision (also `no_plan`) is a note on the plan card with Retry; Revise and Confirm stay available
+  - [ ] A stopped revision is a note too, but `PlannerDto` cannot tell it apart: with a proposed plan its state is `waiting` and `error` is null, as for a plan with nothing after it. Needs one more field (a contract change, with its callers)
 - [ ] Step 8. UI: plan history and diff
   - [ ] "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate; the actual rate in a tooltip is optional
 - [ ] Step 9. Final check
@@ -101,9 +103,9 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 5, and the user's checks before step 5 and before step 6.
-- In progress: none. Step 6 not started (the user asked to stop before it, 2026-12-11).
-- Next: step 6 (UI: New task and the Planner node).
+- Done: steps 0 to 6, and the user's checks before step 5 and before step 6.
+- In progress: none.
+- Next: step 7 (UI: Plan card).
 - Decisions not in DESIGN.md: none. Every decision of steps 4 and 5 and of the checks before step 6 is in DESIGN.md.
 
 ## Stop points
@@ -114,6 +116,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Notes for later phases
 
+- P3: New task's list "Agents ที่ Planner เลือกได้" shows only agents that can be main (`plannerAgents()` in `pages/new-task.tsx`), because P2 plans are single. Add the worker agents when plans can have workers.
 - P4, local jobs: write their usage with `usage.kind = local_job` (migration 0003). The Planner's numbers count only `planner` rows, so a local job that names a task is not charged to the Planner.
 - P3: lift the P2 limits (workers in the Planner's schema, the input line "orchestration is not available yet", `maxWorkers`, Confirm with workers). Step 1's measurement says whether `workers.max_per_plan` can go into the schema.
 - P3: a running Planner does not count toward `sessions.max_concurrent` (DESIGN.md "Planner", P3 prompt).
@@ -249,3 +252,19 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - Measured: an explicit `GIT_DIR` skips git's ownership check on git 2.39.5 (runner image) and 2.53, so `safe.directory` no longer matters and the flags carry the protection. With a `gitdir:` file, `ls-files --cached` lists another repository's skip-worktree entries, which `--deleted` does not remove. Ollama: not running here, so not measured; Settings refuses it as the Planner model.
 - Found: the health bug was real. With the fake runner reporting the end at once, the first version of the test passed without the fix; it now sends the late events before the end, as the real runner does, and failed before the fix. The gitdir, global-config and health tests each fail without their line.
 - Afterwards (asked by the user 2026-12-11, its own commit): DESIGN.md Backlog "Budget ระหว่างวางแผน" (the budget card's "add $X" for the task cap, then Retry; not built), with pointers from the Plan card's `budget` text and the known limit; CLAUDE.md "When you stop": end the report with the handoff prompt. PROGRESS.md: "Now" was there once; its done naming-call line was removed; the P4 local-jobs note now names `usage.kind`; step 6's checklist got the approved plan's items. No code changed, no tests run.
+
+### Step 6
+- Files, web: `src/pages/new-task.tsx` (effort chips, the switch, Agent only when skipping, the button's two labels, `plannerAgents()` and the list below the form), `src/pages/task-view.tsx` (the Planner panel, strip and composer; "หยุดงาน" also while drafting; "ปิดงาน" hidden while planning and for a cancelled task), `src/components/planner-panel.tsx` (new: the drafting line with its timer and Stop, the card without a plan, a first `PlanCard`, the ended states), `src/components/planner-strip.tsx` (new: the strip and ⋯), `src/components/composer.tsx` (one `MessageBox` for sessions and the Planner; `PlannerComposer`), `src/components/session-line.tsx` (`plannerText()`), `src/components/rail.tsx` (texts of a planning task), `src/lib/error-text.ts` (the Planner's API errors; `plannerErrorText()`), `src/lib/format.ts` (`formatClock()`, `formatDuration()`), `src/lib/queries.ts` (`cancel` and `planner/retry`, `usePlannerMessage()`, `useApprovePlan()`; `useTaskMutation` keeps the answer's type).
+- Files, tests: `test/planner.test.tsx` (new, 13 tests), `test/pages.test.tsx` (New task: 6 tests, 4 before), `test/live.test.tsx` (the node's texts, 2 more states), `test/status.test.tsx` (rail texts and lamps of a planning task).
+- Files, docs: `docs/DESIGN.md` ("หัวงาน", the popover's last draft, Cancel during a draft), this file.
+- Tests: typecheck and lint pass; 909 tests pass (891 before). Each new web test was checked to fail with its code broken (sending while drafting, clearing the text before app has it, "ปิดงาน" while planning, no Stop while drafting, the wrong revise route, the switch and the effort not from Settings, the rail text, Ctrl+Enter confirming during a draft).
+- Not looked at in a browser: no Chromium is installed here. Step 9 has the headless look.
+- Decisions made on the way:
+  - In DESIGN.md: during a draft the earlier plan's card keeps only ยกเลิก (DESIGN.md said the card cannot be used, and also that Cancel works during a draft); "หยุดงาน" shows while drafting; "ปิดงาน" is hidden for a cancelled task too; the popover's last draft is the version, when it arrived and how long it took, or the time so far while drafting.
+  - The Planner card without a plan has the same three buttons for every error and for stopped, as DESIGN.md "Plan card" says. `no_plan` tells "out of turns" from "unreadable twice" by app's English message; the other errors show `message` under a Thai title. A daily budget also links to Settings, where it can be raised before Retry.
+  - The list of agents is below the form, as in the mockup. DESIGN.md says "ข้างฟอร์ม" (beside the form); with the page's 760 px column the mockup puts it underneath. It lists ready agents that can be main (the Planner's catalog has the rest, but P2 plans are single), and says how many more have warnings.
+  - The composer's label says "เพื่อขอแผน" without a plan and "เพื่อแก้แผน" with one; it takes text during a draft but does not send it. After a 409 `plan_proposed` or `plan_superseded` the task is read again and the text stays.
+  - The text next to "ร่างแผน" names the Planner model and says the draft is paid from the task's budget; the average cost is P4.
+  - Step 6 has a first Plan card with Confirm, so a task can go from New task to main before step 7. Step 7's checklist lists what it adds.
+- Found, not changed (for the user): `POST /api/tasks/:id/done` closes a planning task. `finishTask()` checks only for active sessions, and a planning task has none, so it becomes `done` while its Planner process stays open until the idle timeout (the gateway refuses its token, as the task no longer plans). The UI no longer offers it.
+

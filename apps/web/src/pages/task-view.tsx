@@ -4,8 +4,10 @@ import { useParams } from 'react-router';
 import { ACTIVE_STATUSES } from '@harness/shared';
 import type { TaskDetail } from '@harness/shared';
 import { CardTray } from '@/components/cards/card-tray.tsx';
-import { Composer } from '@/components/composer.tsx';
+import { Composer, PlannerComposer } from '@/components/composer.tsx';
 import { EmptyState } from '@/components/empty-state.tsx';
+import { PlannerPanel } from '@/components/planner-panel.tsx';
+import { PlannerStrip } from '@/components/planner-strip.tsx';
 import { PLANNER_NODE, SessionLine } from '@/components/session-line.tsx';
 import { SessionStrip } from '@/components/session-strip.tsx';
 import { TranscriptView } from '@/components/transcript.tsx';
@@ -50,6 +52,10 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
   const billed = useUsage().data?.authMode === 'api_key';
   const action = useTaskAction(detail.task.id);
   const active = detail.sessions.some((s) => ACTIVE_STATUSES.includes(s.status));
+  const planning = detail.task.status === 'planning';
+  // Stop task also stops a draft. Closing needs the planning to be over (DESIGN.md "หัวงาน").
+  const stoppable = active || detail.planner.state === 'drafting';
+  const closable = !planning && detail.task.status !== 'done' && detail.task.status !== 'cancelled';
 
   return (
     <>
@@ -67,12 +73,12 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
               <span className="text-muted">จาก {formatUsd(detail.task.budgetCapUsd)}</span>
             </div>
           </div>
-          {active ? (
+          {stoppable ? (
             <Button variant="outline" className="border-ink" disabled={action.isPending} onClick={() => action.mutate('stop')}>
               <Square aria-hidden="true" className="size-3.5 fill-current" />
               หยุดงาน
             </Button>
-          ) : detail.task.status !== 'done' ? (
+          ) : closable ? (
             <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('done')}>
               ปิดงาน
             </Button>
@@ -86,9 +92,7 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
         {session ? (
           <TranscriptView open={open} session={session} name={sessionName(session)} waitingCalls={waitingCalls} />
         ) : (
-          <section aria-label="Planner" className="flex-1">
-            <EmptyState title="งานนี้ข้าม Planner">ส่งคำขอตรงถึง agent ที่เลือก กด main ในแถวด้านบนเพื่อดู transcript</EmptyState>
-          </section>
+          <PlannerPanel detail={detail} onApproved={(sessionId) => selectSession(detail.task.id, sessionId)} />
         )}
         <div className="sticky bottom-0 mt-auto flex flex-col gap-3 bg-surface pt-3 pb-6">
           {liveConnected === false ? (
@@ -106,6 +110,12 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
             <div className="flex flex-col">
               <SessionStrip key={session.id} session={session} transcript={open.transcript} asks={detail.pendingApprovals.some((c) => c.sessionId === session.id && c.kind !== 'budget')} />
               <Composer key={session.id} session={session} />
+            </div>
+          ) : detail.planner.state !== 'skipped' ? (
+            <div className="flex flex-col">
+              <PlannerStrip detail={detail} />
+              {/* While planning the composer talks to the Planner. Its text survives a new plan. */}
+              {planning ? <PlannerComposer key={PLANNER_NODE} detail={detail} /> : null}
             </div>
           ) : null}
         </div>
