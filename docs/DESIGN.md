@@ -148,15 +148,13 @@ Agent เริ่มต้น:
 
 ### Plan
 
-Planner ได้ Plan schema ผ่าน option `outputFormat` (`{ type: "json_schema", schema }`) ของ SDK ซึ่ง SDK ไม่ได้เรียก API เอง แต่ส่งต่อให้ Claude Code เป็น `--json-schema` จากการอ่าน CLI 2.1.337 (ยังไม่ได้วัด):
+Planner ได้ Plan schema ผ่าน option `outputFormat` (`{ type: "json_schema", schema }`) ของ SDK ซึ่งไม่ได้เรียก API เอง แต่ส่งต่อให้ Claude Code เป็น `--json-schema` contract test วัดกับ CLI 2.1.337 แล้ว (ตาราง "ความต่างของ SDK" ข้อ 18 ถึง 22):
 
-- CLI เพิ่ม tool ชื่อ `StructuredOutput` แล้วจบ turn ด้วย `result.structured_output` หรือด้วย subtype `error_max_structured_output_retries`
-- CLI เปลี่ยน forced `tool_choice` เป็น `auto` เมื่อเปิด thinking หรือเมื่อ model ไม่รับ forced choice ซึ่ง Opus 5.5 ไม่รับ (ตอบ 400, [tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use))
-- CLI รู้จัก `output_config.format` (structured outputs ของ API ซึ่งเป็น GA) ด้วย และมีรายชื่อ model ที่ไม่รับมัน
+- CLI เพิ่ม tool ธรรมดาชื่อ `StructuredOutput` (ไม่มี `strict`) ที่มี schema ของเราไม่เปลี่ยนเลย แล้วตรวจคำตอบเองด้วย draft-07 คำตอบที่ไม่ผ่านได้ `tool_result` แบบ error ให้ model แก้ คำตอบที่ผ่านจบ turn ทันทีด้วย `result.structured_output` โดยไม่มี call ต่อท้าย ร่างหนึ่งจึงเป็น API call เดียว
+- CLI ไม่ส่ง `tool_choice` และไม่ส่ง `output_config.format` ให้ Opus 5.5 จึงไม่ติดที่ Opus 5.5 ตอบ 400 กับ forced `tool_choice` ([tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use))
+- model ที่ตอบเป็นข้อความได้ข้อความเตือน `[structured-output-enforce]` 1 ครั้ง ถ้ายังไม่เรียก tool turn จบด้วย `success` ที่ไม่มี `structured_output`
 
-สิ่งที่ CLI ส่งให้ Opus 5.5 ที่ `xhigh` จริง P2 step 1 วัดด้วย contract test แล้วเขียนลงตาราง "ความต่างของ SDK" ถ้า CLI บังคับ `tool_choice` กับ Opus หรือ tool ใช้กับ `tools: []` ไม่ได้ ต้องหยุดถามก่อนทำต่อ
-
-Schema สร้างจาก Zod `Plan` ด้วย `z.toJSONSchema()` ทุก field เป็น required และทุก object ตั้ง `additionalProperties: false` ตามข้อจำกัดของ [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) และมี test ตรวจทั้งสองข้อ
+Schema มาจาก `planJsonSchema()`: `z.toJSONSchema()` แบบ draft-07 ที่ตัด `$schema` ออก เพราะ CLI ไม่ยอมเริ่มเมื่อเจอ `$schema` ของ draft 2020-12 ซึ่ง Zod ใส่เป็นค่าเริ่มต้น ทุก field เป็น required และทุก object ตั้ง `additionalProperties: false` ตามข้อจำกัดของ [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) แม้ API ไม่ได้บังคับ tool นี้ เพื่อให้ใช้กับ `output_config.format` ได้ถ้า CLI เปลี่ยนวิธี และมี test ตรวจทั้งสองข้อ
 
 ```ts
 type Effort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -178,11 +176,11 @@ type Plan = {
 };
 ```
 
-**จนถึง P3 มีแต่แผน single** (ตัดสินใจ 2026-12-10): input ของ Planner บอกว่ายังไม่มี orchestration และ Planner ตอบด้วย schema รุ่น P2 ที่ใส่ worker ไม่ได้ กติกานี้จึงไม่พึ่งการส่ง error กลับ P2 step 1 เลือกรูปแบบจากผลที่วัด:
+**จนถึง P3 มีแต่แผน single** (ตัดสินใจ 2026-12-10): input ของ Planner บอกว่ายังไม่มี orchestration และ Planner ตอบด้วย schema รุ่น P2 (`SinglePlan`) ที่มี `maxItems: 0` ที่ `workers` กติกานี้จึงไม่พึ่งการส่ง error กลับ:
 
-- ใช้ `maxItems: 0` ที่ `workers` ถ้า Claude Code ส่ง schema ใน tool ธรรมดา (ที่ API ไม่ได้บังคับ) ส่ง `maxItems: 0` ไปตามเดิม และปฏิเสธคำตอบที่มี worker เอง
-- ไม่อย่างนั้น `mode` เป็น `const: "single"` และไม่มี field `workers` แล้ว app เติม `workers: []` ก่อนเข้า Zod เอกสาร API บอกว่า structured outputs รองรับ `const` แต่ไม่รองรับ "complex array constraints" และ API ปลอมบอกไม่ได้ว่า API จริงทำอะไรกับ `maxItems`
-- ผลที่วัดบอก P3 ด้วยว่าใส่ `workers.max_per_plan` ใน schema ได้หรือไม่
+- เลือกจากผลที่วัด (ข้อ 20): Claude Code ส่ง schema ใน tool ธรรมดาที่ API ไม่ได้บังคับ ส่ง `maxItems: 0` ไปตามเดิม และปฏิเสธคำตอบที่มี worker เอง ("Output does not match required schema: /workers: must NOT have more than 0 items")
+- อีกทางที่ไม่ได้ใช้: `mode` เป็น `const: "single"` โดยไม่มี field `workers` ซึ่งจำเป็นเฉพาะเมื่อ schema ไปอยู่ใน structured outputs ของ API ที่ไม่รองรับ "complex array constraints"
+- P3 ใส่ `workers.max_per_plan` เป็น `maxItems` ได้แบบเดียวกัน ตราบที่ CLI ยังส่ง schema ใน tool ธรรมดา
 - การตรวจหลังได้แผนยังจำกัด worker ไว้ที่ 0 และ Confirm ไม่รับแผนที่มี worker ส่วนแถว worker ในการ์ด (auto/manual, depends\_on, brief) ทำและ test ด้วยแผนตัวอย่าง P3 ยกเลิกข้อจำกัดนี้
 
 **`assumed`**: label ของตัวเลือกที่แผนใช้อยู่แล้วถ้า user ไม่ตอบ ตรวจแบบอ่อน: ถ้าไม่ตรงกับ label ใดของคำถามนั้นทุกตัวอักษร การ์ดไม่แสดงบรรทัด "ถ้าไม่ตอบ แผนนี้ใช้ …" ของคำถามนั้น และ app เขียน warning ลง log ไม่นับเป็น error ของการตรวจ จึงไม่ส่งกลับให้ Planner และไม่กัน Confirm field นี้ต้องมีใน schema เพราะ structured outputs ต้องการทุก field
@@ -190,6 +188,7 @@ type Plan = {
 Harness ตรวจซ้ำหลังได้แผนด้วย Zod (`Plan`) แล้ว `validatePlan()` เทียบกับ agent ที่มีอยู่ตอนนั้น, model ใน `models.yaml`, จำนวน worker สูงสุด (0 ใน P2) และ cap ของ task: agent มีจริงและ role ตรง, model อยู่ใน `models.yaml`, key ไม่ซ้ำ, `depends_on` ชี้ key ที่มีและไม่วน, จำนวน worker ≤ ค่าสูงสุด, budget รวม ≤ cap ของ task
 
 - ไม่ผ่าน: ส่ง error กลับให้ Planner แก้ 1 ครั้ง ครั้งที่สองไม่ผ่านเก็บแผนพร้อมคำเตือนให้ user แก้เอง ถ้าคำตอบครั้งที่สอง parse ไม่ได้ ร่างนั้นล้มด้วย error `no_plan`
+- result ที่ไม่มี `structured_output` (model ไม่เรียก tool แม้ CLI เตือนแล้ว หรือแผนไม่ผ่าน schema จนครบ `maxTurns`) นับเหมือนคำตอบที่ parse ไม่ได้
 - title ที่ยาวเกิน 60 ตัวอักษรถูกตัดที่ 60 ไม่นับเป็น error
 - คำเตือนคิดใหม่ทุกครั้งที่อ่านแผน จึงตามการแก้ในการ์ดไปด้วย
 - Confirm ไม่รับแผนที่ยังมี error: ตอบ 400 `plan_invalid` พร้อมรายการ
@@ -235,15 +234,18 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 
 - `model`: `tasks.planner_model` ซึ่ง copy จาก `planner.model` ตอนสร้าง task ทุก revise จึงใช้ model และ cache เดียวกัน · `effort`: `tasks.planner_effort`
 - `systemPrompt`: เนื้อหาของ `planner.md` (ดู "Planner system prompt")
-- `tools: []` ส่วน `permissionMode` และ `allowedTools` ตามที่ P2 step 1 วัดว่า tool `StructuredOutput` ต้องการ
-- `maxTurns: 3`, `mcpServers: {}`, `settingSources: []` (runner ตั้งให้อยู่แล้ว)
+- `tools: []`, `permissionMode: "dontAsk"` และ `allowedTools: []`: tool `StructuredOutput` ไม่ผ่าน `canUseTool` และไม่ต้องมี rule (วัดแล้วทั้ง `dontAsk` และ `default`) ส่วน tool อื่นถ้าโผล่มาถูกปฏิเสธโดยไม่ถาม
+- `maxTurns: 3` (ร่างปกติใช้ call เดียว 3 พอให้ model แก้คำตอบที่ไม่ผ่าน schema และตอบข้อความเตือนได้), `mcpServers: {}`, `settingSources: []` (runner ตั้งให้อยู่แล้ว)
+- `outputFormat`: `{ type: "json_schema", schema: planJsonSchema() }` (ดู "Plan")
 - `cwd`: โฟลเดอร์ workspace ของ task เพราะ runner รับเฉพาะโฟลเดอร์ workspace ตรงนี้ ไม่มี tool และไม่มี setting source จึงไม่มีอะไรถูกอ่านจากโฟลเดอร์นั้น
 - auth คิดแบบเดียวกับ session อื่นของ Claude
 
 **Revise และ resume**: revise resume SDK session เดิม (`tasks.planner_sdk_session_id`) process เปิดอยู่จนครบ idle timeout และถูกปิดตอน Confirm หรือ Cancel
 
 - transcript อยู่ใน `CLAUDE_CONFIG_DIR=/sessions/planner-<task id>` ใน bind mount `./sessions` จึงอยู่รอดเมื่อ container ของ runner restart
-- ถ้า resume ล้ม (โฟลเดอร์ถูกลบ หรืออ่าน transcript ไม่ได้) PlannerService เริ่ม SDK session ใหม่ที่มีข้อความเดียว: บทสนทนาทั้งหมดจาก `planner_turns` ตามลำดับ ต่อด้วยคำขอใหม่ แล้วเก็บ SDK session id ใหม่ ร่างนั้นอ่านจาก cache ไม่ได้ P1 ไม่มีส่วนที่จัดการ resume ที่ล้ม P2 step 1 จึงบันทึกว่าหน้าตาเป็นอย่างไร
+- วัดแล้ว (ข้อ 21): request ของ revise ซ้ำ tools, system และทุก block ของ request แรกตามลำดับเดิม ทั้งใน process เดิม หลัง resume และหลัง runner ถูก kill prefix ของ cache จึงเหมือนเดิม
+- ถ้า resume ล้ม (โฟลเดอร์ถูกลบ หรืออ่าน transcript ไม่ได้) PlannerService เริ่ม SDK session ใหม่ที่มีข้อความเดียว: บทสนทนาทั้งหมดจาก `planner_turns` ตามลำดับ ต่อด้วยคำขอใหม่ แล้วเก็บ SDK session id ใหม่ ร่างนั้นอ่านจาก cache ไม่ได้
+- resume ที่ล้มมีหน้าตาแบบนี้ (ข้อ 22): `session.start` และ `session.send` สำเร็จ แล้วได้ `result` `error_during_execution` ที่ `num_turns` เป็น 0 และ `errors` เป็น "No conversation found with session ID: <id>" ตามด้วย `session.ended` reason `error` PlannerService จับจากข้อความนี้ (P1 ไม่มีส่วนที่จัดการกรณีนี้)
 - process ที่ถูกปิดไปแล้ว (idle timeout หรือเปลี่ยนโหมด auth) เปิดใหม่ด้วย resume ตอนร่างถัดไป
 
 **สถานะ**: migration 0002 เพิ่มใน `tasks`: `planner_model`, `planner_sdk_session_id`, `planner_token_hash` (unique), `planner_status` (`drafting` | `ready` | `stopped` | `failed` ว่างเมื่อข้าม Planner) และ `planner_error_json` สถานะที่ UI เห็นคิดจากค่าเหล่านี้ สถานะของ task และแผนล่าสุด:
@@ -285,6 +287,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 **โหมด API key**: Planner ได้ token ของ Gateway เป็นของตัวเอง ใหม่ทุกครั้งที่ process เริ่ม เหมือน session (ดู "อายุของ token" ใน "Model Gateway")
 
 - Gateway เช็ค cap ของ task และของวัน (Planner ไม่มี cap ของ session) และบันทึก usage ที่ `session_id` ว่าง
+- call ตั้งชื่อ session ของ Claude Code (ข้อ 19) วิ่งบน model ของ Planner และถูกนับเข้า cap ของ task ด้วย
 - เมื่อถูกปฏิเสธ ร่างนั้นจบด้วย error `budget` ไม่มีการ์ด budget เพราะการ์ดเป็นของ session
 
 **โหมด subscription**:
@@ -668,7 +671,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 
 ### ความต่างของ SDK (ตรวจกับ SDK 0.3.337)
 
-ทุกข้อในตารางนี้ตรวจกับ `@anthropic-ai/claude-agent-sdk` 0.3.337 (Claude Code CLI 2.1.337 ที่มากับ SDK) โดยอ่าน type และโค้ดของ CLI ส่วนช่อง Contract test คือผลจากการรัน CLI จริงกับ server ปลอม (`apps/runner/test/contract.test.ts`, 2026-12-07) **เมื่ออัปเกรด SDK ต้องตรวจทุกข้อใหม่** แล้วแก้เลข version ที่นี่และทุกที่ใน doc ที่เขียนว่า "SDK 0.3.337"
+ทุกข้อในตารางนี้ตรวจกับ `@anthropic-ai/claude-agent-sdk` 0.3.337 (Claude Code CLI 2.1.337 ที่มากับ SDK) โดยอ่าน type และโค้ดของ CLI ส่วนช่อง Contract test คือผลจากการรัน CLI จริงกับ server ปลอม (`apps/runner/test/contract.test.ts`, 2026-12-07, ข้อ 18 ถึง 22 วันที่ 2026-12-10) **เมื่ออัปเกรด SDK ต้องตรวจทุกข้อใหม่** แล้วแก้เลข version ที่นี่และทุกที่ใน doc ที่เขียนว่า "SDK 0.3.337"
 
 | # | เรื่อง | SDK 0.3.337 ทำอะไร | Harness ทำอะไร | Contract test |
 | --- | --- | --- | --- | --- |
@@ -689,6 +692,11 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | 15 | ไฟล์ที่ CLI เก็บไว้เอง | อ่านได้โดยไม่ถามทุกไฟล์ใน `CLAUDE_CONFIG_DIR/projects/<workspace>` (transcript ของทุก session ใน workspace นั้น) และในโฟลเดอร์ชั่วคราวของ workspace เขียนใน `memory/` ได้โดยไม่ถามแม้ปิด memory แล้ว | แยกโฟลเดอร์ต่อ session (ดู "โฟลเดอร์ของ session") | ผ่าน: โฟลเดอร์ร่วมทำให้อ่าน transcript ของ session อื่นได้ใน `dontAsk` โฟลเดอร์แยกทำให้ทุก call ไปหา session อื่นถูกถามหรือถูกปฏิเสธ เมื่อปิด memory prompt ไม่มีโฟลเดอร์ memory และไม่โหลด `MEMORY.md` ส่วนการเขียนใน `memory/` ตรวจด้วยมือ |
 | 16 | Resume ที่มีคำสั่งพื้นหลังค้าง | ส่ง turn เปล่า (`init` แล้ว `result` ที่ `num_turns` เป็น 0) ก่อน turn ของข้อความ | status เป็น `idle` แวบเดียวแล้วกลับเป็น `running` | เห็นใน test ไม่มี test แยก |
 | 17 | Token ของ plan ผ่าน descriptor | `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=<n>` อ่าน 1 บรรทัดจาก socket แล้วปิด และตัดตัวแปรออกจาก env ตัวแปรนี้ไม่อยู่ใน type ของ SDK ซึ่งก็ไม่เปิด descriptor เพิ่มให้ จึงต้องใช้ `spawnClaudeCodeProcess` และ process ที่เปิดเองแบบนี้ SDK ไม่อ่าน stderr ให้ | runner เปิด process เอง อ่าน stderr เอง และใส่ท้าย stderr ใน error เหมือนที่ SDK ทำ (ดู "Secret ของ runner") | ผ่าน (2026-12-08 บน host และใน image ของ runner): ไม่มี `/proc/*/environ` ไหนมี secret ทั้งสองโหมด ขณะที่ process ควบคุมที่ถือค่าแบบเดิมถูกเจอ, `npm test` ที่รันโดยไม่ถามไม่เจอ secret ใน env ของ runner และ `claude` เปิด debugger ไม่ได้ และ core dump ปิดอยู่, API ได้ token ถูกตัว และ `auth status` ตอบ `oauth_token` |
+| 18 | `outputFormat` | SDK ส่งให้ CLI เป็น `--json-schema` CLI เพิ่ม tool ธรรมดา `StructuredOutput` (ไม่มี `strict`) ที่มี schema ไม่เปลี่ยน กับ `DeferredToolPlaceholder` ที่ `defer_loading` ไม่ส่ง `tool_choice` และ `output_config` มีแค่ `effort` (`thinking` เป็น adaptive) `system/init` มีแค่ `StructuredOutput` ซึ่งไม่ผ่าน `canUseTool` ทั้งใน `dontAsk` และ `default` คำตอบที่ผ่าน schema จบ turn ทันทีด้วย `result.structured_output` | Planner ใช้ `tools: []`, `dontAsk` และ `allowedTools: []` แล้วอ่าน `structured_output` (ดู "Planner") | ผ่านทั้ง `auth: plan` และ `gateway`: call เดียวต่อร่าง และ Gateway ได้แค่ path ในรายการ |
+| 19 | Call ตั้งชื่อ session | ในข้อความแรกและข้อความที่สองของ SDK session ใหม่ (process ที่ resume มาไม่ส่ง) CLI ส่ง call ที่มี `output_config.format` (`{title}`) พร้อมข้อความล่าสุดของ user ทั้งข้อความ บน Haiku ใน `auth: plan` แต่บน model ของ session ใน `auth: gateway` เว้นแต่ตั้ง `ANTHROPIC_DEFAULT_HAIKU_MODEL` | ยังไม่ได้ทำอะไร รอ user ตัดสินใจ (ดู "ข้อจำกัดที่รู้แล้ว") ในโหมด API key Gateway นับ call นี้เข้า budget ตามปกติ | นับ call ใน test ส่วน model ของ call และผลของ `ANTHROPIC_DEFAULT_HAIKU_MODEL` ตรวจด้วยมือ |
+| 20 | ตรวจคำตอบของ `StructuredOutput` | ตรวจด้วย draft-07 ไม่ยอมเริ่มเมื่อ `$schema` เป็น draft 2020-12 ("--json-schema is not a valid JSON Schema") ส่ง `maxItems` ไปตามเดิมและปฏิเสธคำตอบที่เกินเองด้วย `tool_result` แบบ error model ที่ตอบเป็นข้อความได้ `[structured-output-enforce]` 1 ครั้ง แล้ว turn จบด้วย `success` ที่ไม่มี `structured_output` (3 call เมื่อ `maxTurns: 3`) | `planJsonSchema()` เป็น draft-07 ไม่มี `$schema` และ `SessionConfig` ไม่รับ `$schema`, `SinglePlan` ใช้ `maxItems: 0`, result ที่ไม่มี `structured_output` นับเป็นไม่ได้แผน | ผ่าน |
+| 21 | Resume กับ prefix ของ cache | request ของข้อความถัดไปซ้ำ tools, system และทุก block ของ request แรกตามลำดับเดิม (ไม่นับ `cache_control` ที่ย้ายไปข้อความล่าสุด) ทั้งใน process เดิม หลัง resume และหลัง runner กับ CLI ถูก kill ต่างกันแค่ system block แรก (`x-anthropic-billing-header`) ที่มี prompt id ใหม่ทุก request ซึ่ง Claude Code ส่งแบบนี้ทุก session | revise ของ Planner resume SDK session เดิม | ผ่าน |
+| 22 | Resume ที่ไม่มี transcript | `session.start` และข้อความแรกไม่ error แต่ได้ `result` `error_during_execution` (`is_error`, `num_turns` 0, `errors`: "No conversation found with session ID: <id>") แล้ว process จบ | PlannerService เริ่ม SDK session ใหม่ที่เล่นซ้ำจาก `planner_turns` | ผ่าน |
 
 ## Security & Docker บน Windows
 
@@ -1099,6 +1107,7 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
 - limit ของ plan ใช้ร่วมกับแชตใน claude.ai และ Claude Code แบบ interactive การรันหลาย session พร้อมกันจึงกิน limit 5 ชั่วโมงเร็ว
 - Planner ไม่นับเข้า session พร้อมกัน task ที่วางแผนพร้อมกันจึงต่างมี Claude Code process ของตัวเอง และในโหมด subscription ใช้ limit 5 ชั่วโมงร่วมกัน
 - ร่างที่เล่นบทสนทนาซ้ำจาก `planner_turns` เพราะ resume ไม่สำเร็จอ่านจาก cache ไม่ได้ จึงแพงกว่า revise ปกติ
+- **call ตั้งชื่อ session ในโหมด API key** ("ความต่างของ SDK" ข้อ 19): ข้อความแรกและข้อความที่สองของ SDK session ใหม่ถูกส่งซ้ำทั้งข้อความโดยไม่มี cache บน model ของ session ไม่ใช่ Haiku สำหรับ Planner คือ input ราว 8K tokens บน Opus หรือประมาณ $0.03 ต่องานใหม่ ส่วน session อื่นข้อความแรกมักสั้น ทางแก้ที่ลองแล้วว่าได้ผลคือตั้ง `ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5` ให้ session ของ Claude ที่ผ่าน Gateway ซึ่งยังไม่ได้ทำ
 - % การใช้ limit มาจาก `rate_limit_event` ซึ่งใน SDK 0.3.337 มี `unifiedWindows` ที่บอก % ของทั้งสอง window แต่ไม่อยู่ใน type ของ TypeScript จึงอาจหายไปใน version อื่น ถ้าไม่มี หน้าจออาจแสดงแค่เวลา reset
 - โหมด subscription อิงเงื่อนไขของ Anthropic ที่ให้ Agent SDK ซึ่ง login ด้วย plan นับเข้า limit ของ plan สำหรับการใช้ส่วนตัว ถ้าเงื่อนไขเปลี่ยน ให้สลับเป็นโหมด API key ใน Settings
 - token จาก `claude setup-token` มีอายุ 1 ปี ต้องสร้างใหม่แล้วแก้ `.env`

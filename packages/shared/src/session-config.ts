@@ -86,6 +86,18 @@ const RemoteServer = z.strictObject({
 export const McpServerConfig = z.union([StdioServer, RemoteServer]);
 export type McpServerConfig = z.infer<typeof McpServerConfig>;
 
+/**
+ * Structured output, for the Planner. The SDK hands it to Claude Code as `--json-schema`, which
+ * offers the model a StructuredOutput tool with this schema unchanged and checks the answer
+ * against it (DESIGN.md "ความต่างของ SDK"). Claude Code refuses to start with a `$schema` it does
+ * not know, such as Zod's draft 2020-12, so the schema carries none.
+ */
+export const OutputFormat = z.strictObject({
+  type: z.literal('json_schema'),
+  schema: z.record(z.string(), z.unknown()).refine((schema) => !('$schema' in schema), 'leave out $schema: Claude Code refuses drafts it does not know'),
+});
+export type OutputFormat = z.infer<typeof OutputFormat>;
+
 export const SessionConfig = z.strictObject({
   /** Harness session id (sessions.id). Also the name of the session's folder, so it must stay one path segment. */
   sessionId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/, 'letters, digits, "-" and "_"'),
@@ -115,6 +127,8 @@ export const SessionConfig = z.strictObject({
   env: z.record(z.string(), z.string()),
   /** The runner closes the input after this long without work; the session can be resumed. */
   idleTimeoutMs: z.number().int().positive(),
+  /** Only the Planner: its turn ends with `result.structured_output`. */
+  outputFormat: OutputFormat.optional(),
 });
 export type SessionConfig = z.infer<typeof SessionConfig>;
 

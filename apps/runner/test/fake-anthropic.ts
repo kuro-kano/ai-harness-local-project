@@ -11,13 +11,23 @@ import { NO_RETRY } from '../../app/src/gateway/errors.ts';
 
 type Block = Record<string, unknown> & { type: string };
 export type ApiMessage = { role: string; content: string | Block[] };
+export type ApiTool = { name: string; input_schema?: unknown; strict?: boolean; defer_loading?: boolean };
 export type ApiCall = {
   /** `gateway` = ANTHROPIC_BASE_URL, `anthropic` = https://api.anthropic.com through the proxy. */
   via: 'gateway' | 'anthropic';
   method: string;
   path: string;
   headers: IncomingHttpHeaders;
-  body: { messages?: ApiMessage[]; tools?: { name: string }[]; stream?: boolean; model?: string } | null;
+  body: {
+    messages?: ApiMessage[];
+    tools?: ApiTool[];
+    stream?: boolean;
+    model?: string;
+    system?: Block[];
+    tool_choice?: unknown;
+    output_config?: Record<string, unknown>;
+    thinking?: unknown;
+  } | null;
 };
 
 const ANTHROPIC_HOST = 'api.anthropic.com';
@@ -28,8 +38,10 @@ const ANTHROPIC_HOST = 'api.anthropic.com';
  * with a throwaway certificate, so plan sessions run unchanged without reaching the network.
  *
  * A user message `CALL {"name":…,"input":…}` makes the "model" say something and call that tool once; after the
- * tool's result, and for anything else, it answers with text. `FAIL <status> <message>` makes the
- * API call fail, until a message `WORK`. `plan` sets the rate limit headers of plan sessions, and
+ * tool's result, and for anything else, it answers with text. Structured output (the Planner) works
+ * the same way: Claude Code offers a StructuredOutput tool, so `CALL {"name":"StructuredOutput",
+ * "input":<plan>}` answers through it. `FAIL <status> <message>` makes the API call fail, until a
+ * message `WORK`. `plan` sets the rate limit headers of plan sessions, and
  * whether their calls are refused.
  */
 export async function fakeAnthropic(dir: string) {

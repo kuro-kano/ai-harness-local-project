@@ -16,17 +16,18 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] This checklist
   - [x] The plan's decisions in DESIGN.md, in Thai, plus the user's answer on session tokens
   - [x] The user's OK on the DESIGN.md diff (with four changes, see the log), then commit (DESIGN.md and this file)
-- [ ] Step 1. Structured output in the runner, checked with the real CLI
-  - [ ] `SessionConfig.outputFormat`, `planJsonSchema()` from `Plan` and from its P2 variant, a test that every object has `additionalProperties: false` and every field required
-  - [ ] `buildQueryOptions()` passes `outputFormat` on; the fake API answers through the structured-output tool
-  - [ ] Contract test for a Planner-shaped session: the 9 measurements in the plan (tools with `tools: []`, `tool_choice`/`output_config`/effort, the tool's permission, `structured_output`, an answer without the tool, Zod's `$schema`, the cached prefix on resume also after a kill, `maxItems: 0`, a resume without a transcript)
-  - [ ] Pick the P2 variant of the schema (`maxItems: 0`, or `mode` const `single` without `workers`) from the results
-  - [ ] New rows in DESIGN.md's SDK table
-  - [ ] Stop point: if the CLI forces `tool_choice` on Opus, or the tool cannot work with `tools: []`, stop and tell the user
+- [x] Step 1. Structured output in the runner, checked with the real CLI
+  - [x] `SessionConfig.outputFormat`, `planJsonSchema()` from `Plan` and from its P2 variant, a test that every object has `additionalProperties: false` and every field required
+  - [x] `buildQueryOptions()` passes `outputFormat` on; the fake API answers through the structured-output tool
+  - [x] Contract test for a Planner-shaped session: the 9 measurements in the plan (tools with `tools: []`, `tool_choice`/`output_config`/effort, the tool's permission, `structured_output`, an answer without the tool, Zod's `$schema`, the cached prefix on resume also after a kill, `maxItems: 0`, a resume without a transcript)
+  - [x] Pick the P2 variant of the schema (`maxItems: 0`, or `mode` const `single` without `workers`) from the results: `maxItems: 0` (`SinglePlan`)
+  - [x] New rows in DESIGN.md's SDK table (18 to 22)
+  - [x] Stop point: not reached. The CLI sends no `tool_choice` and no `output_config.format` to Opus, and the tool works with `tools: []`
 - [ ] Step 2. Contracts and migration 0002
   - [ ] Shared: `PlanQuestion.assumed` and `assumedOption()`; `PlannerState`, planner errors, API and DTO changes; `harness.message` origin `plan`; `taskLamp()` reads `plannerState`; `diffPlans()` and a line diff
   - [ ] App: migration `0002` (drizzle-kit) and `db/schema.ts`
   - [ ] Callers updated; New task sends `skipPlanner: true`; until step 4, `skipPlanner: false` gets 400 `planner_not_ready`
+  - [ ] Decided by the user 2026-12-10: one shared helper makes the title from the request's first line, cut at 80 characters, for both paths (the skip path was 60). DESIGN.md "วางแผน" item 7 changes with it.
 - [ ] Step 3. Planner input
   - [ ] `apps/app/assets/prompts/planner.md`, loaded at start-up
   - [ ] `apps/app/src/planner/input.ts`: `buildPlannerInput()` and the revision messages, as pure functions, with tests
@@ -63,8 +64,9 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- In progress: none. Step 0 is done and committed.
-- Next: step 1, structured output in the runner, checked with the real CLI (a stop point).
+- In progress: none. Step 1 is done and committed.
+- Next: step 2, contracts and migration 0002 (with the shared 80-character title helper).
+- Open question for the user: set `ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5` for Claude sessions through the gateway (see step 1 in the log).
 
 ## Stop points
 
@@ -95,3 +97,23 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The task's title: the request's first line until the first plan arrives, then the latest plan's `title` while planning. Changed by the user: the first line is cut at 80 characters, and at Confirm the title comes from the approved plan, including an inline edit of the title, so the title is editable in the card. The skip path keeps its 60 characters from P1.
   - "ส่วนใหญ่อ่านจาก cache" in the plan history means a cache hit rate above 50%. The user added: the actual rate in a tooltip is optional.
 - The Phase 1 log is no longer in this file; it is in git (see "Phase 1" above).
+
+### Step 1
+- Files, shared: `src/session-config.ts` (`OutputFormat`, `SessionConfig.outputFormat`), `src/plan.ts` (`SinglePlan`, `planJsonSchema()`); tests `plan.test.ts`, `schemas.test.ts`.
+- Files, runner: `src/query-options.ts`; tests `query-options.test.ts`, `contract.test.ts` (a new "the Planner: structured output" block, 6 tests), `fake-anthropic.ts` (the recorded request type, and how StructuredOutput is answered).
+- Files, docs: `docs/DESIGN.md` ("Plan", "Planner", rows 18 to 22 of the SDK table, known limits).
+- Tests: typecheck and lint pass; 747 tests pass, 41 of them contract tests. Nothing has run against the real Anthropic API.
+- Measured with the bundled CLI 2.1.337 and the fake API (all in DESIGN.md):
+  1. Tools with `tools: []`: `system/init` lists only `StructuredOutput`. The request has `StructuredOutput` (a plain tool, no `strict`, our schema unchanged) and `DeferredToolPlaceholder` with `defer_loading`.
+  2. No `tool_choice`; `output_config` is `{ effort: "xhigh" }` without `format`; `thinking` is adaptive. So nothing forces a tool choice on Opus: the stop point was not reached.
+  3. `StructuredOutput` never reaches `canUseTool`, in `dontAsk` and in `default`. The Planner uses `dontAsk` with `allowedTools: []`.
+  4. A valid answer ends the turn at once with `result.structured_output`: one API call per draft.
+  5. An answer without the tool gets one `[structured-output-enforce]` message; then the turn ends `success` without `structured_output` (3 calls with `maxTurns: 3`).
+  6. Zod's default `$schema` (draft 2020-12) stops Claude Code at start ("--json-schema is not a valid JSON Schema"); draft-07 works. `planJsonSchema()` is draft-07 without `$schema`, and `SessionConfig` refuses a `$schema`.
+  7. A revision repeats the tools, the system prompt and every block of the first request, in the same process, after a resume, and after the runner and Claude Code were killed. Only the billing header block (a new prompt id each request) differs.
+  8. `maxItems: 0` reaches the model unchanged, and Claude Code refuses an answer with a worker by itself ("/workers: must NOT have more than 0 items"). So the P2 variant is `maxItems: 0`, and P3 can put `workers.max_per_plan` into the schema the same way.
+  9. A resume without a transcript: start and send succeed, then `result` `error_during_execution` with `num_turns` 0 and `errors` "No conversation found with session ID: <id>", then `session.ended` reason `error`. Step 4 detects it from this.
+- Found on the way, for the user: Claude Code sends a title call with `output_config.format` and the newest user message, on the first and second messages of a new SDK session (none after a resume). With `auth: plan` it runs on Haiku; with `auth: gateway` it runs on the session's own model (Opus for the Planner), unless `ANTHROPIC_DEFAULT_HAIKU_MODEL` is set (checked by hand: then Haiku). In api_key mode that sends the Planner's whole input (about 8K tokens) to Opus a second time, about $0.03 per new task. It affects every gateway session since P1. Not changed; DESIGN.md lists it as a known limit until the user decides.
+- Decisions made on the way:
+  - The P2 variant keeps `mode` as an enum: a plan with `mode: "orchestrated"` and no workers is caught by `validatePlan()` and goes back once, as the plan says.
+  - The fake API needed no new behaviour: `CALL {"name":"StructuredOutput",…}` answers through the tool like any other.

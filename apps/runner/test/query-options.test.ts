@@ -48,9 +48,14 @@ describe('buildQueryOptions', () => {
     });
   });
 
-  it('leaves out effort, maxTurns and resume when the config has none', () => {
+  it('leaves out effort, maxTurns, resume and outputFormat when the config has none', () => {
     const options = build({});
-    for (const key of ['effort', 'maxTurns', 'resume']) expect(options).not.toHaveProperty(key);
+    for (const key of ['effort', 'maxTurns', 'resume', 'outputFormat']) expect(options).not.toHaveProperty(key);
+  });
+
+  it('passes the output format of the Planner on unchanged', () => {
+    const outputFormat = { type: 'json_schema', schema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] } } as const;
+    expect(build({ tools: [], outputFormat }).outputFormat).toEqual(outputFormat);
   });
 
   it('always denies the tools that leave the harness and /proc, once each', () => {

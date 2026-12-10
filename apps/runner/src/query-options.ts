@@ -74,6 +74,8 @@ export function buildQueryOptions(
     systemPrompt: config.systemPrompt,
     mcpServers: config.mcpServers,
     ...(config.resume && { resume: config.resume }),
+    // The Planner: Claude Code adds a StructuredOutput tool with this schema and checks the answer.
+    ...(config.outputFormat && { outputFormat: config.outputFormat }),
     env: sessionEnv(config, runner),
     // Nothing that comes with a repository or an account is loaded: no settings, hooks or MCP servers.
     settingSources: [],

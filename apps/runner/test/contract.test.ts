@@ -7,10 +7,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { ALWAYS_DENIED_TOOLS, AllowRule, CLAUDE_CODE_TOOLS, matchGatewayRoute, parseRule } from '@harness/shared';
+import { z } from 'zod';
+import { ALWAYS_DENIED_TOOLS, AllowRule, CLAUDE_CODE_TOOLS, SinglePlan, matchGatewayRoute, parseRule, planJsonSchema } from '@harness/shared';
 import type { PermissionRequestParams, PermissionResult, SessionAuth, SessionConfig, SessionEndedParams, SessionRole } from '@harness/shared';
 import { blocksOf, fakeAnthropic } from './fake-anthropic.ts';
-import type { ApiMessage } from './fake-anthropic.ts';
+import type { ApiCall, ApiMessage } from './fake-anthropic.ts';
 // The real seed and the real mapping, so this proves what a session gets and not a copy of it.
 import { parseAgent } from '../../app/src/agents/parse.ts';
 import { DEFAULT_AGENTS_DIR } from '../../app/src/agents/seed.ts';
@@ -880,5 +881,216 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       updatedInput: { questions: params.input.questions, answers: { 'Which?': 'A, B' } },
     }));
     expect(toolOutput('question')).toContain('"Which?"="A, B"');
+  });
+});
+
+/** A plan as the Planner returns it in Phase 2: single, without workers. */
+const singlePlan = (title = 'Add a README') => ({
+  title,
+  summary_th: 'writer เขียน README ของโปรเจกต์',
+  mode: 'single',
+  main: { agent: 'writer', model: 'claude-sonnet-5-5', effort: 'medium', budget_usd: 1, prompt: 'Write a README for this project.' },
+  workers: [],
+  questions: [],
+  assumptions: ['The project has no README yet.'],
+});
+const answer = (plan: unknown) => call('StructuredOutput', plan as Record<string, unknown>);
+
+/** Measured for DESIGN.md "Planner" and "ความต่างของ SDK": what Claude Code does with outputFormat. */
+describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
+  /** A Planner-shaped session (DESIGN.md "Planner"). */
+  const planner = (overrides: SessionOptions = {}): SessionOptions => ({
+    workspace: 'planned',
+    model: 'claude-opus-5-5',
+    effort: 'xhigh',
+    tools: [],
+    allowedTools: [],
+    permissionMode: 'dontAsk',
+    maxTurns: 3,
+    systemPrompt: 'You are the Planner of a local multi-agent harness. You answer with one JSON object that matches the Plan schema.',
+    outputFormat: { type: 'json_schema', schema: planJsonSchema() },
+    ...overrides,
+  });
+  /** The Planner's own calls. Claude Code's background calls offer no StructuredOutput tool. */
+  const plannerCalls = (from: number) => api.calls.slice(from).filter((c) => c.path === '/v1/messages' && c.body?.tools?.some((t) => t.name === 'StructuredOutput'));
+  const lastResult = (id: string) => results(id).at(-1) as (SdkMessage & { structured_output?: unknown; num_turns?: number; is_error?: boolean }) | undefined;
+  const sdkSessionOf = (id: string) => messages(id).findLast((m) => m.subtype === 'init')!.session_id!;
+
+  it.each(['plan', 'gateway'] as const)('%s: offers only StructuredOutput, asks no permission for it, and the result carries the plan', async (auth) => {
+    const id = `planner-${auth}`;
+    const before = api.calls.length;
+    await startSession(id, planner({ auth }));
+    await turn(id, answer(singlePlan()));
+    expect(lastResult(id)!.structured_output).toEqual(singlePlan());
+    expect(SinglePlan.parse(lastResult(id)!.structured_output)).toEqual(singlePlan());
+    expect(asksFor(id)).toEqual([]);
+    expect(messages(id).find((m) => m.subtype === 'init')).toMatchObject({ tools: ['StructuredOutput'], permissionMode: 'dontAsk' });
+
+    const calls = plannerCalls(before);
+    const body = calls[0]!.body!;
+    const offered = body.tools!.filter((t) => !t.defer_loading);
+    console.info(
+      `[contract] planner ${auth}: ${calls.length} call(s) for the turn; tools ${body.tools!.map((t) => `${t.name}${t.defer_loading ? ' (deferred)' : ''}`).join(', ')}; ` +
+        `tool_choice ${JSON.stringify(body.tool_choice ?? null)}; output_config ${JSON.stringify(body.output_config)}; thinking ${JSON.stringify(body.thinking)}`,
+    );
+    expect(calls).toHaveLength(1);
+    expect(offered.map((t) => t.name)).toEqual(['StructuredOutput']);
+    // A plain tool with the schema unchanged: the API does not constrain it, Claude Code checks the answer.
+    expect(offered[0]!.input_schema).toEqual(planJsonSchema());
+    expect(offered[0]).not.toHaveProperty('strict');
+    // Opus 5.5 refuses a forced tool_choice; Claude Code sends none.
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).toMatchObject({ model: 'claude-opus-5-5', output_config: { effort: 'xhigh' } });
+    expect(body.output_config).not.toHaveProperty('format');
+
+    const background = api.calls.slice(before).filter((c) => c.path === '/v1/messages' && !calls.includes(c));
+    console.info(`[contract] planner ${auth}: background calls ${background.map((c) => `${c.body?.model} format=${JSON.stringify(c.body?.output_config?.format ?? null)}`).join('; ')}`);
+    if (auth === 'gateway') {
+      expect(calls[0]!.via).toBe('gateway');
+      for (const c of api.calls.slice(before).filter((c) => c.via === 'gateway')) expect(matchGatewayRoute(c.method, c.path), `${c.method} ${c.path}`).not.toBeNull();
+    }
+  });
+
+  it('refuses a plan with a worker by itself, reminds once after an answer without the tool, then ends without a plan', async () => {
+    const id = 'planner-refused';
+    const before = api.calls.length;
+    await startSession(id, planner());
+    const worker = { key: 'w1', agent: 'writer', model: 'claude-sonnet-5-5', effort: 'medium', budget_usd: 1, brief: 'Write it.', depends_on: [], run: 'auto' };
+    await turn(id, answer({ ...singlePlan(), mode: 'orchestrated', workers: [worker] }));
+    expect(toolOutput(id)).toContain('Output does not match required schema: /workers: must NOT have more than 0 items (got 1)');
+    const reminders = messages(id)
+      .filter((m) => m.type === 'user')
+      .flatMap((m) => blocksOf(m.message))
+      .filter((b) => typeof b.text === 'string' && b.text.startsWith('[structured-output-enforce]'));
+    const result = lastResult(id)!;
+    console.info(`[contract] planner without a valid plan: ${plannerCalls(before).length} calls, ${reminders.length} reminder(s), result ${JSON.stringify({ subtype: result.subtype, is_error: result.is_error, num_turns: result.num_turns })}`);
+    expect(reminders).toHaveLength(1);
+    expect(result).not.toHaveProperty('structured_output');
+    expect(plannerCalls(before)).toHaveLength(3);
+  });
+
+  it("refuses to start with Zod's draft 2020-12 $schema, and takes draft-07", async () => {
+    const run = async (schema: Record<string, unknown>) => {
+      let stderr = '';
+      const { outputFormat: _none, ...config } = sessionConfig('planner-draft', planner());
+      const options = buildQueryOptions(config, {
+        env: runnerEnv(),
+        executable: resolveClaudeExecutable(),
+        sessionsDir: path.join(root, 'sessions'),
+        oauthToken: OAUTH_TOKEN,
+        stderr: (data) => (stderr += data),
+      });
+      try {
+        for await (const message of query({ prompt: answer(singlePlan()), options: { ...options, outputFormat: { type: 'json_schema', schema } } })) {
+          if (message.type === 'result') return { output: (message as { structured_output?: unknown }).structured_output, stderr };
+        }
+        return { output: undefined, stderr };
+      } catch (error) {
+        return { error: String(error), stderr };
+      }
+    };
+    const zod = await run(z.toJSONSchema(SinglePlan));
+    console.info(`[contract] planner with Zod's $schema: ${zod.stderr.trim().split('\n')[0]}`);
+    expect(zod).toMatchObject({ error: expect.any(String), stderr: expect.stringContaining('--json-schema is not a valid JSON Schema') });
+    expect(await run(z.toJSONSchema(SinglePlan, { target: 'draft-7' }))).toMatchObject({ output: singlePlan() });
+  });
+
+  /** Blocks in order, without cache_control, which Claude Code moves to the newest message. */
+  const blocks = (call: ApiCall) => (call.body!.messages ?? []).flatMap((m) => blocksOf(m).map(({ cache_control: _c, ...b }) => JSON.stringify({ role: m.role, ...b })));
+  const BILLING = 'x-anthropic-billing-header';
+  const system = (call: ApiCall) => (call.body!.system ?? []).filter((b) => !String(b.text).startsWith(BILLING));
+
+  /** How much of the first draft's request a later request repeats, as the prompt cache needs. */
+  function prefixOf(first: ApiCall, later: ApiCall) {
+    const a = blocks(first);
+    const b = blocks(later);
+    let same = 0;
+    while (same < a.length && a[same] === b[same]) same++;
+    return {
+      tools: JSON.stringify(first.body!.tools) === JSON.stringify(later.body!.tools),
+      system: JSON.stringify(system(first)) === JSON.stringify(system(later)),
+      billing: JSON.stringify((first.body!.system ?? []).find((x) => String(x.text).startsWith(BILLING))) === JSON.stringify((later.body!.system ?? []).find((x) => String(x.text).startsWith(BILLING))),
+      blocks: `${same} of ${a.length}`,
+      firstDifferent: same < a.length ? { was: a[same]!.slice(0, 160), now: b[same]?.slice(0, 160) } : null,
+    };
+  }
+
+  // Replaces the runner process at the end, like the kill tests above.
+  it('a revision repeats the first draft as a prefix: in the same process, after a resume, and after the runner was killed', async () => {
+    const id = 'planner-resume';
+    await startSession(id, planner());
+    let from = api.calls.length;
+    await turn(id, `TASK: add a README.\n${answer(singlePlan('v1'))}`);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const first = plannerCalls(from)[0]!;
+    const background: Record<string, number> = { first: api.calls.slice(from).filter((c) => c.path === '/v1/messages' && c !== first).length };
+    const revise = async (label: string) => {
+      from = api.calls.length;
+      await turn(id, `REVISE: ${label}.\n${answer(singlePlan(label))}`);
+      expect(lastResult(id)!.structured_output).toEqual(singlePlan(label));
+      // Time for a background call that would come after the result.
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const calls = plannerCalls(from);
+      // Claude Code's title call: it carries the newest user message.
+      background[label] = api.calls.slice(from).filter((c) => c.path === '/v1/messages' && !calls.includes(c)).length;
+      expect(calls).toHaveLength(1);
+      return calls[0]!;
+    };
+
+    const live = await revise('same process');
+    await peer().request('session.close', { id });
+    await startSession(id, planner({ resume: sdkSessionOf(id) }));
+    const resumed = await revise('resumed');
+    const exited = once(runner, 'exit');
+    process.kill(-runner.pid!, 'SIGKILL');
+    await exited;
+    await startRunner();
+    await startSession(id, planner({ resume: sdkSessionOf(id) }));
+    const killed = await revise('after a kill');
+
+    for (const [how, later] of [['same process', live], ['resumed', resumed], ['after a kill', killed]] as const) {
+      const prefix = prefixOf(first, later);
+      console.info(`[contract] planner revision, ${how}: ${JSON.stringify(prefix)}`);
+      // Everything of the first request comes again in the same order. Only the billing header
+      // differs: Claude Code writes a new prompt id into it for every request.
+      expect(prefix, how).toEqual({ tools: true, system: true, billing: false, blocks: expect.stringMatching(/^(\d+) of \1$/), firstDifferent: null });
+    }
+    console.info(`[contract] planner revision: background calls ${JSON.stringify(background)}`);
+  });
+
+  it('a resume whose transcript is gone ends at the first message with "No conversation found"', async () => {
+    const id = 'planner-lost';
+    await startSession(id, planner());
+    await turn(id, answer(singlePlan()));
+    const sdkSessionId = sdkSessionOf(id);
+    await peer().request('session.close', { id });
+    rmSync(path.join(root, 'sessions', id), { recursive: true, force: true });
+
+    const seen = messages(id).length;
+    const endedBefore = ended.length;
+    const start = await startSession(id, planner({ resume: sdkSessionId })).then(
+      () => 'started',
+      (error: unknown) => `refused: ${String(error)}`,
+    );
+    const send = await peer()
+      .request('session.send', { id, message: answer(singlePlan('again')) })
+      .then(
+        () => 'sent',
+        (error: unknown) => `refused: ${String(error)}`,
+      );
+    await waitFor(() => ended.length > endedBefore, 'the session did not end');
+    const after = messages(id).slice(seen);
+    const result = after.find((m) => m.type === 'result') as SdkMessage & { is_error?: boolean; num_turns?: number; errors?: string[] };
+    console.info(
+      `[contract] planner resume without a transcript: start ${start}, send ${send}, messages ${after.map((m) => `${m.type}${m.subtype ? `/${m.subtype}` : ''}`).join(' ')}, ` +
+        `errors ${JSON.stringify(result.errors)}, ended ${JSON.stringify(ended.slice(endedBefore))}`,
+    );
+    // Nothing tells it apart before the first message: the start and the message are accepted.
+    expect([start, send]).toEqual(['started', 'sent']);
+    expect(after.map((m) => m.type)).toEqual(['result']);
+    expect(result).toMatchObject({ subtype: 'error_during_execution', is_error: true, num_turns: 0 });
+    expect(ended.slice(endedBefore)).toEqual([
+      { id, subtype: 'error_during_execution', reason: 'error', error: `Claude Code returned an error result: No conversation found with session ID: ${sdkSessionId}` },
+    ]);
   });
 });

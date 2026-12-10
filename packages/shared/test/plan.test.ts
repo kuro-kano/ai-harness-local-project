@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Plan, Report, countWords, findDependencyCycle, validatePlan } from '../src/index.ts';
+import { Plan, Report, SinglePlan, countWords, findDependencyCycle, planJsonSchema, validatePlan } from '../src/index.ts';
 import type { PlanValidationContext } from '../src/index.ts';
 
 const basePlan = (): Plan => ({
@@ -63,6 +63,47 @@ describe('Plan schema', () => {
   it('rejects an unknown effort', () => {
     const p = basePlan();
     expect(Plan.safeParse({ ...p, main: { ...p.main, effort: 'extreme' } }).success).toBe(false);
+  });
+});
+
+type Node = Record<string, unknown>;
+
+/** Every schema node below `node`, with its path. */
+function nodes(node: Node, at = '#'): [string, Node][] {
+  const children: [string, unknown][] = [
+    ...Object.entries((node.properties as Node | undefined) ?? {}).map(([key, child]): [string, unknown] => [`${at}/${key}`, child]),
+    ...(node.items ? [[`${at}/items`, node.items] as [string, unknown]] : []),
+    ...['anyOf', 'oneOf', 'allOf'].flatMap((key) => ((node[key] as unknown[] | undefined) ?? []).map((child, i): [string, unknown] => [`${at}/${key}/${i}`, child])),
+    ...['definitions', '$defs'].flatMap((key) => Object.entries((node[key] as Node | undefined) ?? {}).map(([name, child]): [string, unknown] => [`${at}/${key}/${name}`, child])),
+  ];
+  return [[at, node], ...children.flatMap(([path, child]) => nodes(child as Node, path))];
+}
+
+describe('the Planner\'s JSON schema', () => {
+  it.each([
+    ['the P2 variant', planJsonSchema()],
+    ['the full plan', planJsonSchema(Plan)],
+  ])('%s: every object is closed and requires every field, as structured outputs need', (_name, schema) => {
+    const objects = nodes(schema).filter(([, node]) => node.type === 'object');
+    expect(objects.map(([at]) => at)).toEqual(expect.arrayContaining(['#', '#/main', '#/workers/items', '#/questions/items', '#/questions/items/options/items']));
+    for (const [at, node] of objects) {
+      expect(node.additionalProperties, at).toBe(false);
+      expect([...((node.required as string[] | undefined) ?? [])].sort(), at).toEqual(Object.keys(node.properties as Node).sort());
+    }
+  });
+
+  it('has no $schema, which Claude Code refuses for drafts it does not know', () => {
+    expect(planJsonSchema()).not.toHaveProperty('$schema');
+    expect(planJsonSchema(Plan)).not.toHaveProperty('$schema');
+  });
+
+  it('allows no workers until Phase 3, in Zod and in the JSON schema', () => {
+    expect((planJsonSchema().properties as Node).workers).toMatchObject({ type: 'array', maxItems: 0 });
+    expect((planJsonSchema(Plan).properties as Node).workers).not.toHaveProperty('maxItems');
+    const single: Plan = { ...basePlan(), mode: 'single', main: { ...basePlan().main, agent: 'coder' }, workers: [] };
+    expect(SinglePlan.parse(single)).toEqual(single);
+    expect(SinglePlan.safeParse(basePlan()).success).toBe(false);
+    expect(SinglePlan.safeParse({ ...single, extra: 1 }).success).toBe(false);
   });
 });
 

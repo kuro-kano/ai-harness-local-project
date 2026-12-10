@@ -55,6 +55,22 @@ export const Plan = z.strictObject({
 });
 export type Plan = z.infer<typeof Plan>;
 
+/**
+ * What the Planner answers with until Phase 3: a plan without workers (DESIGN.md "Plan"). The
+ * limit is `maxItems: 0` in the JSON schema, and Claude Code refuses an answer with a worker by
+ * itself (measured with SDK 0.3.337), so the rule does not wait for validatePlan.
+ */
+export const SinglePlan = Plan.extend({ workers: z.array(PlanWorker).max(0) });
+
+/**
+ * The JSON schema the Planner answers with. Claude Code checks answers with draft-07 and refuses to
+ * start with Zod's draft 2020-12 `$schema`, so it is made for draft-07 and sent without `$schema`.
+ */
+export function planJsonSchema(schema: typeof Plan | typeof SinglePlan = SinglePlan): Record<string, unknown> {
+  const { $schema: _draft, ...rest } = z.toJSONSchema(schema, { target: 'draft-7' });
+  return rest;
+}
+
 export const PLAN_TITLE_MAX = 60;
 
 export type PlanValidationContext = {

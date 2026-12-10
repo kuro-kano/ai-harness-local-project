@@ -144,6 +144,14 @@ describe('SessionConfig', () => {
     for (const sessionId of ['', '.', '..', '../x', 'a/b', '/etc', 'a b']) expect(SessionConfig.safeParse({ ...config, sessionId }).success, sessionId).toBe(false);
   });
 
+  it('takes a JSON schema for structured output, without a $schema that Claude Code would refuse', () => {
+    const outputFormat = { type: 'json_schema', schema: { type: 'object', properties: {}, required: [], additionalProperties: false } };
+    expect(SessionConfig.parse({ ...config, outputFormat })).toEqual({ ...config, outputFormat });
+    const draft = { ...outputFormat, schema: { ...outputFormat.schema, $schema: 'https://json-schema.org/draft/2020-12/schema' } };
+    expect(SessionConfig.safeParse({ ...config, outputFormat: draft }).success).toBe(false);
+    expect(SessionConfig.safeParse({ ...config, outputFormat: { ...outputFormat, type: 'text' } }).success).toBe(false);
+  });
+
   it('requires how the session authenticates', () => {
     expect(SessionConfig.safeParse({ ...config, auth: undefined }).success).toBe(false);
     expect(SessionConfig.safeParse({ ...config, auth: 'api_key' }).success).toBe(false);
