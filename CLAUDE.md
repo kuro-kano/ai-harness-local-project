@@ -19,3 +19,6 @@ If this conversation continues from a compaction summary:
    In progress: <none, or what is left>
    Next: <next step>
    Decisions not in DESIGN.md: <list>
+
+## When you stop
+When you stop, end your report with a handoff prompt for the next session in this format.

@@ -556,7 +556,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 - **หยุดหรือล้ม**: ถ้ายังไม่มีแผน การ์ด stopped หรือ error มีปุ่ม ลองใหม่, แก้แผน (ช่องพิมพ์ส่งถึง Planner ผ่าน `POST /api/tasks/:id/planner/revise`) และ ยกเลิก ถ้ามีแผนก่อนหน้า การ์ดแผนแสดงหมายเหตุพร้อม ลองใหม่ และยังแก้แผนและยืนยันได้ ข้อความตาม error:
   - `no_plan`: "Planner ใช้ turn หมดโดยไม่ได้แผน" (หรือตอบแผนที่อ่านไม่ได้ 2 ครั้ง) ลองใหม่ส่งคำขอเดิมอีกครั้ง แก้แผนบอก Planner เพิ่มเติม
   - `limited`: "ชน limit ของ plan" พร้อมเวลา reset ไม่ลองใหม่เอง ปุ่ม ลองใหม่ ใช้ได้ทันทีแต่จะชนอีกถ้ายังไม่ reset
-  - `budget`: ถึง cap ของ task หรือของวัน (บอกว่าอันไหนจาก `message`) ยังไม่มีทางเพิ่ม cap ของ task ระหว่างวางแผน (ไม่มีการ์ด budget ของ Planner) cap ของวันลองใหม่ได้เมื่อขึ้นวันใหม่ ส่วน cap ของ task ยกเลิกแล้วสร้าง task ใหม่ที่ budget สูงขึ้น
+  - `budget`: ถึง cap ของ task หรือของวัน (บอกว่าอันไหนจาก `message`) ยังไม่มีทางเพิ่ม cap ของ task ระหว่างวางแผน (ไม่มีการ์ด budget ของ Planner) cap ของวันลองใหม่ได้เมื่อขึ้นวันใหม่ ส่วน cap ของ task ยกเลิกแล้วสร้าง task ใหม่ที่ budget สูงขึ้น (ปุ่มเพิ่ม cap อยู่ใน Backlog: "Budget ระหว่างวางแผน")
   - `auth_mode_changed`: เปลี่ยนเป็นโหมด subscription ระหว่างร่าง ลองใหม่ร่างต่อบน plan
   - error อื่น (`start_failed`, `session_crashed`, `api_error`, `auth_failed`, `execution_error`): ข้อความจาก `message`
   - stopped: "หยุดร่างแล้ว" ไม่มี error
@@ -927,6 +927,13 @@ web_search_per_1000: 10
 - **ภายหลัง ไม่บังคับ**: ค้นหาด้วย `Ctrl+R`
 - **Test**: กติกาตำแหน่ง caret, การคืนร่าง และการกัน IME
 
+**Budget ระหว่างวางแผน**: ให้ Planner ที่ชน cap ของ task ร่างต่อได้โดยไม่ต้องยกเลิก task (ตอนนี้ดู "Planner ไม่มีการ์ด budget" ใน "ข้อจำกัดที่รู้แล้ว")
+
+- **ใช้ของเดิม**: การ์ดของ Planner ที่ล้มด้วย `budget` เพราะ cap ของ task มีปุ่ม "เพิ่ม $X" แบบการ์ด budget (ค่าเริ่มต้น $1.00) ซึ่งเพิ่ม cap ของ task ตัวละ X (Planner ไม่มี cap ของ session) แล้วทำแบบ ลองใหม่ คือส่งข้อความที่ยังไม่ได้คำตอบซ้ำ ถ้า X ไม่พอ ร่างนั้นล้มด้วย `budget` อีกครั้ง
+- **ถ้ามีแผนอยู่แล้ว**: หมายเหตุบนการ์ดแผนมีปุ่มเดียวกัน
+- **cap ของวัน**: ไม่มีปุ่มเพิ่มเงิน เหมือนการ์ด budget ให้ไปเพิ่มใน Settings หรือรอเที่ยงคืน แล้วกด ลองใหม่
+- **Test**: เพิ่มแล้วร่างต่อได้, X ไม่พอแล้วล้มอีก, cap ของวันไม่มีปุ่ม
+
 ## Build prompts
 
 ใช้ prompt ชุดนี้สั่ง Claude Code ทีละ phase โดยมี doc นี้เป็น source of truth
@@ -1138,7 +1145,7 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
 - Worker บน local model เหมาะกับงานสั้น: Claude Code ตั้งเกณฑ์ auto-compact ได้ต่ำสุด 100,000 tokens ซึ่งมากกว่า context ของ local model ส่วนใหญ่ `local-helper` จึงตั้ง `max_turns: 15` และ Ollama ต้องตั้ง context อย่างน้อย 64K
 - Claude Code เลิกรอ local model ที่ไม่ส่งอะไรกลับเลยหลัง 10 นาที (`API_TIMEOUT_MS`) แล้วส่ง request ใหม่ local model ที่อ่าน prompt นานกว่านั้นจึงอาจไม่ได้ตอบ และ Ollama ที่ค้างก็ใช้เวลาเท่านี้กว่าจะรู้
 - Budget เกินได้ไม่เกิน 1 request (โหมด API key) หรือ 1 message (โหมด subscription) เพราะสิ่งที่กำลัง stream อยู่ตัดกลางทางไม่ได้ ส่วน Planner ในโหมด subscription เกินได้ไม่เกิน 1 ร่าง เพราะเช็คก่อนเริ่มร่างเท่านั้น
-- **Planner ไม่มีการ์ด budget**: เมื่อ Planner ใช้ cap ของ task หมด ยังยืนยันแผนที่มีอยู่ได้ (การ์ด budget ของ main ให้เพิ่ม cap) หรือยกเลิกงาน
+- **Planner ไม่มีการ์ด budget**: เมื่อ Planner ใช้ cap ของ task หมด ยังยืนยันแผนที่มีอยู่ได้ (การ์ด budget ของ main ให้เพิ่ม cap) หรือยกเลิกงาน ทางแก้อยู่ใน Backlog: "Budget ระหว่างวางแผน"
 - **extra usage ยังเสียเงินได้ 1 message** เหมือน budget ที่เกินได้ 1 message เพราะ app รู้ว่าใช้ extra usage หลัง message นั้นแล้ว และข้อความที่ส่งเอง หรือการกดรีเฟรช limit ก่อน reset แต่ละครั้งเสียได้อีก 1 message ทางเดียวที่กันได้คือปิด extra usage ใน claude.ai
 - ก่อนเปิด egress proxy (P5) agent ใน runner ยังส่งข้อมูลใน workspace ออกเน็ตได้ จึงไม่ควรเก็บ secret จริงใน workspace
 - ราคาใน `models.yaml` ไม่อัปเดตเอง ต้องแก้เมื่อ Anthropic เปลี่ยนราคา

@@ -79,6 +79,10 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] `ollama:*` as the Planner model: Settings already refused it (only Claude models in `models.yaml`); a test with a registered Ollama model
   - [x] DESIGN.md: `workspace.scan`, `usage.kind`, the endpoints and their 409s, the gateway and the Planner token (also the 401 after Confirm and Cancel), the Planner under "เปลี่ยนโหมด auth", the Plan card's states for `no_plan`, `failed`, `limited` and the others
 - [ ] Step 6. UI: New task and the Planner node
+  - [ ] `pages/new-task.tsx` after `docs/ui/NewTask.dc.html`: effort chips xhigh and high with their hints; the "ข้าม Planner" switch, with Agent shown only when skipping; "ร่างแผน" or "เริ่มงาน" on the button; the agent list beside the form. It now always sends `skipPlanner: true` (since step 2).
+  - [ ] Session line, rail lamp and rail text for each Planner state
+  - [ ] With the Planner selected: "กำลังร่างแผน… mm:ss" (with `use-now.ts`) and Stop; the error and stopped cards with Retry and Cancel; the composer sends to the Planner; the status strip and ⋯ popover show the Planner's model, effort, last draft time and cost
+  - [ ] In the header, "ปิดงาน" is hidden while the task is planning
   - [ ] A 409 `plan_proposed` from Revise without a plan shows the plan that just arrived and keeps the typed text (asked by the user 2026-12-11)
   - [ ] The Planner node and the card without a plan for `failed` `no_plan` ("out of turns without a plan"): Retry, Revise and Cancel (asked by the user 2026-12-11)
   - [ ] Rail text for `stopped` and `failed` (step 2 left the generic "ถูกขัดจังหวะ" and "ผิดพลาด"); the session line's Planner text per state is a first version from step 2
@@ -101,7 +105,6 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - In progress: none. Step 6 not started (the user asked to stop before it, 2026-12-11).
 - Next: step 6 (UI: New task and the Planner node).
 - Decisions not in DESIGN.md: none. Every decision of steps 4 and 5 and of the checks before step 6 is in DESIGN.md.
-- Decided by the user 2026-12-10, after step 1: fix Claude Code's session-naming call in step 4, as its own commit (see step 4 above and step 1 in the log).
 
 ## Stop points
 
@@ -111,7 +114,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Notes for later phases
 
-- P4, local jobs: `planner.costUsd` in the Task view sums the task's usage rows without a session. A local job that names a task (P4) would be counted there too; give it its own marker then.
+- P4, local jobs: write their usage with `usage.kind = local_job` (migration 0003). The Planner's numbers count only `planner` rows, so a local job that names a task is not charged to the Planner.
 - P3: lift the P2 limits (workers in the Planner's schema, the input line "orchestration is not available yet", `maxWorkers`, Confirm with workers). Step 1's measurement says whether `workers.max_per_plan` can go into the schema.
 - P3: a running Planner does not count toward `sessions.max_concurrent` (DESIGN.md "Planner", P3 prompt).
 - P3 and again P5, the reviewer's `npm test`: revisit the approval on every run (DESIGN.md "`npm test` ของ `reviewer`" and both prompts).
@@ -245,4 +248,4 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - Files, docs: `docs/DESIGN.md` (see the checklist above).
 - Measured: an explicit `GIT_DIR` skips git's ownership check on git 2.39.5 (runner image) and 2.53, so `safe.directory` no longer matters and the flags carry the protection. With a `gitdir:` file, `ls-files --cached` lists another repository's skip-worktree entries, which `--deleted` does not remove. Ollama: not running here, so not measured; Settings refuses it as the Planner model.
 - Found: the health bug was real. With the fake runner reporting the end at once, the first version of the test passed without the fix; it now sends the late events before the end, as the real runner does, and failed before the fix. The gitdir, global-config and health tests each fail without their line.
-
+- Afterwards (asked by the user 2026-12-11, its own commit): DESIGN.md Backlog "Budget ระหว่างวางแผน" (the budget card's "add $X" for the task cap, then Retry; not built), with pointers from the Plan card's `budget` text and the known limit; CLAUDE.md "When you stop": end the report with the handoff prompt. PROGRESS.md: "Now" was there once; its done naming-call line was removed; the P4 local-jobs note now names `usage.kind`; step 6's checklist got the approved plan's items. No code changed, no tests run.
