@@ -25,9 +25,10 @@ export function sendAnthropicError(
 }
 
 /**
- * Sent with a 401 for the API key. Without it Claude Code retries for about 3 minutes (CLI 2.1.337),
+ * Sent with a 401 for the API key, and with every refusal of a session token (401 unknown, 403
+ * known but not usable now). Without it Claude Code retries for about 3 minutes (CLI 2.1.337),
  * and the session looks busy all that time. With it the turn ends at once, and app reads the
- * result: the session is `error` and Claude health is red.
+ * result: for the API key, the session is `error` and Claude health is red.
  */
 export const NO_RETRY = { 'x-should-retry': 'false' } as const;
 

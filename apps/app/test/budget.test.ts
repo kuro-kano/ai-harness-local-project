@@ -103,7 +103,8 @@ describe('budget at the gateway', () => {
     const s = insertSession(h, { budgetUsd: 1 });
     insertUsage(h, { ...s, costUsd: 1 });
     h.ctx.db.update(sessions).set({ status: 'interrupted' }).where(eq(sessions.id, s.sessionId)).run();
-    expect((await send(s.token)).statusCode).toBe(400);
+    // Refused for its status before the budget is checked (DESIGN.md "อายุของ token").
+    expect((await send(s.token)).statusCode).toBe(403);
     expect(h.ctx.approvals.pendingForTask(s.taskId)).toEqual([]);
     expect(sessionRow(s.sessionId).status).toBe('interrupted');
   });

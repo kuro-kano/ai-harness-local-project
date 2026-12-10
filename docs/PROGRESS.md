@@ -36,6 +36,7 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] `apps/app/src/planner/input.ts`: `buildPlannerInput()` and the revision messages, as pure functions, with tests
   - [x] Asked by the user 2026-12-11: the first message is byte-stable (catalog, models and file tree in a fixed order, nothing time- or id-based before the task), and the request and the file tree are in clearly marked data blocks that the Planner treats as content, not instructions
 - [ ] Step 4. PlannerService
+  - [ ] Asked by the user 2026-12-11: `workspace.scan` skips what `.gitignore` ignores (it skipped only `.git`, `node_modules` and `.harness`), so ignored folders do not fill the Planner's 300 paths or its folder counts. With a test.
   - [ ] `apps/app/src/planner/service.ts` and the traffic router for `planner-` ids, wired in `harness.ts` and `context.ts`
   - [ ] New task with the Planner (the title is the request's first line cut at 80 characters, then the latest plan's `title` while planning); events (ledger, plan limits, health, unexpected tools); parse, validate, store or retry once; failures
   - [ ] Idle timeout, reopening with resume (also after an auth mode change), replay from `planner_turns` when resume fails, hello reconciliation, the cap check before each draft, Stop task
@@ -47,11 +48,11 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [ ] A fresh Planner token, its hash stored before `session.start`, on every path that opens the process: first draft, revise after the idle timeout, Retry, the replay from `planner_turns`. A test for each.
   - [ ] `session-files.ts`: the Bash check refuses `/sessions/planner-<uuid>`
   - [ ] Tests with the fake runner, in both auth modes
-  - [ ] **Phase 1 fix, its own commit** (decided by the user 2026-12-10), DESIGN.md "อายุของ token":
-    - [ ] Clear a session's gateway token when its process ends, and at hello for a session the runner does not list.
-    - [ ] The gateway accepts a session token only while its process is open and its status is `running`, `waiting` or `idle`; otherwise 403 `permission_error`. An unknown token stays 401. Both with `x-should-retry: false`.
-    - [ ] Every path that opens a session's process again issues a fresh token and stores its hash before `session.start`: first start, a message after the idle timeout, Resume, the automatic resume after a limit reset, reopening after an auth mode change. A test for each, so that the first call after a resume is not refused.
-    - [ ] A warning in the log for every 403 the gateway gives a known token (also the subscription-mode 403), with the session or task and the reason.
+  - [x] **Phase 1 fix, its own commit** (decided by the user 2026-12-10), DESIGN.md "อายุของ token":
+    - [x] Clear a session's gateway token when its process ends, and at hello for a session the runner does not list.
+    - [x] The gateway accepts a session token only while its process is open and its status is `running`, `waiting` or `idle`; otherwise 403 `permission_error`. An unknown token stays 401. Both with `x-should-retry: false`.
+    - [x] Every path that opens a session's process again issues a fresh token and stores its hash before `session.start`: first start, a message after the idle timeout, Resume, the automatic resume after a limit reset, reopening after an auth mode change. A test for each, so that the first call after a resume is not refused.
+    - [x] A warning in the log for every 403 the gateway gives a known token (also the subscription-mode 403), with the session or task and the reason.
   - [ ] **Claude Code's session-naming call, its own commit** (separate from the session-token fix; decided by the user 2026-12-10; DESIGN.md "ความต่างของ SDK" row 19 and "ข้อจำกัดที่รู้แล้ว"):
     - [ ] First check the bundled CLI 2.1.337 for a setting or env var that turns the naming call off entirely. The harness names tasks itself, so if one exists, use it instead of redirecting the call.
     - [ ] Otherwise set `ANTHROPIC_DEFAULT_HAIKU_MODEL` only for sessions whose provider is Anthropic. Check where the background call goes for Ollama sessions today and keep it local: an Ollama session's messages never go to Anthropic.
@@ -79,8 +80,8 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- In progress: none. Step 3 is done and committed.
-- Next: step 4, PlannerService.
+- In progress: step 4. The Phase 1 session-token fix is done and committed on its own.
+- Next: the session-naming fix (its own commit), then the scan and the PlannerService.
 - Decided by the user 2026-12-10, after step 1: fix Claude Code's session-naming call in step 4, as its own commit (see step 4 above and step 1 in the log).
 
 ## Stop points
@@ -168,4 +169,13 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The validation errors go back in a message of their own (`buildRetryMessage()`), not inside a revise message.
   - The feedback is not in a data block: it is the user talking to the Planner about the plan. Edited prompts and briefs are, since they are text for the plan.
   - The catalog shows the tools of a main session for `main` and `both` agents and of a worker for `worker` agents (`sessionTools()`), plus MCP server names.
+
+### Step 4
+- **Phase 1 fix, session tokens** (its own commit):
+  - Files: `apps/app/src/gateway/routes.ts` (a known token works only for status `running`, `waiting` or `idle`; every refusal of a token has `x-should-retry: false`; each 403 to a known token, also in subscription mode, logs "gateway: refused a known token" with session, task, status and reason), `apps/app/src/gateway/errors.ts` (comment), `apps/app/src/sessions/manager.ts` (`#clearToken()`: at `session.ended`, at hello for sessions the runner does not list, and when `session.start` fails); tests `apps/app/test/sessions.test.ts` (new block "gateway tokens", 11 tests), `apps/app/test/gateway.test.ts` (the retry header on 401), `apps/app/test/budget.test.ts` (a stopped session now gets 403 before the budget check); `docs/DESIGN.md` ("อายุของ token": what "the process is open" means).
+  - Tests: typecheck and lint pass; 838 tests pass.
+  - Decisions made on the way (in DESIGN.md):
+    - "The process is open" is "the token has not been cleared": the gateway checks only the hash and the status in the database. `session.ended` clears the token only of a session app holds as open, because the runner reports the end of an old process before it answers `session.start` of the new one; a test plays that order.
+    - The automatic resume after a limit reset runs only on the plan, so its process gets no token; the test checks that nothing is stored then.
+    - The subscription-mode 403 gets `x-should-retry: false` too, like every other refusal of a token.
 

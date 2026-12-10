@@ -32,6 +32,7 @@ describe('Model Gateway (mock provider)', () => {
     h = await startHarness();
     const none = await h.internalServer.inject({ method: 'POST', url: '/v1/messages', payload: body() });
     expect(none.statusCode).toBe(401);
+    expect(none.headers['x-should-retry']).toBe('false');
     expect(none.json()).toEqual({ type: 'error', error: { type: 'authentication_error', message: 'Missing session token.' } });
     const unknown = await h.internalServer.inject({
       method: 'POST',
@@ -40,6 +41,7 @@ describe('Model Gateway (mock provider)', () => {
       payload: body(),
     });
     expect(unknown.statusCode).toBe(401);
+    expect(unknown.headers['x-should-retry']).toBe('false');
   });
 
   it('answers a non-streaming request with the fixed message and usage', async () => {

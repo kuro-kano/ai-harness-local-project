@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { matchGatewayRoute } from '@harness/shared';
-import type { GatewayRoute } from '@harness/shared';
+import type { GatewayRoute, SessionStatus } from '@harness/shared';
 import type { Dispatcher } from 'undici';
 import { z } from 'zod';
 import type { AppContext } from '../context.ts';
@@ -23,6 +23,9 @@ const MessagesBody = z.looseObject({
   max_tokens: z.number().int().positive(),
   stream: z.boolean().optional(),
 });
+
+/** A session's token works while the session is working, waits for a card or is idle between turns. */
+const SERVED_STATUSES: readonly SessionStatus[] = ['running', 'waiting', 'idle'];
 
 /** Ollama answers one of these when it has no count_tokens. */
 const NOT_SUPPORTED = new Set([404, 405, 501]);
@@ -52,18 +55,31 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
   const ollamaPool = ollamaDispatcher();
   app.addHook('onClose', () => ollamaPool.destroy());
 
+  /**
+   * A token that is known but may not be used now (DESIGN.md "อายุของ token"). Claude Code is told
+   * not to retry, so the turn ends at once; the log says whose token it was and why.
+   */
+  function refuse(request: FastifyRequest, reply: FastifyReply, session: GatewaySession, reason: string): FastifyReply {
+    request.log.warn({ sessionId: session.id, taskId: session.taskId, status: session.status, reason }, 'gateway: refused a known token');
+    return sendAnthropicError(reply.headers(NO_RETRY), 403, 'permission_error', reason);
+  }
+
   // Before the body is read: a refused request never makes app buffer it.
   app.addHook('onRequest', async (request, reply) => {
     const token = extractToken(request);
-    if (!token) return sendAnthropicError(reply, 401, 'authentication_error', 'Missing session token.');
+    if (!token) return sendAnthropicError(reply.headers(NO_RETRY), 401, 'authentication_error', 'Missing session token.');
     const session = findSessionByToken(ctx.db, token);
-    if (!session) return sendAnthropicError(reply, 401, 'authentication_error', 'Unknown session token.');
+    if (!session) return sendAnthropicError(reply.headers(NO_RETRY), 401, 'authentication_error', 'Unknown session token.');
 
+    // A token is cleared when its process ends, so a known token belongs to an open process.
+    if (!SERVED_STATUSES.includes(session.status)) {
+      return refuse(request, reply, session, `The session is ${session.status}, so the harness gateway does not serve it.`);
+    }
     if (session.provider === 'anthropic' && ctx.settings.get('claude.auth_mode') === 'subscription') {
-      return sendAnthropicError(
+      return refuse(
+        request,
         reply,
-        403,
-        'permission_error',
+        session,
         'Claude auth is set to subscription, so the harness gateway does not serve Claude sessions. Resume the session to continue on the plan.',
       );
     }

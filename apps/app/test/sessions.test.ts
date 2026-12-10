@@ -1058,3 +1058,195 @@ describe('plan limits', () => {
     });
   });
 });
+
+describe('gateway tokens (DESIGN.md "อายุของ token")', () => {
+  const COUNT_TOKENS_URL = `${ANTHROPIC_MODELS_URL_FOR_TEST.split('/v1/')[0]}/v1/messages/count_tokens`;
+  const apiFetch = () =>
+    fakeFetch(
+      { version: null, models: [], calls: [] },
+      { [ANTHROPIC_MODELS_URL_FOR_TEST]: () => Response.json({ data: [] }), [COUNT_TOKENS_URL]: () => Response.json({ input_tokens: 1 }) },
+    );
+  const lines: { msg: string; level: number; sessionId?: string; taskId?: string; reason?: string }[] = [];
+  /** At each session.start: the hash app has stored, and the hash of the token the process gets. */
+  let atStart: { stored: string | null; given: string | null }[];
+  const onSession: FakeRunnerOptions['onSession'] = (method, id) => {
+    if (method !== 'session.start') return;
+    const token = starts().at(-1)!.env.ANTHROPIC_AUTH_TOKEN;
+    atStart.push({ stored: row(id).tokenHash, given: token ? sha256Hex(token) : null });
+  };
+  /** A call on the token, as Claude Code makes it. */
+  async function gateway(token: string) {
+    const res = await h.internalServer.inject({ method: 'POST', url: '/v1/messages/count_tokens', headers: { authorization: `Bearer ${token}` }, payload: { model: 'x', messages: [] } });
+    return { status: res.statusCode, retry: res.headers['x-should-retry'], type: (res.json() as { error?: { type: string } }).error?.type };
+  }
+  const tokenOf = (n: number) => starts()[n]!.env.ANTHROPIC_AUTH_TOKEN!;
+  /** Every start stored the hash of its own token before session.start, and no two tokens are the same. */
+  function expectFreshTokens(count: number) {
+    expect(atStart).toHaveLength(count);
+    for (const { stored, given } of atStart) expect(stored).toBe(given);
+    const given = atStart.map((s) => s.given).filter((g) => g !== null);
+    expect(new Set(given).size).toBe(given.length);
+  }
+
+  async function bootApiKey(runnerOptions: FakeRunnerOptions = {}) {
+    lines.length = 0;
+    atStart = [];
+    await boot({ ...WITH_KEY, fetch: apiFetch(), log: pino({ level: 'warn' }, { write: (line: string) => void lines.push(JSON.parse(line)) }) }, { onSession, ...runnerOptions });
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+  }
+
+  it('works while the session works, waits for a card or is idle, and not after Stop', async () => {
+    await bootApiKey();
+    const { sessionId, taskId } = await createTask();
+    const token = tokenOf(0);
+    expect(await gateway(token)).toMatchObject({ status: 200 });
+    await play(sessionId, INIT);
+    await ask(sessionId);
+    expect(row(sessionId).status).toBe('waiting');
+    expect(await gateway(token)).toMatchObject({ status: 200 });
+    await answer(cards(sessionId)[0]!, tool('allow_once'));
+    await play(sessionId, SUCCESS);
+    expect(row(sessionId).status).toBe('idle');
+    expect(await gateway(token)).toMatchObject({ status: 200 });
+
+    // Stop: the process may still be open and finishing its call.
+    await post(`/sessions/${sessionId}/messages`, { text: 'More' });
+    await post(`/tasks/${taskId}/stop`);
+    expect(row(sessionId).status).toBe('interrupted');
+    expect(row(sessionId).tokenHash).toBe(sha256Hex(token));
+    expect(await gateway(token)).toEqual({ status: 403, retry: 'false', type: 'permission_error' });
+    expect(lines.filter((l) => l.msg === 'gateway: refused a known token')).toMatchObject([{ sessionId, taskId, reason: 'The session is interrupted, so the harness gateway does not serve it.' }]);
+  });
+
+  it('is cleared when the process ends, whatever the reason, and is then unknown', async () => {
+    await bootApiKey();
+    for (const reason of ['idle_timeout', 'closed', 'error', 'exited'] as const) {
+      const { sessionId } = await createTask();
+      const token = starts().at(-1)!.env.ANTHROPIC_AUTH_TOKEN!;
+      await play(sessionId, INIT, SUCCESS);
+      runner.live.delete(sessionId);
+      runner.peer.notify('session.ended', { id: sessionId, subtype: 'success', reason, error: null });
+      await flush();
+      expect(row(sessionId).tokenHash, reason).toBeNull();
+      expect(await gateway(token), reason).toEqual({ status: 401, retry: 'false', type: 'authentication_error' });
+    }
+    // An unknown token is never logged as a refusal of a known one.
+    expect(lines.filter((l) => l.msg === 'gateway: refused a known token')).toEqual([]);
+  });
+
+  it('is cleared at hello for a session the runner does not list, and kept for one it lists', async () => {
+    await bootApiKey();
+    const gone = await createTask();
+    const kept = await createTask();
+    const [goneToken, keptToken] = [tokenOf(0), tokenOf(1)];
+    await play(gone.sessionId, INIT, SUCCESS);
+    await play(kept.sessionId, INIT, SUCCESS);
+    await restart({ onSession, liveSessionIds: [kept.sessionId] });
+    expect(row(gone.sessionId).tokenHash).toBeNull();
+    expect(await gateway(goneToken)).toMatchObject({ status: 401 });
+    expect(row(kept.sessionId).tokenHash).toBe(sha256Hex(keptToken));
+    expect(await gateway(keptToken)).toMatchObject({ status: 200 });
+  });
+
+  it('is cleared when the runner refuses to start the process', async () => {
+    await bootApiKey({ onSession: (method) => { if (method === 'session.start') throw new RpcError(RPC_ERROR.INTERNAL_ERROR, 'no'); } });
+    const { sessionId } = await createTask();
+    expect(row(sessionId)).toMatchObject({ status: 'error', tokenHash: null });
+  });
+
+  it('logs the subscription-mode refusal of a known token too', async () => {
+    await bootApiKey();
+    const { sessionId, taskId } = await createTask();
+    await play(sessionId, INIT);
+    await h.ctx.settings.update({ 'claude.auth_mode': 'subscription' });
+    expect(await gateway(tokenOf(0))).toEqual({ status: 403, retry: 'false', type: 'permission_error' });
+    expect(lines.filter((l) => l.msg === 'gateway: refused a known token')).toMatchObject([{ sessionId, taskId, reason: expect.stringContaining('subscription') }]);
+  });
+
+  describe('a fresh token, stored before session.start, on every path that opens a process', () => {
+    it('the first start', async () => {
+      await bootApiKey();
+      await createTask();
+      expectFreshTokens(1);
+      expect(await gateway(tokenOf(0))).toMatchObject({ status: 200 });
+    });
+
+    it('a message after the idle timeout', async () => {
+      await bootApiKey();
+      const { sessionId } = await createTask();
+      await play(sessionId, INIT, SUCCESS);
+      runner.live.delete(sessionId);
+      runner.peer.notify('session.ended', { id: sessionId, subtype: 'success', reason: 'idle_timeout', error: null });
+      await flush();
+      await post(`/sessions/${sessionId}/messages`, { text: 'Next' });
+      expectFreshTokens(2);
+      expect(await gateway(tokenOf(0))).toMatchObject({ status: 401 });
+      expect(await gateway(tokenOf(1))).toMatchObject({ status: 200 });
+    });
+
+    it('a message just after the process closed, before app heard of it', async () => {
+      // The runner opens the new process once the old one has ended, and reports that end first.
+      const reportEnd: FakeRunnerOptions['onSession'] = (method, id) => {
+        onSession(method, id);
+        if (method === 'session.start' && atStart.length === 2) runner.peer.notify('session.ended', { id, subtype: 'success', reason: 'idle_timeout', error: null });
+      };
+      await bootApiKey({ onSession: reportEnd });
+      const { sessionId } = await createTask();
+      await play(sessionId, INIT, SUCCESS);
+      runner.live.delete(sessionId);
+      await post(`/sessions/${sessionId}/messages`, { text: 'Next' });
+      await flush();
+      expect(runner.calls.slice(-3).map((c) => c.method)).toEqual(['session.send', 'session.start', 'session.send']);
+      expectFreshTokens(2);
+      expect(await gateway(tokenOf(1))).toMatchObject({ status: 200 });
+    });
+
+    it('Resume', async () => {
+      await bootApiKey();
+      const { sessionId } = await createTask();
+      await play(sessionId, INIT);
+      runner.live.delete(sessionId);
+      runner.peer.notify('session.ended', { id: sessionId, subtype: null, reason: 'error', error: 'exit code 1' });
+      await flush();
+      expect(row(sessionId).status).toBe('error');
+      expect((await post(`/sessions/${sessionId}/resume`)).status).toBe(200);
+      expectFreshTokens(2);
+      expect(await gateway(tokenOf(1))).toMatchObject({ status: 200 });
+    });
+
+    it('reopening after the auth mode changed', async () => {
+      atStart = [];
+      await boot({ ...WITH_KEY, fetch: apiFetch() }, { onSession });
+      const { sessionId } = await createTask();
+      await play(sessionId, INIT, SUCCESS);
+      await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+      await post(`/sessions/${sessionId}/messages`, { text: 'On the API' });
+      await play(sessionId, INIT, SUCCESS);
+      // And back: the plan process gets no token, and the old one is gone.
+      await h.ctx.settings.update({ 'claude.auth_mode': 'subscription' });
+      await post(`/sessions/${sessionId}/messages`, { text: 'On the plan' });
+      expectFreshTokens(3);
+      expect(atStart.map((s) => s.given === null)).toEqual([true, false, true]);
+      expect(await gateway(tokenOf(1))).toMatchObject({ status: 401 });
+    });
+
+    it('continuing by itself after a limit reset, on the plan, so with no token', async () => {
+      atStart = [];
+      await boot({ limitResumeDelayMs: 20 }, { onSession });
+      const { sessionId } = await createTask();
+      const resetsAt = Math.round(Date.now() / 1000) + 1;
+      await play(
+        sessionId,
+        INIT,
+        { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt } },
+        { type: 'assistant', error: 'rate_limit', message: { id: 'e', model: '<synthetic>', usage: {} } },
+        apiError(429, "You've hit your 5-hour limit"),
+      );
+      runner.live.clear();
+      await restart({ onSession });
+      await waitUntil(() => atStart.length === 2, 3000);
+      expectFreshTokens(2);
+      expect(atStart[1]).toEqual({ stored: null, given: null });
+    });
+  });
+});

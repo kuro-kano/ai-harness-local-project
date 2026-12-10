@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import {
   ACTIVE_STATUSES,
@@ -326,6 +326,14 @@ export class SessionManager implements SessionTraffic {
       // Stopped while the runner was away, or of another database.
       if (!row || !EXPECTED.includes(row.status)) this.#closeUnless(id, (now) => EXPECTED.includes(now));
     }
+    // Their processes are gone: nothing may use their gateway tokens any more.
+    const gone = db
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(isNotNull(sessions.tokenHash))
+      .all()
+      .filter(({ id }) => !listed.has(id) && !this.#starting.has(id));
+    for (const { id } of gone) this.#clearToken(id);
     const open = db.select().from(sessions).where(inArray(sessions.status, ['running', 'waiting'])).all();
     for (const { id, status: was } of open) {
       if (listed.has(id) || this.#starting.has(id)) continue;
@@ -359,7 +367,9 @@ export class SessionManager implements SessionTraffic {
   }
 
   ended({ id, reason, error }: SessionEndedParams): void {
+    // Not open as far as app knows: a process app has already replaced, whose token is not this one's.
     if (!this.#live.delete(id)) return;
+    this.#clearToken(id);
     const { calls, status } = this.#deps;
     calls.expire(id);
     calls.forgetAnswers(id);
@@ -621,10 +631,12 @@ export class SessionManager implements SessionTraffic {
 
   async #start(id: string, { config, snapshot, tokenHash }: Prepared): Promise<void> {
     const { db, runner } = this.#deps;
+    // Before session.start: the process may call the gateway as soon as it is open.
     db.update(sessions).set({ configJson: snapshot, tokenHash }).where(eq(sessions.id, id)).run();
     try {
       await runner.request('session.start', { config });
     } catch (error) {
+      this.#clearToken(id);
       // It may still open later, with nobody waiting for it.
       if (isRpcError(error, RPC_ERROR.TIMEOUT)) runner.request('session.close', { id }).catch(() => {});
       throw error;
@@ -656,6 +668,11 @@ export class SessionManager implements SessionTraffic {
       if (!isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE)) throw error;
     }
     this.#live.delete(id);
+  }
+
+  /** The gateway token of a process that has ended (DESIGN.md "อายุของ token"). */
+  #clearToken(id: string): void {
+    this.#deps.db.update(sessions).set({ tokenHash: null }).where(and(eq(sessions.id, id), isNotNull(sessions.tokenHash))).run();
   }
 
   /** Closes a session in the background, unless its status has changed by the time it is its turn. */
