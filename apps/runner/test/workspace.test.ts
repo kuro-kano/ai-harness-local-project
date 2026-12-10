@@ -279,17 +279,45 @@ describe('scanWorkspace', () => {
       put('dist/x.js');
       put('a.ts');
       const walked = ['.gitignore', 'a.ts', 'dist/x.js'];
-      // The real refusal: git without our safe.directory, on a repository of another user.
-      const withoutSafeDirectory: ExecFn = (file, args, options) =>
-        execProcess(
-          file,
-          args.filter((arg, i) => !String(arg).startsWith('safe.directory') && !String(args[i + 1]).startsWith('safe.directory')),
-          options,
-        );
-      const env = { ...deps().env, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
-      expect((await scanWorkspace(root, 'demo', { exec: withoutSafeDirectory, env })).files).toEqual(walked);
       const missing: ExecFn = () => Promise.reject(Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }));
       expect((await scanWorkspace(root, 'demo', { exec: missing, env: deps().env })).files).toEqual(walked);
+      // The real refusal: a .git folder git does not take as a repository.
+      rmSync(path.join(dir, '.git'), { recursive: true });
+      mkdirSync(path.join(dir, '.git'));
+      expect(() => git('ls-files')).toThrow(/not a git repository/);
+      expect((await scan()).files).toEqual(walked);
+    });
+
+    it('walks the folder when .git is a gitdir file or a symlink, so another repository is never read', async () => {
+      // Another repository with a file in its index that it does not check out.
+      const other = path.join(root, 'other');
+      mkdirSync(other);
+      execFileSync('git', ['-C', other, 'init', '--quiet'], { env: deps().env });
+      writeFileSync(path.join(other, 'other-secret.ts'), '');
+      execFileSync('git', ['-C', other, 'add', 'other-secret.ts'], { env: deps().env });
+      execFileSync('git', ['-C', other, 'update-index', '--skip-worktree', 'other-secret.ts'], { env: deps().env });
+      writeFileSync(path.join(other, '.git', 'info', 'exclude'), 'a.ts\n');
+      put('a.ts');
+      rmSync(path.join(dir, '.git'), { recursive: true });
+
+      writeFileSync(path.join(dir, '.git'), `gitdir: ${path.join(other, '.git')}\n`);
+      // What git itself would list from there: the other index, with the other excludes.
+      expect(git('ls-files', '--cached', '--others', '--exclude-standard').toString()).toBe('other-secret.ts\n');
+      expect((await scan()).files).toEqual(['a.ts']);
+
+      rmSync(path.join(dir, '.git'));
+      symlinkSync(path.join(other, '.git'), path.join(dir, '.git'));
+      expect((await scan()).files).toEqual(['a.ts']);
+    });
+
+    it('reads no system or global config', async () => {
+      const home = deps().env.HOME;
+      mkdirSync(home, { recursive: true });
+      writeFileSync(path.join(home, 'global-ignore'), 'a.ts\n');
+      writeFileSync(path.join(home, '.gitconfig'), `[core]\n\texcludesFile = ${path.join(home, 'global-ignore')}\n`);
+      put('a.ts');
+      expect(git('ls-files', '--others', '--exclude-standard').toString()).toBe('');
+      expect((await scan()).files).toEqual(['a.ts']);
     });
 
     it("stays in the workspace when the repository's config names another work tree", async () => {
@@ -304,8 +332,14 @@ describe('scanWorkspace', () => {
 
     it('does not run the program a repository names as its fsmonitor', async () => {
       const marker = path.join(root, 'ran');
-      git('config', 'core.fsmonitor', `touch ${marker} #`);
+      const script = path.join(root, 'fsmonitor.sh');
+      writeFileSync(script, `#!/bin/sh\necho ran > '${marker}'\n`, { mode: 0o755 });
+      git('config', 'core.fsmonitor', script);
       put('a.ts');
+      // Plain git runs it.
+      git('ls-files', '--others');
+      expect(existsSync(marker)).toBe(true);
+      rmSync(marker);
       expect((await scan()).files).toEqual(['a.ts']);
       expect(existsSync(marker)).toBe(false);
     });

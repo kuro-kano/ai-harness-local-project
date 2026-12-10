@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, lte, sql } from 'drizzle-orm';
 import { HARNESS_EVENT, PLANNER_MAX_WORKERS, PlannerError, SessionError, SessionLimit, plannerStateOf, validatePlan } from '@harness/shared';
 import type { PlanValidationContext, PlanVersionDto, PlannerDto, SessionDto, SessionStatus, TaskDetail, TaskListItem } from '@harness/shared';
 import type { AgentsService } from '../agents/service.ts';
@@ -158,7 +158,7 @@ export class TasksService {
     };
   }
 
-  /** What a version's draft cost and took: the usage rows without a session from the version before it to it. */
+  /** What a version's draft cost and took: the Planner's usage rows from the version before it to it. */
   #draft(taskId: string, draft: Draft | undefined): Pick<PlanVersionDto, 'message' | 'costUsd' | 'durationMs' | 'cacheHitRate'> {
     if (!draft) return { message: null, costUsd: null, durationMs: null, cacheHitRate: null };
     const row = this.#db
@@ -169,7 +169,7 @@ export class TasksService {
         read: sql<number>`coalesce(sum(${usage.cacheRead}), 0)`,
       })
       .from(usage)
-      .where(and(eq(usage.taskId, taskId), isNull(usage.sessionId), gt(usage.createdAt, draft.after), lte(usage.createdAt, draft.endedAt)))
+      .where(and(eq(usage.taskId, taskId), eq(usage.kind, 'planner'), gt(usage.createdAt, draft.after), lte(usage.createdAt, draft.endedAt)))
       .get();
     const prompt = (row?.input ?? 0) + (row?.written ?? 0) + (row?.read ?? 0);
     return {
@@ -183,11 +183,10 @@ export class TasksService {
   #planner(t: typeof tasks.$inferSelect, hasProposedPlan: boolean, turns: readonly Turn[]): PlannerDto {
     // The harness's own message about a plan that did not pass is part of the draft, not a new one.
     const startedAt = turns.findLast((turn) => turn.role === 'user' && !isRetryMessage(turn.content))?.createdAt ?? null;
-    // Usage without a session belongs to the Planner (local jobs that name a task come in P4).
     const cost = this.#db
       .select({ cost: sql<number>`coalesce(sum(${usage.costUsd}), 0)` })
       .from(usage)
-      .where(and(eq(usage.taskId, t.id), isNull(usage.sessionId)))
+      .where(and(eq(usage.taskId, t.id), eq(usage.kind, 'planner')))
       .get();
     return {
       state: plannerStateOf(t.status, t.plannerStatus, hasProposedPlan),

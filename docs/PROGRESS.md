@@ -71,7 +71,15 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] Asked by the user 2026-12-11: "out of turns without a plan" (`failed` `no_plan`) has a visible state with Retry and Revise. With a proposed plan, Revise is the plan's route (it already works while the Planner is `failed`). Without one (the first draft), a route that sends feedback to the Planner, for `stopped` and `failed`; the error's message says the Planner ran out of turns.
   - [x] At the end of step 5 (asked by the user 2026-12-11): move decisions (1) to (8) of step 4 from this file into DESIGN.md, including how `tasks.planner_sdk_session_id` and `tasks.planner_token_hash` are used
   - [x] Tests: revise with inline edits, approve with edits, `planner_busy` and `plan_superseded` for both, `plan_invalid`, Cancel during a draft with the late result dropped, the Planner token refused after Confirm and after Cancel, skip-Planner unchanged, the first message after a failed start
+- [x] Before step 6, asked by the user 2026-12-11 (its own commit)
+  - [x] Scan: `-c core.fsmonitor=false`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null`, so the repository's config cannot make the runner run a program; a test with a `core.fsmonitor` script that writes a marker (plain git runs it, the scan does not)
+  - [x] Scan: `GIT_DIR=<workspace>/.git` with `GIT_WORK_TREE`, and git only when `.git` is a real folder (not a `gitdir:` file, not a symlink), otherwise the walk; a test where a `gitdir:` file leads to another repository whose index would show its file
+  - [x] `usage.kind` (`session`, `planner`, `local_job`, `limits_check`) with migration 0003 and its backfill; the Planner's cost and each version's cost and cache rate count only `planner` rows
+  - [x] A late 401 to the old Planner token after Confirm or Cancel never turns Claude's health red (it did: fixed, with a test); a session's 403 after Stop does not either (test)
+  - [x] `ollama:*` as the Planner model: Settings already refused it (only Claude models in `models.yaml`); a test with a registered Ollama model
+  - [x] DESIGN.md: `workspace.scan`, `usage.kind`, the endpoints and their 409s, the gateway and the Planner token (also the 401 after Confirm and Cancel), the Planner under "เปลี่ยนโหมด auth", the Plan card's states for `no_plan`, `failed`, `limited` and the others
 - [ ] Step 6. UI: New task and the Planner node
+  - [ ] A 409 `plan_proposed` from Revise without a plan shows the plan that just arrived and keeps the typed text (asked by the user 2026-12-11)
   - [ ] The Planner node and the card without a plan for `failed` `no_plan` ("out of turns without a plan"): Retry, Revise and Cancel (asked by the user 2026-12-11)
   - [ ] Rail text for `stopped` and `failed` (step 2 left the generic "ถูกขัดจังหวะ" and "ผิดพลาด"); the session line's Planner text per state is a first version from step 2
 - [ ] Step 7. UI: Plan card
@@ -89,9 +97,10 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 5, and the user's checks before step 5.
-- In progress: none.
+- Done: steps 0 to 5, and the user's checks before step 5 and before step 6.
+- In progress: none. Step 6 not started (the user asked to stop before it, 2026-12-11).
 - Next: step 6 (UI: New task and the Planner node).
+- Decisions not in DESIGN.md: none. Every decision of steps 4 and 5 and of the checks before step 6 is in DESIGN.md.
 - Decided by the user 2026-12-10, after step 1: fix Claude Code's session-naming call in step 4, as its own commit (see step 4 above and step 1 in the log).
 
 ## Stop points
@@ -227,4 +236,13 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - Cancel closes the Planner (`session.close` also stops a running draft) instead of interrupting first, and sets a running draft to `stopped`.
   - After Confirm and Cancel the Planner token is cleared, so the gateway answers 401 (unknown); a 403 is for a known token of a task that no longer plans.
   - The skip path keeps its first message as the user's (`origin: user`) and runs the agent's own model and effort; only Confirm passes `overrides`.
+
+### Before step 6
+- Asked by the user 2026-12-11, after step 5: harden the scan now that git trusts each workspace's `.git/config`; a usage discriminator; check that the 401 to an old Planner token cannot turn health red; Ollama as the Planner model; DESIGN.md for all of it; one more step 6 item.
+- Files, runner: `src/workspace.ts` (`gitFiles()`: a real `.git` folder only; `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, `GIT_OPTIONAL_LOCKS`; `GIT_CEILING_DIRECTORIES` dropped, as `GIT_DIR` stops the search), `test/workspace.test.ts` (new: a `gitdir:` file and a symlink, no system or global config, the fsmonitor script with a control; changed: the refusal now uses a `.git` folder git does not take, since an explicit `GIT_DIR` skips the ownership check).
+- Files, app: `src/db/schema.ts` and `drizzle/0003_usage_kind.sql` (+ meta), `src/services/usage.ts` (`kind` on every row), `src/services/limit-refresh.ts`, `src/gateway/routes.ts`, `src/sessions/manager.ts`, `src/planner/service.ts` (each writer sets its kind; health only while the task plans), `src/services/tasks.ts` (only `planner` rows); tests `test/db.test.ts` (migration 0003 and its backfill), `test/planner.test.ts` (a `local_job` row is not counted; the late 401 after Confirm and Cancel), `test/sessions.test.ts` (a 403 after Stop keeps health green), `test/api.test.ts` (a registered Ollama model refused as `planner.model`), `test/tasks.test.ts` (the step 2 test of the Planner's cost now writes `planner` rows and checks that a `local_job` row counts only for the task).
+- Tests: typecheck and lint pass; 891 tests pass.
+- Files, docs: `docs/DESIGN.md` (see the checklist above).
+- Measured: an explicit `GIT_DIR` skips git's ownership check on git 2.39.5 (runner image) and 2.53, so `safe.directory` no longer matters and the flags carry the protection. With a `gitdir:` file, `ls-files --cached` lists another repository's skip-worktree entries, which `--deleted` does not remove. Ollama: not running here, so not measured; Settings refuses it as the Planner model.
+- Found: the health bug was real. With the fake runner reporting the end at once, the first version of the test passed without the fix; it now sends the late events before the end, as the real runner does, and failed before the fix. The gitdir, global-config and health tests each fail without their line.
 

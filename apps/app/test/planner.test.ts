@@ -231,7 +231,7 @@ describe('a draft', () => {
       ['user', null],
       ['assistant', v1!.id],
     ]);
-    expect(h.ctx.db.select().from(usage).all()).toMatchObject([{ taskId, sessionId: null, source: 'sdk', model: 'claude-opus-5-5', input: 1_000, cacheRead: 2_000 }]);
+    expect(h.ctx.db.select().from(usage).all()).toMatchObject([{ taskId, sessionId: null, kind: 'planner', source: 'sdk', model: 'claude-opus-5-5', input: 1_000, cacheRead: 2_000 }]);
     expect(sent).toContainEqual({ type: 'plan.updated', taskId, planId: v1!.id });
 
     const { planner, plans: dtos } = await detail(taskId);
@@ -240,6 +240,21 @@ describe('a draft', () => {
     expect(dtos).toMatchObject([{ id: v1!.id, warnings: [], message: REQUEST, cacheHitRate: 0.5 }]);
     expect(dtos[0]!.costUsd).toBe(planner.costUsd);
     expect(dtos[0]!.durationMs).toBe(turns(taskId)[1]!.createdAt - turns(taskId)[0]!.createdAt);
+  });
+
+  it("counts only the Planner's rows for a version and for the Planner, not other rows without a session", async () => {
+    await boot();
+    const taskId = await createTask();
+    await play(taskId, INIT, apiMessage('m1'), answer(PLAN));
+    await settled(taskId);
+    const planner = (await detail(taskId)).plans[0]!;
+    // A local job (P4) that names the task, metered within the draft.
+    const at = turns(taskId)[1]!.createdAt;
+    h.ctx.db.insert(usage).values({ taskId, sessionId: null, kind: 'local_job', source: 'gateway', provider: 'ollama', model: 'ollama:x', input: 50_000, costUsd: 1, createdAt: at }).run();
+    const view = await detail(taskId);
+    expect(view.plans[0]).toMatchObject({ costUsd: planner.costUsd, cacheHitRate: planner.cacheHitRate });
+    expect(view.planner.costUsd).toBe(planner.costUsd);
+    expect(view.costUsd).toBeCloseTo(planner.costUsd! + 1, 10);
   });
 
   it('sends a plan that does not pass back once, then stores the next one with its warnings', async () => {
@@ -493,7 +508,7 @@ describe('the Planner process and its token', () => {
     const token = tokenOf(0);
     expect(await gateway(token, '/v1/messages')).toMatchObject({ status: 200 });
     await waitUntil(() => h.ctx.db.select().from(usage).all().length === 1);
-    expect(h.ctx.db.select().from(usage).all()).toMatchObject([{ taskId, sessionId: null, source: 'gateway', provider: 'anthropic', model: 'claude-opus-5-5', input: 1_000 }]);
+    expect(h.ctx.db.select().from(usage).all()).toMatchObject([{ taskId, sessionId: null, kind: 'planner', source: 'gateway', provider: 'anthropic', model: 'claude-opus-5-5', input: 1_000 }]);
 
     h.ctx.db.insert(usage).values({ taskId, sessionId: null, source: 'gateway', provider: 'anthropic', model: 'claude-opus-5-5', costUsd: 1 }).run();
     expect(await gateway(token, '/v1/messages')).toMatchObject({ status: 400, message: expect.stringContaining('HARNESS_BUDGET_EXCEEDED') });
@@ -684,6 +699,43 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     expect((await gateway(cancelledToken)).status).toBe(200);
     expect((await post(`/tasks/${cancelled}/cancel`)).status).toBe(200);
     expect(await gateway(cancelledToken)).toMatchObject({ status: 401, retry: 'false' });
+  });
+
+  it("a late 401 to the old Planner token after Confirm or Cancel never turns Claude's health red", async () => {
+    // What Claude Code reports when the gateway refuses the token it still holds, sent by the
+    // process as it is closed: before the runner reports its end, as the real runner does.
+    const refused = { type: 'result', subtype: 'success', is_error: true, api_error_status: 401, terminal_reason: 'api_error', result: 'API Error: 401 Unknown session token.' };
+    const lateOnClose = new Set<string>();
+    await bootApiKey({
+      onSession: (method, id) => {
+        if (method !== 'session.close' || !lateOnClose.has(id)) return;
+        runner.peer.notify('session.event', { id, message: { type: 'assistant', error: 'authentication_failed', message: {} } });
+        runner.peer.notify('session.event', { id, message: refused });
+      },
+    });
+    const claude = async () => (await h.ctx.health.check()).claude;
+
+    const confirmed = await ready();
+    await post(`/plans/${confirmed.v1}/revise`, { feedback: 'More.' });
+    await play(confirmed.taskId, INIT, answer(PLAN));
+    await settled(confirmed.taskId);
+    lateOnClose.add(pid(confirmed.taskId));
+    expect((await post(`/plans/${versions(confirmed.taskId)[1]!.id}/approve`)).status).toBe(200);
+    await waitUntil(() => calls('session.close').length === 1);
+    await flush();
+    expect((await claude()).state).toBe('ok');
+
+    const cancelled = await createTask();
+    lateOnClose.add(pid(cancelled));
+    expect((await post(`/tasks/${cancelled}/cancel`)).status).toBe(200);
+    await flush();
+    expect((await claude()).state).toBe('ok');
+    expect(lines.filter((l) => l.msg === 'Planner: ignored an event of a process that is not open')).toEqual([]);
+
+    // While the task plans, a refused login is a real one.
+    const planning = await createTask();
+    await play(planning, INIT, refused);
+    expect(await claude()).toMatchObject({ state: 'error', code: 'session_auth_failed' });
   });
 
   it('out of turns without a plan: a visible failure, then Retry or Revise without a plan', async () => {

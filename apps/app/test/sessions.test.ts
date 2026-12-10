@@ -1113,6 +1113,9 @@ describe('gateway tokens (DESIGN.md "อายุของ token")', () => {
     expect(row(sessionId).tokenHash).toBe(sha256Hex(token));
     expect(await gateway(token)).toEqual({ status: 403, retry: 'false', type: 'permission_error' });
     expect(lines.filter((l) => l.msg === 'gateway: refused a known token')).toMatchObject([{ sessionId, taskId, reason: 'The session is interrupted, so the harness gateway does not serve it.' }]);
+    // What Claude Code then reports is no login failure: Claude's health stays green.
+    await play(sessionId, { ...apiError(403, 'The session is interrupted'), terminal_reason: 'api_error' });
+    expect((await h.ctx.health.check()).claude.state).toBe('ok');
   });
 
   it('is cleared when the process ends, whatever the reason, and is then unknown', async () => {

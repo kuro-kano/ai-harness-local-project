@@ -40,9 +40,12 @@ export function findPricedModel(
   return { entry: models.find((m) => m.id === sessionModel) ?? null, matchedReported: false };
 }
 
+export type UsageKind = (typeof usage.$inferInsert)['kind'] & string;
+
 export type UsageRecord = {
   taskId: string | null;
   sessionId: string | null;
+  kind: UsageKind;
   source: UsageSource;
   provider: Provider;
   /** The model the response names, or null when it names none. */
@@ -87,6 +90,7 @@ export class UsageService {
         .values({
           taskId: call.taskId,
           sessionId: call.sessionId,
+          kind: call.kind,
           source: call.source,
           provider: call.provider,
           // The models.yaml id where there is one, so dated ids group with their model.

@@ -14,7 +14,7 @@ import { silentLogger, tempDir } from './helpers.ts';
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** Entries in drizzle/meta/_journal.json. */
-const MIGRATIONS = 3;
+const MIGRATIONS = 4;
 
 const TABLES = [
   'approvals',
@@ -115,6 +115,36 @@ describe('database', () => {
       );
     insert('t2');
     expect(() => insert('t3')).toThrow(/UNIQUE constraint failed: tasks.planner_token_hash/);
+  });
+
+  it('migrates a database of step 4: each usage row gets its kind', () => {
+    const { dir, cleanup } = tempDir();
+    cleanups.push(cleanup);
+    const file = path.join(dir, 'harness.db');
+    const old = new Database(file);
+    const journal = JSON.parse(readFileSync(path.join(MIGRATIONS_DIR, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string; when: number }[] };
+    old.exec('create table __drizzle_migrations (id integer primary key, hash text not null, created_at numeric)');
+    for (const entry of journal.entries.slice(0, 3)) {
+      old.exec(readFileSync(path.join(MIGRATIONS_DIR, `${entry.tag}.sql`), 'utf8'));
+      old.prepare('insert into __drizzle_migrations (hash, created_at) values (?, ?)').run(entry.tag, entry.when);
+    }
+    old.exec("insert into workspaces (id, name) values ('w', 'shop')");
+    old.exec("insert into tasks (id, title, request, workspace_id, status, budget_cap_usd, planner_effort) values ('t1', 'Fix', 'Fix it', 'w', 'planning', 5, 'xhigh')");
+    old.exec("insert into sessions (id, task_id, role, key, agent, provider, model, status, budget_usd) values ('s1', 't1', 'main', 'main', 'coder', 'anthropic', 'claude-sonnet-5-5', 'idle', 1)");
+    const row = (task: string | null, session: string | null) =>
+      old.prepare("insert into usage (task_id, session_id, source, provider, model) values (?, ?, 'sdk', 'anthropic', 'm')").run(task, session);
+    row('t1', 's1');
+    row('t1', null);
+    row(null, null);
+    old.close();
+
+    const { db, sqlite } = openDatabase(file);
+    cleanups.push(() => sqlite.close());
+    expect(db.select({ taskId: usage.taskId, sessionId: usage.sessionId, kind: usage.kind }).from(usage).all()).toEqual([
+      { taskId: 't1', sessionId: 's1', kind: 'session' },
+      { taskId: 't1', sessionId: null, kind: 'planner' },
+      { taskId: null, sessionId: null, kind: 'limits_check' },
+    ]);
   });
 
   it('seeds every default setting once and never overwrites', () => {

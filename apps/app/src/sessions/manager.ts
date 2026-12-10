@@ -499,7 +499,7 @@ export class SessionManager implements SessionTraffic {
     if (tracked) {
       const { taskId, provider, model } = this.#row(id);
       const { model: reportedModel, tokens } = tracked;
-      tracked.rowId = this.#deps.usage.record({ taskId, sessionId: id, source: 'sdk', provider, reportedModel, sessionModel: model, tokens }, tracked.rowId);
+      tracked.rowId = this.#deps.usage.record({ taskId, sessionId: id, kind: 'session', source: 'sdk', provider, reportedModel, sessionModel: model, tokens }, tracked.rowId);
     }
     const isDelta = message.type === 'stream_event' && isRecord(message.event) && message.event.type === 'message_delta';
     if (isDelta || message.type === 'assistant' || message.type === 'rate_limit_event') this.#enforce(id, live);

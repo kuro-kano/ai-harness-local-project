@@ -57,7 +57,7 @@ export class LimitRefreshService {
       if (!message) continue;
       const tracked = tracker.read(message);
       if (tracked) {
-        const call = { taskId: null, sessionId: null, source: 'sdk', provider: 'anthropic', reportedModel: tracked.model, sessionModel: MODEL, tokens: tracked.tokens } as const;
+        const call = { taskId: null, sessionId: null, kind: 'limits_check', source: 'sdk', provider: 'anthropic', reportedModel: tracked.model, sessionModel: MODEL, tokens: tracked.tokens } as const;
         tracked.rowId = usage.record(call, tracked.rowId);
       }
       if (message.type === 'rate_limit_event') {

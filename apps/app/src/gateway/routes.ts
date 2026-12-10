@@ -199,6 +199,7 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
         ctx.usage.record({
           taskId: session.taskId,
           sessionId: session.sessionId,
+          kind: session.sessionId ? 'session' : 'planner',
           source: 'gateway',
           provider: session.provider,
           // Ollama names its model without the "ollama:" prefix of models.yaml.

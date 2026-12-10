@@ -184,6 +184,14 @@ export const usage = sqliteTable(
      * UsageService always sets it.
      */
     source: text('source', { enum: ['gateway', 'sdk'] }).notNull().default('gateway'),
+    /**
+     * What made the call, since a null session_id alone does not say (DESIGN.md `usage`): a
+     * session, a task's Planner, a local job (P4), or the plan-limit check of the rail. The
+     * default exists because SQLite needs one to add the column; UsageService always sets it.
+     */
+    kind: text('kind', { enum: ['session', 'planner', 'local_job', 'limits_check'] })
+      .notNull()
+      .default('session'),
     provider: text('provider', { enum: ['anthropic', 'ollama', 'mock'] }).notNull(),
     model: text('model').notNull(),
     input: integer('input').notNull().default(0),

@@ -59,20 +59,26 @@ export async function scanWorkspace(root: string, name: string, deps: ScanDeps):
 }
 
 /**
- * The files git shows in the workspace, or null when git cannot tell (not a repository, git refuses
- * it, no git): then the caller walks the folder, so a refusal never makes the list empty.
+ * The files git shows in the workspace, or null when git cannot tell (no real `.git` folder, git
+ * refuses the repository, no git): then the caller walks the folder, so a refusal never makes the
+ * list empty.
+ *
+ * The workspace's own `.git/config` is read (an explicit GIT_DIR skips git's ownership check;
+ * measured with git 2.39.5 and 2.53), so nothing from it may run a program or lead elsewhere:
+ * - only a real `.git` folder: a `gitdir:` file or a symlink could name another repository;
+ * - GIT_DIR and GIT_WORK_TREE are that folder and the workspace, whatever core.worktree says
+ *   (`-c core.worktree` does not override the repository's value, the environment does);
+ * - `core.fsmonitor=false`: the one setting `ls-files` would run a program for;
+ * - no system or global config, and nothing written to the index.
  */
 async function gitFiles(dir: string, { exec, env }: ScanDeps): Promise<string[] | null> {
+  const gitDir = path.join(dir, '.git');
+  if (!(await lstat(gitDir).catch(() => null))?.isDirectory()) return null;
   const git = (args: readonly string[]) =>
-    exec(
-      'git',
-      // The folder may belong to another user (a bind mount). fsmonitor would run a program named in the repository's config.
-      ['-c', `safe.directory=${dir}`, '-c', 'core.fsmonitor=false', '-C', dir, 'ls-files', '-z', ...args],
-      // Never the repository of a folder above the workspace, and nothing written to the index. The
-      // files are always the workspace's: the repository's config may name another core.worktree,
-      // and only the environment overrides it (`-c core.worktree` does not).
-      { env: { ...env, GIT_CEILING_DIRECTORIES: path.dirname(dir), GIT_WORK_TREE: dir, GIT_OPTIONAL_LOCKS: '0' }, timeoutMs: 15_000 },
-    );
+    exec('git', ['-c', `safe.directory=${dir}`, '-c', 'core.fsmonitor=false', '-C', dir, 'ls-files', '-z', ...args], {
+      env: { ...env, GIT_DIR: gitDir, GIT_WORK_TREE: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0' },
+      timeoutMs: 15_000,
+    });
   try {
     const [listed, deleted] = await Promise.all([git(['--cached', '--others', '--exclude-standard']), git(['--deleted'])]);
     if (listed.exitCode !== 0 || deleted.exitCode !== 0) return null;

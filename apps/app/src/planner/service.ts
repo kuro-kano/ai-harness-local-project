@@ -439,7 +439,10 @@ export class PlannerService implements SessionTraffic {
     const outcome = turnOutcome(message, authFailed);
     // The gateway refuses Claude once the setting is subscription. The login itself is fine.
     const modeChanged = outcome.kind === 'error' && outcome.status === 403 && live.auth === 'gateway' && settings.get('claude.auth_mode') === 'subscription';
-    if (!modeChanged) {
+    const task = this.#task(taskId);
+    // Only while the task plans is the token one the gateway knows. After Confirm or Cancel it
+    // answers 401 to the old token, which says nothing about the login (DESIGN.md "อายุของ token").
+    if (!modeChanged && task.status === 'planning') {
       const mode = live.auth === 'plan' ? 'subscription' : 'api_key';
       if (outcome.kind === 'success') health.reportSession(mode, null);
       else if (outcome.kind === 'error' && outcome.code === 'auth_failed') health.reportSession(mode, outcome.message);
@@ -447,7 +450,6 @@ export class PlannerService implements SessionTraffic {
 
     // A newer message waits for its own turn: this one was stopped.
     if (live.awaiting > 0) return;
-    const task = this.#task(taskId);
     // Stopped, cancelled or confirmed meanwhile: the result is dropped, its usage is kept.
     if (task.status !== 'planning' || task.plannerStatus !== 'drafting') return;
 
@@ -573,7 +575,7 @@ export class PlannerService implements SessionTraffic {
     if (!tracked) return;
     const model = this.#task(taskId).plannerModel ?? '';
     tracked.rowId = this.#deps.usage.record(
-      { taskId, sessionId: null, source: 'sdk', provider: providerOf(model), reportedModel: tracked.model, sessionModel: model, tokens: tracked.tokens },
+      { taskId, sessionId: null, kind: 'planner', source: 'sdk', provider: providerOf(model), reportedModel: tracked.model, sessionModel: model, tokens: tracked.tokens },
       tracked.rowId,
     );
   }

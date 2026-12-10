@@ -284,7 +284,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - **ตัวเลขของแต่ละ version** ใน Task view (ตัดสินใจ 2026-12-11):
   - ข้อความของ version คือคำขอของ user สำหรับ v1 (ไม่ใช่ input แรกทั้งก้อน) แล้วเป็นข้อความ revise ของ version นั้น คือข้อความล่าสุดที่ user ส่งในช่วงหลัง version ก่อนหน้าจนถึง version นี้
   - เวลาที่ร่างใช้ และ `planner.startedAt` นับจากตอนที่ข้อความนั้นถูกส่งครั้งล่าสุด (ลองใหม่ส่งซ้ำแล้วเริ่มนับใหม่) ไม่นับจากข้อความของ harness ที่ส่งแผนที่ไม่ผ่านกลับ เพราะข้อความนั้นเป็นส่วนของร่างเดียวกัน
-  - ค่าใช้จ่ายและ cache hit rate รวม usage ที่ไม่มี session ทั้งหมดหลัง version ก่อนหน้าจนถึง version นี้ ร่างที่ถูกหยุดหรือล้มในช่วงนั้นจึงนับรวมกับ version ที่ตามมา
+  - ค่าใช้จ่ายและ cache hit rate รวม usage ที่ `kind = planner` ทั้งหมดหลัง version ก่อนหน้าจนถึง version นี้ ร่างที่ถูกหยุดหรือล้มในช่วงนั้นจึงนับรวมกับ version ที่ตามมา ส่วนแถวอื่นที่ไม่มี session (local job ของ P4 ที่ระบุ task) ไม่นับ `planner.costUsd` ก็เช่นกัน
 
 **Confirm**: เก็บ `edited_json` (เฉพาะเมื่อต่างจากแผน) ตั้งแผนเป็น `approved` และ task เป็น `running` ตั้งชื่องานเป็น `title` ของแผนที่อนุมัติ (รวมที่แก้ในการ์ด ไม่ใช่ของแผนล่าสุดที่เห็น) ปิด Planner และล้าง `tasks.planner_token_hash`
 
@@ -310,16 +310,18 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 
 **โหมด API key**: Planner ได้ token ของ Gateway เป็นของตัวเอง ใหม่ทุกครั้งที่ process เริ่ม เหมือน session (ดู "อายุของ token" ใน "Model Gateway")
 
-- Gateway เช็ค cap ของ task และของวัน (Planner ไม่มี cap ของ session) และบันทึก usage ที่ `session_id` ว่าง provider ของ Planner คิดจาก model (`ollama:` เป็น Ollama) แบบเดียวกับ config ของ session
+- Gateway หา token ของ Planner จาก `tasks.planner_token_hash` เมื่อไม่เจอ session รับเฉพาะเมื่อ task ยัง `planning` เช็ค cap ของ task และของวัน (Planner ไม่มี cap ของ session ไม่มีการ์ด budget) และบันทึก usage ที่ `session_id` ว่างและ `kind = planner`
+- model ของ Planner เป็น Claude เสมอ: Settings ไม่รับ `ollama:*` เป็น `planner.model` เพราะยังไม่ได้วัดว่า local model ตอบผ่าน tool `StructuredOutput` ได้หรือไม่ (Claude Code ส่ง schema เป็น tool ธรรมดา ไม่ใช่ structured outputs ของ API จึงขึ้นกับว่า model เรียก tool ถูกหรือไม่) โค้ดที่คิด provider ของ Planner จาก model (`ollama:` เป็น Ollama) แบบเดียวกับ config ของ session จึงได้ Anthropic เสมอ
+- หลัง Confirm หรือ Cancel token ของ Planner ถูกล้าง Gateway จึงตอบ 401 ให้ token เก่า (ไม่ใช่ 403 ซึ่งเป็นของ token ที่หาเจอ)
 - 403 ในโหมด subscription ของ token ของ Planner บอก "Retry the draft to continue on the plan." (ของ session บอกให้ Resume)
 - ไม่มี call ตั้งชื่อ session ของ Claude Code (ข้อ 19) เพราะ runner ตั้ง `title` ให้ทุก session รวม Planner input ของ Planner จึงไม่ถูกส่งซ้ำ
 - เมื่อถูกปฏิเสธ ร่างนั้นจบด้วย error `budget` ไม่มีการ์ด budget เพราะการ์ดเป็นของ session
 
 **โหมด subscription**:
 
-- usage มาจาก SDK message ของ Planner ผ่าน `UsageTracker` (`source = sdk`, task id และ `session_id` ว่าง) แบบเดียวกับ `LimitRefreshService`
+- usage มาจาก SDK message ของ Planner ผ่าน `UsageTracker` (`source = sdk`, `kind = planner`, task id และ `session_id` ว่าง) แบบเดียวกับ `LimitRefreshService` (ซึ่งเขียน `kind = limits_check`)
 - `rate_limit_event` อัปเดต limit ของ plan
-- ผล login นับเป็น health ของ Claude
+- ผล login นับเป็น health ของ Claude เฉพาะผลของร่างที่ task ยัง `planning` ผลที่มาหลัง Confirm หรือ Cancel (เช่น 401 ของ token เก่า) ไม่แตะ health (มี test) ส่วน session ได้ 401 จาก Gateway ระหว่างที่ process เปิดอยู่ไม่ได้ เพราะ token ถูกล้างเมื่อ process จบเท่านั้น และ 403 หลัง Stop ไม่นับเป็น login ที่ล้ม (มี test)
 - `system/init` ที่มี tool อื่นนอกจาก `StructuredOutput` ถูกเขียนลง log และทำให้ health ของ Claude เป็นสีอำพัน เหมือน session รายละเอียดของ health เรียก Planner ว่า "Planner" แทนชื่อ agent
 
 **Cap**: ก่อนทุกร่าง ถ้าถึง cap ของ task (หรือของวันในโหมด API key) ร่างนั้นไม่รันและ error เป็น `budget` ในโหมด subscription ร่างจึงเกิน cap ได้ไม่เกิน 1 ร่าง เหมือน session ที่เกินได้ 1 message ส่วนโหมด API key Gateway เช็คทุก request ด้วย
@@ -408,7 +410,11 @@ session หนึ่งมีการ์ด budget ที่รออยู่�
 
 - **subscription → API key**: สร้าง session token ใหม่ ถ้า session เปิดอยู่ turn ปัจจุบันทำต่อบน plan จนจบ ข้อความถัดไปปิด session แล้ว resume ผ่าน Gateway ถ้าไม่มี API key การ resume ตอบ 400 `api_key_missing` และ session คงสถานะเดิม
 - **API key → subscription**: ล้าง `token_hash` ตอน resume ถ้า session เปิดอยู่ Gateway ตอบ 403 ให้ request ถัดไป การใช้เงินผ่าน API จึงหยุดทันที session แสดง error พร้อมเหตุผล และกด Resume เพื่อทำต่อบน plan
-- **Planner** ทำแบบเดียวกัน: ร่างถัดไปเปิด process ใหม่ด้วยโหมดปัจจุบันแล้ว resume ร่างที่กำลังรันบน plan ทำต่อจนจบ ส่วนร่างที่รันผ่าน Gateway ได้ 403 ที่ request ถัดไปและล้ม กด ลองใหม่ เพื่อร่างต่อบน plan
+- **Planner** ทำแบบเดียวกัน auth คิดจาก setting ปัจจุบันทุกครั้งที่เปิด process (`tasks.planner_model` ไม่เปลี่ยน):
+  - ร่างถัดไป (revise, ลองใหม่ หรือแก้แผนเมื่อยังไม่มีแผน) ปิด process ที่เปิดด้วยโหมดเก่า แล้วเปิดใหม่ด้วยโหมดปัจจุบัน ออก token ใหม่เมื่อผ่าน Gateway และ resume `planner_sdk_session_id` cache ของ prompt จึงเริ่มใหม่ในร่างนั้น
+  - subscription → API key ระหว่างร่าง: ร่างที่รันบน plan ทำต่อจนจบ
+  - API key → subscription ระหว่างร่าง: Gateway ตอบ 403 ที่ request ถัดไป ร่างล้มด้วย `auth_mode_changed` แผนก่อนหน้า (ถ้ามี) ยังยืนยันได้ กด ลองใหม่ เพื่อร่างต่อบน plan
+  - ถ้าโหมด API key ไม่มี key ร่างถัดไปได้ 400 `api_key_missing` และไม่มีอะไรเปลี่ยน
 
 ### ปิด
 
@@ -547,7 +553,14 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 7. ปุ่ม ยืนยันแผน (น้ำเงิน, `Ctrl+Enter`), แก้แผน (focus ช่องพิมพ์), ยกเลิก
 
 - **ระหว่างร่าง**: ขึ้น "กำลังร่างแผน… mm:ss" กับปุ่ม Stop การ์ดของ version ก่อนหน้า (ถ้ามี) กดไม่ได้ ส่วนปุ่ม ยืนยันแผน บอกให้หยุดร่างก่อน
-- **หยุดหรือล้ม**: ถ้ายังไม่มีแผน การ์ด stopped หรือ error มีปุ่ม ลองใหม่, แก้แผน (ช่องพิมพ์ส่งถึง Planner) และ ยกเลิก รวมเมื่อ Planner ใช้ turn หมดโดยไม่ได้แผน (`no_plan`) ซึ่งการ์ดบอกตรงๆ ถ้ามีแผนก่อนหน้า การ์ดแผนแสดงหมายเหตุพร้อม ลองใหม่ และยังแก้แผนและยืนยันได้
+- **หยุดหรือล้ม**: ถ้ายังไม่มีแผน การ์ด stopped หรือ error มีปุ่ม ลองใหม่, แก้แผน (ช่องพิมพ์ส่งถึง Planner ผ่าน `POST /api/tasks/:id/planner/revise`) และ ยกเลิก ถ้ามีแผนก่อนหน้า การ์ดแผนแสดงหมายเหตุพร้อม ลองใหม่ และยังแก้แผนและยืนยันได้ ข้อความตาม error:
+  - `no_plan`: "Planner ใช้ turn หมดโดยไม่ได้แผน" (หรือตอบแผนที่อ่านไม่ได้ 2 ครั้ง) ลองใหม่ส่งคำขอเดิมอีกครั้ง แก้แผนบอก Planner เพิ่มเติม
+  - `limited`: "ชน limit ของ plan" พร้อมเวลา reset ไม่ลองใหม่เอง ปุ่ม ลองใหม่ ใช้ได้ทันทีแต่จะชนอีกถ้ายังไม่ reset
+  - `budget`: ถึง cap ของ task หรือของวัน (บอกว่าอันไหนจาก `message`) ยังไม่มีทางเพิ่ม cap ของ task ระหว่างวางแผน (ไม่มีการ์ด budget ของ Planner) cap ของวันลองใหม่ได้เมื่อขึ้นวันใหม่ ส่วน cap ของ task ยกเลิกแล้วสร้าง task ใหม่ที่ budget สูงขึ้น
+  - `auth_mode_changed`: เปลี่ยนเป็นโหมด subscription ระหว่างร่าง ลองใหม่ร่างต่อบน plan
+  - error อื่น (`start_failed`, `session_crashed`, `api_error`, `auth_failed`, `execution_error`): ข้อความจาก `message`
+  - stopped: "หยุดร่างแล้ว" ไม่มี error
+- **แก้แผนเมื่อยังไม่มีแผน แต่แผนเพิ่งมา**: ถ้า `POST /api/tasks/:id/planner/revise` ได้ 409 `plan_proposed` การ์ดแสดงแผนที่เพิ่งมาและเก็บข้อความที่พิมพ์ไว้ในช่องพิมพ์ ให้ส่งเป็น revise ของแผนนั้นได้
 
 การแก้ในการ์ด (title, model, effort, budget, การเริ่ม, prompt, brief) ไม่เรียก Planner และอยู่ใน browser (store ต่อ plan id อยู่รอดเมื่อเปลี่ยนหน้า แต่ไม่รอด reload) จนกว่าจะส่งไปกับ ยืนยันแผน ซึ่งเก็บลง `edited_json` เมื่อต่างจากแผน หรือกับ revise ซึ่งบอก Planner ว่าแก้อะไรไปและให้คงไว้ ถ้าต้องคิดแผนใหม่ ให้กด แก้แผน แล้วพิมพ์ในช่องพิมพ์ซึ่งระหว่างนี้ส่งถึง Planner หรือเลือกคำตอบแล้วกด "ส่งคำตอบให้ Planner" ทั้งสองทางได้ version ใหม่
 
@@ -590,12 +603,12 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `mailbox` | id, task\_id, from\_session, to\_session, type (brief/instruction/report/question/answer/approval\_result), body\_json, created\_at, delivered\_at |
 | `approvals` | id, session\_id, kind (tool/question/plan\_delta/budget), request\_json, decision\_json, created\_at, decided\_at |
 | `permission_rules` | id, agent, rule, decision (allow/deny), created\_at |
-| `usage` | id, task\_id, session\_id (ว่าง = Planner หรือ local job), source (gateway = Gateway นับเอง / sdk = จาก message ของ Agent SDK), provider, model, input, cache\_write\_5m, cache\_write\_1h, cache\_read, output, web\_searches, cost\_usd (โหมด subscription = ราคาเทียบ API), created\_at |
+| `usage` | id, task\_id, session\_id (ว่าง = Planner, local job หรือการเช็ค limit), kind (session / planner / local\_job / limits\_check: ใครทำ call นี้ เพราะ session\_id ที่ว่างอย่างเดียวบอกไม่ได้ ตัวเลขของ Planner นับเฉพาะ `planner` migration 0003 เติมแถวเก่า: ไม่มี session แต่มี task เป็น `planner` ไม่มีทั้งคู่เป็น `limits_check`), source (gateway = Gateway นับเอง / sdk = จาก message ของ Agent SDK), provider, model, input, cache\_write\_5m, cache\_write\_1h, cache\_read, output, web\_searches, cost\_usd (โหมด subscription = ราคาเทียบ API), created\_at |
 | plan\_limits | window (five\_hour/seven\_day/seven\_day\_opus/seven\_day\_sonnet), status, utilization, resets\_at, updated\_at จาก rate\_limit\_event ล่าสุด (โหมด subscription) |
 | `workspaces` | id, name, summary, tree\_hash, updated\_at |
 | `settings` | key, value\_json |
 
-ใช้ Drizzle migrations ตั้งแต่ P0 และรันอัตโนมัติตอน start ส่วน migration 0001 (P1) เพิ่ม `sessions.config_json` และ `usage.source` และ 0002 (P2) เพิ่ม field ของ Planner ใน `tasks`
+ใช้ Drizzle migrations ตั้งแต่ P0 และรันอัตโนมัติตอน start ส่วน migration 0001 (P1) เพิ่ม `sessions.config_json` และ `usage.source` 0002 (P2) เพิ่ม field ของ Planner ใน `tasks` และ 0003 (P2) เพิ่ม `usage.kind`
 
 ### Browser ↔ app
 
@@ -606,8 +619,8 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `POST /api/tasks` | สร้าง task แล้วเริ่ม Planner หรือข้าม body `{ request, workspaceId, budgetUsd?, skipPlanner?, plannerEffort?, agent? }` (`agent` ต้องมีเมื่อ `skipPlanner` และใช้ได้เฉพาะตอนนั้น ไม่ใส่ `skipPlanner` = ใช้ Planner) ตอบ `{ taskId, sessionId }` ซึ่ง `sessionId` เป็น null เมื่อใช้ Planner |
 | `GET /api/tasks`, `GET /api/tasks/:id` | รายการ (มี `plannerState`) / รายละเอียด + session tree + usage + `planner` (state, model, effort, startedAt, error, costUsd) + `plans` (ทุก version ใหม่สุดก่อน แต่ละอันมีแผน, การแก้, คำเตือน, ข้อความที่ส่งแล้วได้แผนนี้, costUsd, durationMs และ cacheHitRate จากแถว `usage` ในช่วงเวลาของร่างนั้น) + ตัวเลขที่การ์ดใช้ตรวจการแก้ inline |
 | `POST /api/tasks/:id/stop`, `POST /api/tasks/:id/done` | หยุด (ระหว่างร่าง interrupt Planner) / ปิด task |
-| `POST /api/tasks/:id/cancel` | ยกเลิก task ที่ยัง `planning` รวมระหว่างร่าง (ดู "Planner") |
-| `POST /api/tasks/:id/planner/retry` | ร่างใหม่หลังร่างที่ถูกหยุดหรือล้ม (รวม revise) โดยส่งข้อความที่ยังไม่ได้คำตอบซ้ำ (ดู "ลองใหม่" ใน "Planner") ตอบ 202 |
+| `POST /api/tasks/:id/cancel` | ยกเลิก task ที่ยัง `planning` รวมระหว่างร่าง (ดู "Planner") ตอบ 409 `not_planning` เมื่อ task ไม่ได้วางแผนแล้ว |
+| `POST /api/tasks/:id/planner/retry` | ร่างใหม่หลังร่างที่ถูกหยุดหรือล้ม (รวม revise) โดยส่งข้อความที่ยังไม่ได้คำตอบซ้ำ (ดู "ลองใหม่" ใน "Planner") ตอบ 202 ตอบ 409 `planner_busy` ระหว่างร่าง, `nothing_to_retry` เมื่อร่างล่าสุดไม่ได้หยุดหรือล้ม และ `not_planning` หลัง Confirm หรือ Cancel |
 | `POST /api/tasks/:id/planner/revise` | body `{ feedback }` ส่งข้อความถึง Planner เมื่อยังไม่มีแผนรออยู่ (ร่างแรกถูกหยุดหรือล้ม) ตอบ 202 ตอบ 409 `planner_busy` ระหว่างร่าง และ 409 `plan_proposed` เมื่อมีแผนรออยู่ |
 | `POST /api/plans/:id/revise` | body `{ feedback?, answers?, edited? }` ต้องมี feedback หรือ answers ตอบ 202 แล้ว version ใหม่มาทาง `plan.updated` ตอบ 409 `plan_superseded` เมื่อไม่ใช่แผน `proposed` ปัจจุบัน และ 409 `planner_busy` ระหว่างร่าง |
 | `POST /api/plans/:id/approve` | body `{ edited? }` (แผนที่แก้ในการ์ด) ตอบ `{ sessionId }` ของ main ตอบ 409 สองแบบเดียวกับ revise และ 400 `plan_invalid` พร้อมรายการ error ใน `error.details` |
@@ -640,11 +653,16 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 
 - **cwd**: app ประกอบจาก `workspacesDir` ใน `runner.hello` ส่วน runner รับเฉพาะโฟลเดอร์จริงที่อยู่ใต้ `workspacesDir` โดยตรงและไม่ใช่ symlink ถ้าไม่ผ่านตอบ `INVALID_PARAMS` และไม่เปิด process
 - **`workspace.scan`** ตอบ path ของไฟล์เรียงตามลำดับ ไม่เกิน 2,000 ไฟล์ (เกินแล้ว `truncated`) ข้าม `.git`, `node_modules` และ `.harness` ทุกระดับ และไม่ตาม symlink
-  - รายการคือสิ่งที่ git เห็นใน workspace (ตัดสินใจ 2026-12-11 เพื่อไม่ให้ `dist`, `.venv` และโฟลเดอร์ที่ ignore อื่นกิน 300 path ของ Planner และจำนวนไฟล์ต่อโฟลเดอร์): `git ls-files --cached --others --exclude-standard` ลบไฟล์ที่ track แต่ลบไปแล้ว จึงได้ไฟล์ที่ track (แม้ถูก ignore) และไฟล์ที่ไม่ track ที่ `.gitignore` ทุกระดับ, `.git/info/exclude` และ global excludes ไม่ ignore
-  - repository ที่ยังไม่มี commit ก็ได้ไฟล์ครบ เพราะไฟล์ที่ไม่ track มาจาก `--others`
-  - git ไม่หา repository เหนือโฟลเดอร์ workspace (`GIT_CEILING_DIRECTORIES`), ไฟล์เป็นของโฟลเดอร์ workspace เสมอ (`GIT_WORK_TREE` เพราะ config ของ repo ตั้ง `core.worktree` ไปโฟลเดอร์อื่นได้ และ `-c core.worktree` ทับค่านั้นไม่ได้ วัดแล้ว) และไม่รันโปรแกรมที่ config ของ repo ตั้งเป็น `core.fsmonitor` (`-c core.fsmonitor=false`) ทั้งสามมี test
-  - `-c safe.directory=<โฟลเดอร์>` เพราะ bind mount อาจเป็นของ user อื่นที่ไม่ใช่ 1000:1000 วัดแล้วกับ git 2.39.5 ใน image ของ runner: ไม่มี flag นี้ git ตอบ exit 128 "detected dubious ownership" มีแล้วได้รายการ
-  - ถ้า git ตอบไม่ได้ (ไม่ใช่ repository, git ปฏิเสธ repository หรือไม่มี git) runner ไล่โฟลเดอร์แบบเดิม รายการจึงไม่ว่างเพราะ git ปฏิเสธ (มี test ทั้งตอน git ปฏิเสธจริงและตอนไม่มี git) ปกติ workspace เป็น repository เสมอ เพราะ `workspace.create` รัน `git init`
+  - รายการคือสิ่งที่ git เห็นใน workspace (ตัดสินใจ 2026-12-11 เพื่อไม่ให้ `dist`, `.venv` และโฟลเดอร์ที่ ignore อื่นกิน 300 path ของ Planner และจำนวนไฟล์ต่อโฟลเดอร์): `git ls-files --cached --others --exclude-standard` ลบไฟล์ที่ track แต่ลบไปแล้ว (`--deleted`) จึงได้ไฟล์ที่ track (แม้ถูก ignore) และไฟล์ที่ไม่ track ที่ `.gitignore` ทุกระดับและ `.git/info/exclude` ไม่ ignore repository ที่ยังไม่มี commit ก็ได้ไฟล์ครบ เพราะไฟล์ที่ไม่ track มาจาก `--others`
+  - ใช้ git เฉพาะเมื่อ `.git` เป็นโฟลเดอร์จริง ถ้าเป็นไฟล์ `gitdir:` หรือ symlink ไล่โฟลเดอร์แทน เพราะสองแบบนั้นชี้ไป repository อื่นได้ (วัดแล้ว: ไฟล์ `gitdir:` ทำให้ `ls-files` แสดงชื่อไฟล์ใน index ของ repository อื่นที่ตั้ง skip-worktree ไว้)
+  - config ของ repo เป็นของ agent เขียนได้ และ git อ่านมันเสมอ (`GIT_DIR` ที่ตั้งเองข้ามการเช็คเจ้าของ วัดแล้วกับ git 2.39.5 ใน image ของ runner และ 2.53) runner จึงรัน `git -c safe.directory=<โฟลเดอร์> -c core.fsmonitor=false -C <โฟลเดอร์> ls-files -z …` ด้วย env:
+    - `GIT_DIR=<โฟลเดอร์>/.git` และ `GIT_WORK_TREE=<โฟลเดอร์>`: ไม่หา repository เอง และไฟล์เป็นของ workspace เสมอแม้ config ตั้ง `core.worktree` ไปที่อื่น (`-c core.worktree` ทับค่านั้นไม่ได้ env ทับได้ วัดแล้ว)
+    - `GIT_CONFIG_NOSYSTEM=1` และ `GIT_CONFIG_GLOBAL=/dev/null`: ไม่อ่าน config ของระบบหรือของ user และ `GIT_OPTIONAL_LOCKS=0`: ไม่เขียน index
+    - `-c core.fsmonitor=false`: setting เดียวที่ทำให้ `ls-files` รันโปรแกรม (วัดแล้ว: git รันโปรแกรมนั้นถ้าไม่มี flag นี้)
+    - `safe.directory` ยังส่งไว้สำหรับ git รุ่นที่เช็คเจ้าของแม้ตั้ง `GIT_DIR` เพราะ bind mount อาจเป็นของ user อื่นที่ไม่ใช่ 1000:1000
+    - ทุกข้อมี test รวม script `core.fsmonitor` ที่เขียน marker ซึ่งต้องไม่เกิด
+  - ถ้า git ตอบไม่ได้ (ไม่ใช่ repository, git ปฏิเสธ repository หรือไม่มี git) หรือ `.git` ไม่ใช่โฟลเดอร์จริง runner ไล่โฟลเดอร์ทุกไฟล์ (ข้าม `.git`, `node_modules` และ `.harness`) รายการจึงไม่ว่างเพราะ git ปฏิเสธ (มี test) ปกติ workspace เป็น repository เสมอ เพราะ `workspace.create` รัน `git init`
+  - Planner ไม่ได้รายการทั้งหมด: input ของ Planner ตัดเหลือ 300 path ที่ตื้นที่สุด พร้อม "…and N more" และจำนวนไฟล์ของแต่ละโฟลเดอร์ชั้นบนสุด (ดู "วางแผน" ข้อ 3)
   - `treeHash` คือ SHA-256 ของ path ทั้งหมดรวมที่เกิน 2,000 จึงเปลี่ยนเมื่อเพิ่ม ลบ หรือเปลี่ยนชื่อไฟล์ ไม่ใช่เมื่อแก้เนื้อหา app เก็บไว้ใน `workspaces.tree_hash` ทุกครั้งที่ scan
   - ตอบ `claudeMd` (ไม่เกิน 64 KB เกินแล้ว `claudeMdTruncated`) ด้วย เพราะ app ไม่ได้ mount `workspaces/` ถ้า `CLAUDE.md` ไม่ใช่ไฟล์ธรรมดา เช่น symlink ได้ null
 - **`session.send`** ถึง session ที่ปิดแล้วตอบ error `SESSION_NOT_LIVE` แล้ว app จะ resume ให้
@@ -684,7 +702,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 **อายุของ token** (ตัดสินใจ 2026-12-10 ทำใน P2 step 4 ส่วนของ session เป็นการแก้ของ P1 ซึ่ง token ของ session ยังใช้ได้หลัง session จบ):
 
 - **session**: token ใหม่ทุกครั้งที่เริ่มหรือ resume ผ่าน Gateway เก็บ SHA-256 ใน `sessions.token_hash` ล้างเมื่อ process ของ session จบ (`session.ended` ทุก reason) และที่ `runner.hello` สำหรับ session ที่ runner ไม่ได้ list Gateway รับ token เฉพาะเมื่อ session ทำงานอยู่ คือ status `running`, `waiting` หรือ `idle` ที่ process ยังเปิดอยู่ (กำลังทำงาน รอการ์ด หรือว่างระหว่าง turn ก่อน idle timeout) status อื่น (`interrupted`, `error`, `done`, `limited`, `queued`) ได้ 403 `permission_error` เช่นหลังกด Stop ซึ่ง process อาจยังเปิดอยู่
-- **Planner**: token ใหม่ทุกครั้งที่ process ของ Planner เริ่ม เก็บ SHA-256 ใน `tasks.planner_token_hash` ล้างเมื่อ process จบ, ตอน Confirm, ตอน Cancel และที่ `runner.hello` สำหรับ Planner ที่ runner ไม่ได้ list Gateway หา token นี้เมื่อไม่เจอ session และรับเฉพาะเมื่อ task ยัง `planning` นอกนั้นได้ 403 `permission_error`
+- **Planner**: token ใหม่ทุกครั้งที่ process ของ Planner เริ่ม เก็บ SHA-256 ใน `tasks.planner_token_hash` ล้างเมื่อ process จบ, ตอน Confirm, ตอน Cancel และที่ `runner.hello` สำหรับ Planner ที่ runner ไม่ได้ list Gateway หา token นี้เมื่อไม่เจอ session และรับเฉพาะเมื่อ task ยัง `planning` นอกนั้นได้ 403 `permission_error` หลัง Confirm และ Cancel token ถูกล้างแล้ว call ที่ยังค้างจึงได้ 401 ซึ่งไม่ทำให้ health ของ Claude เป็นสีแดง (ดู "Planner" โหมด subscription)
 - **ทุกทางที่เปิด process ใหม่ออก token ใหม่และเก็บ hash ก่อน `session.start`** ไม่อย่างนั้น call แรกหลัง resume ได้ 403 หรือ 401 session: เริ่มครั้งแรก, ข้อความที่ resume หลัง idle timeout, ปุ่ม Resume, ทำต่อเองหลัง limit reset และเปิดใหม่เพราะเปลี่ยนโหมด auth Planner: ร่างแรก, revise หลัง idle timeout, ลองใหม่ และร่างที่เล่นซ้ำจาก `planner_turns` มี test ทุกทาง
 - "process ยังเปิดอยู่" คือ token ยังไม่ถูกล้าง Gateway จึงเช็คแค่ hash กับ status ใน database: token ที่หาเจอเป็นของ process ที่เปิดอยู่เสมอ `session.ended` ล้าง token เฉพาะของ session ที่ app ถือว่าเปิดอยู่ เพราะ runner รายงานการจบของ process เก่าก่อนตอบ `session.start` ของ process ใหม่ (ทั้งตอน `session.close` และตอนรอ process ที่กำลังปิดเพราะ idle timeout) รายงานนั้นจึงไม่ล้าง token ใหม่ และ `session.start` ที่ไม่สำเร็จก็ล้าง token ด้วย
 - token ที่หาไม่เจอได้ 401 `authentication_error` เหมือนเดิม การปฏิเสธเพราะ token ทุกแบบใส่ `x-should-retry: false` เพื่อให้ Claude Code จบ turn ทันทีแทนที่จะลองซ้ำ และทุกครั้งที่ Gateway ตอบ 403 ให้ token ที่หาเจอ (รวม 403 ของโหมด subscription ในข้อ 2) app เขียน warning ลง log พร้อม session หรือ task และเหตุผล

@@ -101,13 +101,15 @@ describe('a planning task', () => {
     expect((await detail(id)).planner).toMatchObject({ state: 'failed', error: null });
   });
 
-  it('charges the usage without a session to the Planner', async () => {
+  it("charges the Planner's usage rows to the Planner, not other rows without a session", async () => {
     const id = planningTask();
-    h.ctx.db.insert(usage).values({ taskId: id, sessionId: null, source: 'sdk', provider: 'anthropic', model: 'claude-opus-5-5', costUsd: 0.25 }).run();
-    h.ctx.db.insert(usage).values({ taskId: id, sessionId: null, source: 'sdk', provider: 'anthropic', model: 'claude-opus-5-5', costUsd: 0.5 }).run();
+    h.ctx.db.insert(usage).values({ taskId: id, sessionId: null, kind: 'planner', source: 'sdk', provider: 'anthropic', model: 'claude-opus-5-5', costUsd: 0.25 }).run();
+    h.ctx.db.insert(usage).values({ taskId: id, sessionId: null, kind: 'planner', source: 'sdk', provider: 'anthropic', model: 'claude-opus-5-5', costUsd: 0.5 }).run();
+    // A local job (P4) that names the task: the task's cost, not the Planner's.
+    h.ctx.db.insert(usage).values({ taskId: id, sessionId: null, kind: 'local_job', source: 'gateway', provider: 'ollama', model: 'ollama:x', costUsd: 0.125 }).run();
     const d = await detail(id);
     expect(d.planner.costUsd).toBeCloseTo(0.75, 10);
-    expect(d.costUsd).toBeCloseTo(0.75, 10);
+    expect(d.costUsd).toBeCloseTo(0.875, 10);
   });
 
   it('is stopped, cancelled or approved as the task moves on', async () => {
