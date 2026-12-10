@@ -70,7 +70,7 @@ Claude มี 2 โหมด auth เลือกได้ใน Settings: **sub
 | Task | งานหนึ่งชิ้นที่เริ่มจาก New task มีแผนหนึ่งชุดและ session หลายตัว | `tasks` |
 | Agent | บทบาทที่ใช้ซ้ำได้: instruction, model, effort, tools, สิทธิ์, budget | `agents/<name>/AGENT.md` |
 | Workspace | โฟลเดอร์งานที่ agent แก้ได้ มี `CLAUDE.md` ของโปรเจกต์ได้ | `workspaces/<name>/` |
-| Planner conversation | chat ที่คุยแค่เรื่องแผน เป็น query() ของ Agent SDK ใน runner ที่ไม่มี tool revise ด้วย resume | `planner_turns` |
+| Planner conversation | chat ที่คุยแค่เรื่องแผน เป็น query() ของ Agent SDK ใน runner ที่ไม่มี built-in tool (session `planner-<task id>` ซึ่งไม่มีแถวใน `sessions`) revise ด้วย resume | `planner_turns` + transcript ใน `sessions/planner-<task id>/` |
 | Plan | JSON ที่ Planner ส่งกลับ มี version | `plans` |
 | Session | Agent SDK session หนึ่งตัว บทบาท `main` หรือ `worker` | `sessions` + transcript ใน `sessions/<session id>/` |
 | Mailbox | ข้อความระหว่าง session: brief, instruction, report, question, answer | `mailbox` |
@@ -142,12 +142,21 @@ Agent เริ่มต้น:
 
 - **โฟลเดอร์ของตัวเอง**: agent เปิดผลลัพธ์ของ tool ที่ยาวเกินและเขียนไฟล์แผนของ plan mode ได้โดยไม่ถาม
 - **โฟลเดอร์ของ session อื่น**: `dontAsk` ปฏิเสธเอง ใน mode อื่น app ปฏิเสธ `permission.request` ทันทีโดยไม่มีการ์ด ทั้ง path ตรง, `..`, symlink และ `Glob` หรือ `Grep` ที่เริ่มจากโฟลเดอร์ที่อยู่เหนือขึ้นไป ส่วน Bash ปฏิเสธเมื่อ CLI บอก path (`blockedPath`) หรือคำสั่งมีโฟลเดอร์ของ session อื่นอยู่ตรงๆ
+- **โฟลเดอร์ของ Planner** (`/sessions/planner-<task id>`, ตั้งแต่ P2): มีคำขอของ task, agent catalog และแผนทุก version Planner ใช้คนเดียว app ถือเป็นโฟลเดอร์ของ session อื่นสำหรับทุก session: tool ที่ใช้ไฟล์ถูกปฏิเสธด้วยกติกาเดิม และ Bash ที่มี `/sessions/planner-<task id>` อยู่ตรงๆ ถูกปฏิเสธเหมือน `/sessions/<session id>`
 - **memory ปิดทุก session** (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`): ไม่มีอะไรข้าม session ตามหลัก session isolation
 - app รู้ที่อยู่ของโฟลเดอร์จาก `sessionsDir` ใน `runner.hello` จึงใช้ได้ทั้งใน Docker และตอน dev
 
 ### Plan
 
-Planner ตอบผ่าน `output_config.format` (JSON schema) ซึ่งเป็น GA และใช้กับ Opus 5.5 ได้ ส่วน forced `tool_choice` ใช้ไม่ได้เพราะ Opus 5.5 ตอบ 400 ([tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use)) ทุก field เป็น required และทุก object ตั้ง `additionalProperties: false` ตามข้อจำกัดของ [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+Planner ได้ Plan schema ผ่าน option `outputFormat` (`{ type: "json_schema", schema }`) ของ SDK ซึ่ง SDK ไม่ได้เรียก API เอง แต่ส่งต่อให้ Claude Code เป็น `--json-schema` จากการอ่าน CLI 2.1.337 (ยังไม่ได้วัด):
+
+- CLI เพิ่ม tool ชื่อ `StructuredOutput` แล้วจบ turn ด้วย `result.structured_output` หรือด้วย subtype `error_max_structured_output_retries`
+- CLI เปลี่ยน forced `tool_choice` เป็น `auto` เมื่อเปิด thinking หรือเมื่อ model ไม่รับ forced choice ซึ่ง Opus 5.5 ไม่รับ (ตอบ 400, [tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use))
+- CLI รู้จัก `output_config.format` (structured outputs ของ API ซึ่งเป็น GA) ด้วย และมีรายชื่อ model ที่ไม่รับมัน
+
+สิ่งที่ CLI ส่งให้ Opus 5.5 ที่ `xhigh` จริง P2 step 1 วัดด้วย contract test แล้วเขียนลงตาราง "ความต่างของ SDK" ถ้า CLI บังคับ `tool_choice` กับ Opus หรือ tool ใช้กับ `tools: []` ไม่ได้ ต้องหยุดถามก่อนทำต่อ
+
+Schema สร้างจาก Zod `Plan` ด้วย `z.toJSONSchema()` ทุก field เป็น required และทุก object ตั้ง `additionalProperties: false` ตามข้อจำกัดของ [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) และมี test ตรวจทั้งสองข้อ
 
 ```ts
 type Effort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -163,12 +172,27 @@ type Plan = {
   questions: {                        // [] เมื่อไม่มีคำถาม
     header: string; question: string; multi_select: boolean;
     options: { label: string; description: string }[];
+    assumed: string;                  // label ของตัวเลือกที่แผนนี้ใช้ถ้าไม่ตอบ
   }[];
   assumptions: string[];
 };
 ```
 
-Harness ตรวจซ้ำหลังได้แผน: agent มีจริงและ role ตรง, model อยู่ใน `models.yaml`, key ไม่ซ้ำ, `depends_on` ชี้ key ที่มีและไม่วน, จำนวน worker ≤ ค่าสูงสุด, budget รวม ≤ cap ของ task ถ้าไม่ผ่านจะส่ง error กลับให้ Planner แก้ 1 ครั้ง ครั้งที่สองไม่ผ่านจะโชว์แผนพร้อมคำเตือนให้ user แก้เอง
+**จนถึง P3 มีแต่แผน single** (ตัดสินใจ 2026-12-10): input ของ Planner บอกว่ายังไม่มี orchestration และ Planner ตอบด้วย schema รุ่น P2 ที่ใส่ worker ไม่ได้ กติกานี้จึงไม่พึ่งการส่ง error กลับ P2 step 1 เลือกรูปแบบจากผลที่วัด:
+
+- ใช้ `maxItems: 0` ที่ `workers` ถ้า Claude Code ส่ง schema ใน tool ธรรมดา (ที่ API ไม่ได้บังคับ) ส่ง `maxItems: 0` ไปตามเดิม และปฏิเสธคำตอบที่มี worker เอง
+- ไม่อย่างนั้น `mode` เป็น `const: "single"` และไม่มี field `workers` แล้ว app เติม `workers: []` ก่อนเข้า Zod เอกสาร API บอกว่า structured outputs รองรับ `const` แต่ไม่รองรับ "complex array constraints" และ API ปลอมบอกไม่ได้ว่า API จริงทำอะไรกับ `maxItems`
+- ผลที่วัดบอก P3 ด้วยว่าใส่ `workers.max_per_plan` ใน schema ได้หรือไม่
+- การตรวจหลังได้แผนยังจำกัด worker ไว้ที่ 0 และ Confirm ไม่รับแผนที่มี worker ส่วนแถว worker ในการ์ด (auto/manual, depends\_on, brief) ทำและ test ด้วยแผนตัวอย่าง P3 ยกเลิกข้อจำกัดนี้
+
+**`assumed`**: label ของตัวเลือกที่แผนใช้อยู่แล้วถ้า user ไม่ตอบ ตรวจแบบอ่อน: ถ้าไม่ตรงกับ label ใดของคำถามนั้นทุกตัวอักษร การ์ดไม่แสดงบรรทัด "ถ้าไม่ตอบ แผนนี้ใช้ …" ของคำถามนั้น และ app เขียน warning ลง log ไม่นับเป็น error ของการตรวจ จึงไม่ส่งกลับให้ Planner และไม่กัน Confirm field นี้ต้องมีใน schema เพราะ structured outputs ต้องการทุก field
+
+Harness ตรวจซ้ำหลังได้แผนด้วย Zod (`Plan`) แล้ว `validatePlan()` เทียบกับ agent ที่มีอยู่ตอนนั้น, model ใน `models.yaml`, จำนวน worker สูงสุด (0 ใน P2) และ cap ของ task: agent มีจริงและ role ตรง, model อยู่ใน `models.yaml`, key ไม่ซ้ำ, `depends_on` ชี้ key ที่มีและไม่วน, จำนวน worker ≤ ค่าสูงสุด, budget รวม ≤ cap ของ task
+
+- ไม่ผ่าน: ส่ง error กลับให้ Planner แก้ 1 ครั้ง ครั้งที่สองไม่ผ่านเก็บแผนพร้อมคำเตือนให้ user แก้เอง ถ้าคำตอบครั้งที่สอง parse ไม่ได้ ร่างนั้นล้มด้วย error `no_plan`
+- title ที่ยาวเกิน 60 ตัวอักษรถูกตัดที่ 60 ไม่นับเป็น error
+- คำเตือนคิดใหม่ทุกครั้งที่อ่านแผน จึงตามการแก้ในการ์ดไปด้วย
+- Confirm ไม่รับแผนที่ยังมี error: ตอบ 400 `plan_invalid` พร้อมรายการ
 
 Report ที่ worker ส่งกลับผ่าน `submit_report`:
 
@@ -187,13 +211,90 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 
 ### วางแผน
 
-1. **New task**: พิมพ์งาน เลือก workspace ตั้ง budget ของงาน เลือก Planner effort (xhigh หรือ high) แนบไฟล์ได้ (ไฟล์ไปอยู่ที่ `workspaces/<ws>/.harness/uploads/`)
-2. **Plan**: runner เปิด `query()` แยกสำหรับ Planner ด้วย `claude-opus-5-5`, effort ตาม `planner_effort` ของงาน, `outputFormat` = Plan schema และไม่มี built-in tools ใช้ auth เดียวกับ session อื่น จึงนับเข้า limit ของ plan ในโหมด subscription
-3. **Input ของ Planner** เรียงคงที่เพื่อให้ cache: system prompt → agent catalog (name, description, role, model, tools) → models → limits จาก Settings → workspace summary → task
-4. **Plan card**: ระหว่างรอขึ้น "Planning… mm:ss" ได้แผนแล้วแสดงสรุปไทย, prompt, ตาราง session และคำถาม
-5. **ปรับเล็ก**: แก้ prompt/brief inline, เปลี่ยน model/effort/budget, สลับ auto/manual ทำได้ในการ์ดเลยโดยไม่เรียก Planner
-6. **Revise**: กด แก้แผน แล้วพิมพ์ หรือเลือกคำตอบแล้วกด ส่งคำตอบให้ Planner ข้อความจะต่อท้าย planner conversation (prefix เดิม cache hit) ได้ version ใหม่ อันเก่าเป็น superseded
-7. **Confirm**: บันทึกแผนที่แก้แล้วเป็น approved แล้วเริ่มรัน ถ้าติ๊ก "ข้าม Planner" ตอน New task จะได้แผน single จาก agent ที่เลือกทันที เก็บเป็นแผน version 1 ที่ approved แล้ว ชื่องานคือบรรทัดแรกของคำขอ ไม่เกิน 60 ตัวอักษร จนกว่า P4 จะให้ local model ตั้งชื่อ
+1. **New task**: พิมพ์งาน เลือก workspace ตั้ง budget ของงาน แล้วเลือก Planner effort (xhigh หรือ high) หรือเปิดสวิตช์ "ข้าม Planner" แล้วเลือก agent (ค่าเริ่มต้นของสวิตช์มาจาก `planner.skip_by_default`) แนบไฟล์ได้ (ไฟล์ไปอยู่ที่ `workspaces/<ws>/.harness/uploads/` ยังไม่มี phase ไหนทำ)
+2. **Plan**: task เป็น `planning` app เขียนแถวแรกของ `planner_turns` แล้วให้ runner เปิด session ของ Planner (ดู "Planner") ด้วย model และ effort ที่ task เก็บไว้, `outputFormat` = Plan schema และไม่มี built-in tools ใช้ auth เดียวกับ session อื่น จึงนับเข้า limit ของ plan ในโหมด subscription
+3. **Input ของ Planner**: ข้อความแรกเรียงและเขียนเหมือนเดิมทุกครั้ง ไม่มีเวลาหรือค่าสุ่ม เพื่อให้ cache: system prompt → agent catalog (agent ที่ผ่าน validate เรียงตามชื่อ: name, description, role, model, effort, tools) → models (ตามลำดับใน `models.yaml`) → limits (budget ของ task, session พร้อมกัน, writer 1 ตัวต่อ workspace และจนถึง P3 "orchestration is not available yet: use mode single") → file tree ของ workspace (ไม่เกิน 300 path ถ้าเกินเขียน "…and N more" และจำนวนไฟล์ของแต่ละโฟลเดอร์ชั้นบนสุด จนกว่า P4 จะมี summary) → task
+4. **Plan card**: ระหว่างรอขึ้น "กำลังร่างแผน… mm:ss" กับปุ่ม Stop ได้แผนแล้วแสดงสรุปไทย, prompt, ตาราง session และคำถาม (ดู "Plan card") ชื่องานเป็นบรรทัดแรกของคำขอ ตัดที่ 80 ตัวอักษร จนกว่าแผนแรกจะมา แล้วตาม `title` ของแผนล่าสุดระหว่างวางแผน ตอน Confirm ชื่องานมาจากแผนที่อนุมัติ รวม title ที่แก้ในการ์ด
+5. **ปรับเล็ก**: แก้ prompt/brief inline, เปลี่ยน model/effort/budget, สลับ auto/manual ทำได้ในการ์ดเลยโดยไม่เรียก Planner การแก้อยู่ใน browser จนกว่าจะส่งไปกับ Confirm หรือ revise
+6. **Revise**: กด แก้แผน แล้วพิมพ์ หรือเลือกคำตอบแล้วกด ส่งคำตอบให้ Planner ข้อความจะต่อท้าย planner conversation (resume session เดิม prefix เดิม cache hit) ได้ version ใหม่ อันเก่าเป็น superseded
+   - ข้อความ revise หนึ่งข้อความมี feedback, คำตอบ ("question → answer"), การแก้ในการ์ดที่ทำก่อน revise ("you changed main.model from … to …; keep these") และ error ของการตรวจเมื่อ harness ส่งกลับ 1 ครั้ง
+   - ทุกข้อความที่ส่งถึง Planner และทุกแผนที่ได้กลับเป็นแถวใน `planner_turns`
+7. **Confirm**: บันทึกแผนที่แก้แล้วเป็น approved แล้วเริ่มรัน (ดู "Planner") ถ้าเปิด "ข้าม Planner" ตอน New task จะได้แผน single จาก agent ที่เลือกทันที เก็บเป็นแผน version 1 ที่ approved แล้ว ชื่องานคือบรรทัดแรกของคำขอ ไม่เกิน 60 ตัวอักษร จนกว่า P4 จะให้ local model ตั้งชื่อ
+
+### Planner
+
+ตัดสินใจ 2026-12-10 ตอนวางแผน P2
+
+**ที่รัน**: Planner เป็น session หนึ่งของ runner แต่ไม่มีแถวใน `sessions` ดังนั้น `usage.session_id` ของ Planner จึงว่าง
+
+- id คือ `planner-<task id>` และใช้โฟลเดอร์ `/sessions/planner-<task id>` (ดู "โฟลเดอร์ของ session")
+- runner ใช้ SessionService เดิม field ใหม่มีแค่ `SessionConfig.outputFormat` จึงได้สิ่งที่ session มีอยู่แล้ว: event ที่ buffer ไว้ข้ามการต่อใหม่, idle timeout, interrupt และ resume
+- app ส่ง traffic จาก runner (`session.event`, `session.ended`, `runner.hello`, `permission.*`) ของ id ที่ขึ้นต้นด้วย `planner-` ให้ PlannerService ที่เหลือให้ SessionManager เหมือนเดิม ต้องแยกเพราะ SessionManager ปิดทุก id ใน `runner.hello` ที่ไม่มีแถว
+
+**Config**:
+
+- `model`: `tasks.planner_model` ซึ่ง copy จาก `planner.model` ตอนสร้าง task ทุก revise จึงใช้ model และ cache เดียวกัน · `effort`: `tasks.planner_effort`
+- `systemPrompt`: เนื้อหาของ `planner.md` (ดู "Planner system prompt")
+- `tools: []` ส่วน `permissionMode` และ `allowedTools` ตามที่ P2 step 1 วัดว่า tool `StructuredOutput` ต้องการ
+- `maxTurns: 3`, `mcpServers: {}`, `settingSources: []` (runner ตั้งให้อยู่แล้ว)
+- `cwd`: โฟลเดอร์ workspace ของ task เพราะ runner รับเฉพาะโฟลเดอร์ workspace ตรงนี้ ไม่มี tool และไม่มี setting source จึงไม่มีอะไรถูกอ่านจากโฟลเดอร์นั้น
+- auth คิดแบบเดียวกับ session อื่นของ Claude
+
+**Revise และ resume**: revise resume SDK session เดิม (`tasks.planner_sdk_session_id`) process เปิดอยู่จนครบ idle timeout และถูกปิดตอน Confirm หรือ Cancel
+
+- transcript อยู่ใน `CLAUDE_CONFIG_DIR=/sessions/planner-<task id>` ใน bind mount `./sessions` จึงอยู่รอดเมื่อ container ของ runner restart
+- ถ้า resume ล้ม (โฟลเดอร์ถูกลบ หรืออ่าน transcript ไม่ได้) PlannerService เริ่ม SDK session ใหม่ที่มีข้อความเดียว: บทสนทนาทั้งหมดจาก `planner_turns` ตามลำดับ ต่อด้วยคำขอใหม่ แล้วเก็บ SDK session id ใหม่ ร่างนั้นอ่านจาก cache ไม่ได้ P1 ไม่มีส่วนที่จัดการ resume ที่ล้ม P2 step 1 จึงบันทึกว่าหน้าตาเป็นอย่างไร
+- process ที่ถูกปิดไปแล้ว (idle timeout หรือเปลี่ยนโหมด auth) เปิดใหม่ด้วย resume ตอนร่างถัดไป
+
+**สถานะ**: migration 0002 เพิ่มใน `tasks`: `planner_model`, `planner_sdk_session_id`, `planner_token_hash` (unique), `planner_status` (`drafting` | `ready` | `stopped` | `failed` ว่างเมื่อข้าม Planner) และ `planner_error_json` สถานะที่ UI เห็นคิดจากค่าเหล่านี้ สถานะของ task และแผนล่าสุด:
+
+| สถานะ | เมื่อ | ไฟ |
+| --- | --- | --- |
+| `drafting` | กำลังร่าง | เขียว |
+| `waiting` | มีแผนรอยืนยัน | น้ำเงิน |
+| `stopped` | หยุดแล้ว และไม่มีแผนรอยืนยัน | อำพัน |
+| `failed` | ล้ม และไม่มีแผนรอยืนยัน | แดง |
+| `approved` | ยืนยันแล้ว | เทา |
+| `cancelled` | ยกเลิกแล้ว | เทา |
+| `skipped` | ข้าม Planner | เทา |
+
+- **ได้ผลลัพธ์**: parse และตรวจ (ดู "Plan") แล้วเก็บเป็นแผน vN `proposed` หรือส่งกลับ 1 ครั้ง เมื่อเก็บ version ใหม่ อันก่อนหน้าเป็น `superseded` ความล้มเหลวเก็บใน `planner_status` และ `planner_error_json`
+- **revise ที่ล้มหรือถูกหยุด**: แผนก่อนหน้ายัง `proposed` และยืนยันได้ การ์ดแสดงความล้มเหลวเป็นหมายเหตุพร้อมปุ่ม ลองใหม่
+- **restart ระหว่างร่าง**: ที่ `runner.hello` Planner ที่ runner ไม่ได้ list เป็น `stopped` ลองใหม่ส่งข้อความที่ยังไม่ได้คำตอบซ้ำ
+- **ชน limit ของ plan**: error `limited` พร้อมเวลา reset ไม่ลองใหม่เอง ต้องกด ลองใหม่
+
+**Confirm**: เก็บ `edited_json` (เฉพาะเมื่อต่างจากแผน) ตั้งแผนเป็น `approved` และ task เป็น `running` ตั้งชื่องานเป็น `title` ของแผนที่อนุมัติ (รวมที่แก้ในการ์ด ไม่ใช่ของแผนล่าสุดที่เห็น) ปิด Planner และล้าง `tasks.planner_token_hash`
+
+- แล้วเริ่ม main จาก `plan.main`: agent จาก AGENT.md กับ model, effort และ budget ของแผน (budget ไม่เกิน cap ของ task) `buildSnapshot()` รับ model และ effort ที่ override และ provider ตาม model
+- ข้อความแรกของ main คือ prompt ที่อนุมัติ เก็บเป็น `harness.message` ที่มี origin ใหม่ `plan` ซึ่งนับเป็นข้อความของ user Resume หลังเริ่มไม่สำเร็จจึงส่งซ้ำ ใน transcript เขียนว่า "prompt จากแผน vN"
+- **Confirm ระหว่างร่าง** ได้ 409 `planner_busy` เหมือน revise: หยุดร่างก่อนแล้วค่อยยืนยัน การ์ดปิดปุ่ม ยืนยันแผน และ `Ctrl+Enter` ระหว่างร่างและบอกให้หยุดร่างก่อน หลังหยุด แผนก่อนหน้ายัง `proposed` จึงยืนยันได้
+- ยืนยันแผนที่ไม่ใช่แผน `proposed` ปัจจุบัน (version ใหม่เพิ่งมา) ได้ 409 `plan_superseded` และการ์ดแสดง version ใหม่
+- เหตุที่ไม่ "หยุดร่างแล้วยืนยันเลย": Confirm ไม่ควรหยุดอะไรเป็นผลข้างเคียง และควรยืนยันเฉพาะแผนที่ user เห็น ร่างอาจเสร็จระหว่างที่กดกับตอนที่ request ถึง app การปฏิเสธครอบกรณีนี้ด้วย
+
+**Cancel** (บนการ์ดแผนหรือการ์ด error): `POST /api/tasks/:id/cancel` ใช้ได้เฉพาะตอน task ยัง `planning` รวมระหว่างร่าง: interrupt และปิด Planner ล้าง `tasks.planner_token_hash` แผน `proposed` เป็น `cancelled` และ task เป็น `cancelled` ผลลัพธ์ที่มาทีหลังถูกทิ้ง แต่ usage ยังถูกบันทึก
+
+**Stop task** ระหว่างร่าง (ปุ่ม Stop ข้าง "กำลังร่างแผน…" ก็คือปุ่มนี้) interrupt Planner และ Planner เป็น `stopped`
+
+**Session พร้อมกัน**: Planner ไม่นับเข้า `sessions.max_concurrent`
+
+- limit นี้เป็นของคิวใน P3 ที่เริ่ม worker ตอนนี้ยังไม่มีอะไรบังคับ รวมทั้งใน P1
+- Planner ไม่มี tool ไม่แตะ workspace และแผนไม่ควรต้องรองานที่รันอยู่
+- ที่จำกัดไว้: Planner หนึ่งตัวต่อ task ปิดหลัง idle timeout และตอน Confirm กับ Cancel
+- ข้อจำกัด: task ที่วางแผนพร้อมกันต่างมี Claude Code process ของตัวเอง และในโหมด subscription ใช้ limit 5 ชั่วโมงร่วมกัน
+
+**โหมด API key**: Planner ได้ token ของ Gateway เป็นของตัวเอง ใหม่ทุกครั้งที่ process เริ่ม เหมือน session (ดู "อายุของ token" ใน "Model Gateway")
+
+- Gateway เช็ค cap ของ task และของวัน (Planner ไม่มี cap ของ session) และบันทึก usage ที่ `session_id` ว่าง
+- เมื่อถูกปฏิเสธ ร่างนั้นจบด้วย error `budget` ไม่มีการ์ด budget เพราะการ์ดเป็นของ session
+
+**โหมด subscription**:
+
+- usage มาจาก SDK message ของ Planner ผ่าน `UsageTracker` (`source = sdk`, task id และ `session_id` ว่าง) แบบเดียวกับ `LimitRefreshService`
+- `rate_limit_event` อัปเดต limit ของ plan
+- ผล login นับเป็น health ของ Claude
+- `system/init` ที่มี tool อื่นนอกจาก `StructuredOutput` ถูกเขียนลง log และทำให้ health ของ Claude เป็นสีอำพัน เหมือน session
+
+**Cap**: ก่อนทุกร่าง ถ้าถึง cap ของ task (หรือของวันในโหมด API key) ร่างนั้นไม่รันและ error เป็น `budget` ในโหมด subscription ร่างจึงเกิน cap ได้ไม่เกิน 1 ร่าง เหมือน session ที่เกินได้ 1 message ส่วนโหมด API key Gateway เช็คทุก request ด้วย
 
 ### รัน
 
@@ -227,7 +328,11 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 | เกิน budget ของวัน | การ์ดไม่มีปุ่มเพิ่มเงิน ให้ไปเพิ่มใน Settings หรือรอเที่ยงคืน (ดู "การ์ด budget") |
 | เปลี่ยนโหมด auth ระหว่างที่มี session อยู่ | ใช้ค่าปัจจุบันเสมอ (ดู "เปลี่ยนโหมด auth") |
 | runner ต่อ app ไม่ได้ | runner เก็บ event ใน buffer ที่จำกัดขนาด ถ้าเต็มทิ้ง `stream_event` ก่อน แล้วส่งต่อหลัง `runner.hello` |
-| กด Stop task | interrupt ทุก session ล้างคิว ปล่อย lock ข้อความที่ค้างในคิวของ Claude Code ยังได้ turn ของมันหลัง interrupt app จึงปิด session ที่หยุดแล้วทันทีที่เริ่ม turn ใหม่ |
+| กด Stop task | interrupt ทุก session ล้างคิว ปล่อย lock ข้อความที่ค้างในคิวของ Claude Code ยังได้ turn ของมันหลัง interrupt app จึงปิด session ที่หยุดแล้วทันทีที่เริ่ม turn ใหม่ ระหว่างวางแผน interrupt Planner ซึ่งเป็น `stopped` |
+| Planner ร่างไม่สำเร็จ (error, คำตอบ parse ไม่ได้ 2 ครั้ง, ถึง cap, ชน limit ของ plan) | Planner เป็น `failed` พร้อม error (`no_plan`, `budget`, `limited` พร้อมเวลา reset หรือ error อื่น) ถ้ามีแผนก่อนหน้า แผนนั้นยังรอยืนยัน การ์ดแสดงหมายเหตุกับปุ่ม ลองใหม่ ไม่ลองใหม่เอง (ดู "Planner") |
+| restart ระหว่าง Planner ร่าง | Planner ที่ไม่อยู่ใน `runner.hello` เป็น `stopped` กด ลองใหม่ เพื่อส่งข้อความที่ยังไม่ได้คำตอบซ้ำ |
+| resume ของ Planner ไม่สำเร็จ | เริ่ม SDK session ใหม่ที่เล่นบทสนทนาซ้ำจาก `planner_turns` |
+| Confirm หรือ revise ระหว่างร่าง หรือกับแผนที่มี version ใหม่กว่าแล้ว | 409 `planner_busy` หรือ 409 `plan_superseded` ไม่มีอะไรเปลี่ยน (ดู "Planner") |
 
 ### การ์ด approval
 
@@ -275,6 +380,7 @@ session หนึ่งมีการ์ด budget ที่รออยู่�
 
 - **subscription → API key**: สร้าง session token ใหม่ ถ้า session เปิดอยู่ turn ปัจจุบันทำต่อบน plan จนจบ ข้อความถัดไปปิด session แล้ว resume ผ่าน Gateway ถ้าไม่มี API key การ resume ตอบ 400 `api_key_missing` และ session คงสถานะเดิม
 - **API key → subscription**: ล้าง `token_hash` ตอน resume ถ้า session เปิดอยู่ Gateway ตอบ 403 ให้ request ถัดไป การใช้เงินผ่าน API จึงหยุดทันที session แสดง error พร้อมเหตุผล และกด Resume เพื่อทำต่อบน plan
+- **Planner** ทำแบบเดียวกัน: ร่างถัดไปเปิด process ใหม่ด้วยโหมดปัจจุบันแล้ว resume ร่างที่กำลังรันบน plan ทำต่อจนจบ ส่วนร่างที่รันผ่าน Gateway ได้ 403 ที่ request ถัดไปและล้ม กด ลองใหม่ เพื่อร่างต่อบน plan
 
 ### ปิด
 
@@ -352,7 +458,7 @@ UI ออกแบบเป็นแผงควบคุม: ไฟสถาน
 | หน้า | มีอะไร |
 | --- | --- |
 | Task view | rail ซ้าย (งานและไฟสถานะ), session line ด้านบน, transcript เต็มความกว้าง, แถบสถานะเหนือช่องพิมพ์ ไม่มีแผงขวา |
-| New task | ช่องพิมพ์งาน, workspace, budget ของงาน, Planner effort (xhigh หรือ high), แนบไฟล์, ติ๊ก "ข้าม Planner" แล้วเลือก agent |
+| New task | ช่องพิมพ์งาน, workspace, budget ของงาน, Planner effort (xhigh หรือ high พร้อมคำอธิบายสั้นๆ), สวิตช์ "ข้าม Planner" (ค่าเริ่มต้นจาก Settings) ที่แสดงช่องเลือก agent เฉพาะเมื่อเปิด, ปุ่ม "ร่างแผน" หรือ "เริ่มงาน" และรายการ agent ข้างฟอร์ม แนบไฟล์ยังไม่ทำ และค่าร่างแผนเฉลี่ยมาพร้อมหน้า Usage ของ P4 |
 | Agents | รายการ agent, แก้ AGENT.md ใน Monaco พร้อม validate |
 | Workspaces | สร้าง/ลบ, ดู summary, แก้ `CLAUDE.md` |
 | Usage | การใช้ limit 5 ชั่วโมงและรายสัปดาห์, เดือนนี้, กราฟ 14 วัน, แยกตาม model หรือ agent, แยกตามงาน, token ที่อ่านจาก cache, token ของ Ollama |
@@ -361,18 +467,18 @@ UI ออกแบบเป็นแผงควบคุม: ไฟสถาน
 
 **Health ของ Claude**: โหมด subscription ถาม runner ให้รัน `claude auth status` ซึ่งตอบ `authMethod: "oauth_token"` เมื่อมี `CLAUDE_CODE_OAUTH_TOKEN` แต่ไม่ได้ตรวจว่า token ใช้ได้จริง (token ปลอมก็ได้ `loggedIn: true`) UI จึงเขียนว่า "token found; validity is confirmed at the first session" (ภาษาไทยในหน้าจอ: "พบ token จะรู้ว่าใช้ได้จริงเมื่อเริ่ม session แรก") โหมด API key ยิง `GET /v1/models` ด้วย key จริงเพิ่ม ส่วน Ollama ใช้ `GET /api/version` และเตือนเมื่อต่ำกว่า 0.14.0 ตั้งแต่ P1 เมื่อ session จริงล้มด้วย auth error ให้ health ของ Claude เป็นสีแดงจนกว่าจะมี session ที่สำเร็จครั้งถัดไป
 
-**Tool นอกรายการ**: ทุก turn app เทียบ `tools` ใน `system/init` กับรายชื่อที่ส่งไปและ MCP server ของ session ถ้ามี tool อื่น app เขียน warning ลง log และ health ของ Claude เป็นสีอำพัน (`unexpected_tools` พร้อมชื่อ agent และ tool) จนกว่า agent นั้นจะเริ่ม turn ที่ไม่มี tool นั้น หรือ app restart session ไม่ถูกหยุด
+**Tool นอกรายการ**: ทุก turn app เทียบ `tools` ใน `system/init` กับรายชื่อที่ส่งไปและ MCP server ของ session ถ้ามี tool อื่น app เขียน warning ลง log และ health ของ Claude เป็นสีอำพัน (`unexpected_tools` พร้อมชื่อ agent และ tool) จนกว่า agent นั้นจะเริ่ม turn ที่ไม่มี tool นั้น หรือ app restart session ไม่ถูกหยุด ส่วน Planner ต้องมีแค่ `StructuredOutput`
 
 Task view:
 
 - **Rail ซ้าย**: ปุ่มงานใหม่ งานล่าสุดอยู่บน แต่ละงานมีไฟสถานะและบรรทัดสถานะ ล่างสุดคือ Agents, Usage, Settings, meter ตามโหมด auth (โหมด subscription: การใช้ limit 5 ชั่วโมงและรายสัปดาห์ · โหมด API key: ค่าใช้จ่ายวันนี้เทียบ budget ต่อวัน) และสถานะ Claude กับ Ollama
-- **หัวงาน**: ชื่องาน คำขอแบบย่อ workspace ค่าใช้จ่ายของงานเทียบ budget และปุ่มหยุดงาน
+- **หัวงาน**: ชื่องาน คำขอแบบย่อ workspace ค่าใช้จ่ายของงานเทียบ budget ปุ่มหยุดงาน และปุ่มปิดงานซึ่งซ่อนระหว่างวางแผน
 - **Session line**: แถวบนสุดวาด Planner → main → workers แต่ละ node มีไฟสถานะและบรรทัดสถานะ เส้นประคือยังไม่เริ่ม กด node เพื่อเปิด transcript และรายละเอียดของ session นั้น
 - **Transcript**: ข้อความ stream แบบ real-time, tool call เป็นแถวบรรทัดเดียว (`Read src/auth.ts`, `Bash npm test`) กดเพื่อดู input และ output, แถวมีกรอบ `--line` ตอน hover, focus ด้วยคีย์บอร์ด หรือเปิดอยู่ พื้นเป็น `--track` และกรอบเป็น `--line-strong` (อย่างน้อย 3:1 กับ `--surface`), icon และชื่อ tool เป็นสี `--accent` (ดู "แถว tool และ diff"), จุดสีขึ้นเฉพาะแถวที่รอคุณหรือ error, mailbox (prompt จาก parent, progress, report) เป็นแถวตามเวลา
 - **การ์ด**: Plan, Plan delta, Approval, Question, Budget และ Error ใช้ component เดียวกัน การ์ดที่รอคุณเกาะเหนือช่องพิมพ์จึงเห็นได้จากทุก session ส่วน Plan อยู่กลางหน้าระหว่างวางแผน และ Worker report อยู่ใน transcript ของ parent
-- **ช่องพิมพ์**: ส่งถึง session ที่เลือกใน session line ค่าเริ่มต้นคือ main ส่งถึง session ที่จบแล้วจะ resume session นั้น ระหว่างมีแผนรอยืนยันจะส่งถึง Planner `Enter` ส่ง `Shift+Enter` ขึ้นบรรทัดใหม่ และ `Enter` ระหว่างที่ IME กำลังประกอบคำไม่ส่ง
+- **ช่องพิมพ์**: ส่งถึง session ที่เลือกใน session line ค่าเริ่มต้นคือ main ส่งถึง session ที่จบแล้วจะ resume session นั้น ระหว่างวางแผนส่งถึง Planner เป็น revise `Enter` ส่ง `Shift+Enter` ขึ้นบรรทัดใหม่ และ `Enter` ระหว่างที่ IME กำลังประกอบคำไม่ส่ง
 - **แถบสถานะ**: หนึ่งบรรทัดชิดขวาเหนือช่องพิมพ์ "● session · model · effort · context N%" พร้อมปุ่ม ⋯ (context เป็น "—" จนถึง P4)
-- **รายละเอียด session**: ปุ่ม ⋯ เปิด popover ขึ้นด้านบน ปิดด้วย `Esc` หรือกดข้างนอก มี model กับ effort ในบรรทัดเดียว, context meter (compact ที่ 200K ว่างไว้จนถึง P4), ไฟล์ที่แก้ (diff จาก input ของ Edit/Write ซ่อนเมื่อไม่มี), permission mode, tools (พับเป็น "Tools N ▾") และปุ่มหยุดหรือทำต่อ แถบ budget ขึ้นเมื่อ session ใช้ไปตั้งแต่ 80% ของ budget เท่านั้น ระหว่างวางแผนแถบและ popover เป็นของ Planner และมีประวัติแผน
+- **รายละเอียด session**: ปุ่ม ⋯ เปิด popover ขึ้นด้านบน ปิดด้วย `Esc` หรือกดข้างนอก มี model กับ effort ในบรรทัดเดียว, context meter (compact ที่ 200K ว่างไว้จนถึง P4), ไฟล์ที่แก้ (diff จาก input ของ Edit/Write ซ่อนเมื่อไม่มี), permission mode, tools (พับเป็น "Tools N ▾") และปุ่มหยุดหรือทำต่อ แถบ budget ขึ้นเมื่อ session ใช้ไปตั้งแต่ 80% ของ budget เท่านั้น ระหว่างวางแผนแถบและ popover เป็นของ Planner: model, effort, เวลาที่ร่างล่าสุด, ค่าใช้จ่าย และประวัติแผน
 - **แจ้งเตือน**: badge ที่ title ของ tab และ browser notification เมื่อมีการ์ดรอ หรือ task จบ
 - **Keyboard**: `Ctrl+K` command palette, `Ctrl+Enter` = ปุ่มหลักของสิ่งที่ focus อยู่ (ยืนยันแผนในการ์ด, เริ่มงานในหน้า New task, ส่งข้อความในช่องพิมพ์ซึ่งใช้ `Enter` อย่างเดียวก็ได้) ยกเว้นการ์ด approval ที่เป็น `defaultToNo`
 
@@ -389,28 +495,35 @@ Task view:
 
 | ไฟ | ความหมาย | status |
 | --- | --- | --- |
-| น้ำเงิน กะพริบช้า | ต้องการคุณ: แผนรอยืนยัน, approval, คำถาม, งบหมด | session `waiting`, task `waiting`, task `planning` ที่มีแผนรอยืนยัน |
-| เขียว | ทำงานอยู่ หรือว่างรอ report | session `running`, `idle`, task `running`, `idle` (นอกจากที่อยู่ในแถวอำพันและแดง), `planning` ระหว่างร่าง |
-| อำพัน | ถูกขัดจังหวะ หรือรอ limit ของ plan reset (limited) | session `interrupted`, `limited`, task `idle` ที่ main เป็น `interrupted`, task ที่ main เป็น `limited` |
-| แดง | ผิดพลาด | session `error`, task `idle` ที่ main เป็น `error` |
+| น้ำเงิน กะพริบช้า | ต้องการคุณ: แผนรอยืนยัน, approval, คำถาม, งบหมด | session `waiting`, task `waiting`, task `planning` ที่ Planner เป็น `waiting` |
+| เขียว | ทำงานอยู่ หรือว่างรอ report | session `running`, `idle`, task `running`, `idle` (นอกจากที่อยู่ในแถวอำพันและแดง), task `planning` ที่ Planner เป็น `drafting` |
+| อำพัน | ถูกขัดจังหวะ หรือรอ limit ของ plan reset (limited) | session `interrupted`, `limited`, task `idle` ที่ main เป็น `interrupted`, task ที่ main เป็น `limited`, task `planning` ที่ Planner เป็น `stopped` |
+| แดง | ผิดพลาด | session `error`, task `idle` ที่ main เป็น `error`, task `planning` ที่ Planner เป็น `failed` |
 | วงกลวง | ยังไม่เริ่ม | session `queued` |
-| เทา | เสร็จ | session `done`, task `done`, `cancelled` |
+| เทา | เสร็จ | session `done`, task `done`, `cancelled`, Planner ที่ `approved`, `cancelled` หรือ `skipped` |
+
+node ของ Planner ใน session line ใช้ไฟตามสถานะของ Planner (ดูตารางใน "Planner")
 
 ใน P1 ไฟของ task ที่ไม่มีอะไรทำงานอยู่ตาม main session: แดงเขียนว่า "ผิดพลาด" อำพันเขียนว่า "ถูกขัดจังหวะ" นอกนั้นเขียวเขียนว่า "ว่าง คุยต่อได้" main ที่ `limited` ทำให้ task ยังเป็น `running` เพราะจะทำต่อเอง แต่ไฟเป็นอำพันเหมือนกัน ส่วนผลของ worker ต่อไฟของ task ยังไม่ได้ตัดสินใจ (ดู "Open item" ใน prompt ของ P3)
 
 ### Plan card
 
-การ์ดเรียงจากบนลงล่าง ([ดูภาพ](https://claude.ai/artifact/5mny9CH7vHD8Sj6LXsMM7F)):
+ระหว่างวางแผนการ์ดอยู่กลางหน้า ในกรอบ `Card` เดียวกับการ์ดอื่น เรียงจากบนลงล่าง ([ดูภาพ](https://claude.ai/artifact/5mny9CH7vHD8Sj6LXsMM7F)):
 
 1. หัวการ์ด: ไฟน้ำเงิน, "แผนรอยืนยัน", เลขเวอร์ชัน และ budget รวมของทุก session
-2. สรุปแผนภาษาไทยจาก `summary_th`
-3. ตาราง session: Session, Agent, Model, Effort, Budget และเริ่ม (เริ่มเอง หรือรอฉันกด พร้อม depends\_on เช่น "หลัง w1 ส่ง report")
-4. "ดู prompt ของ main": พับไว้ เป็นภาษาอังกฤษ บอกจำนวน token และแก้ได้ในที่
-5. คำถามจาก Planner: ปุ่มตัวเลือกและช่องพิมพ์เอง ใต้คำถามบอกค่าที่แผนใช้ถ้าไม่ตอบ
-6. สมมติฐานของ Planner หนึ่งบรรทัด
-7. ปุ่ม ยืนยันแผน (น้ำเงิน, `Ctrl+Enter`), แก้แผน, ยกเลิก
+2. ชื่องานจาก `title` (แก้ได้ในที่ ไม่เกิน 60 ตัวอักษร) และสรุปแผนภาษาไทยจาก `summary_th`
+3. ตาราง session: Session, Agent, Model, Effort (ว่างสำหรับ Ollama), Budget และเริ่ม (เริ่มเอง หรือรอฉันกด พร้อม depends\_on เช่น "หลัง w1 ส่ง report")
+4. "ดู prompt ของ main": พับไว้ เป็นภาษาอังกฤษ บอก "ประมาณ N tokens" และแก้ได้ในที่ brief ของ worker ก็แก้ได้
+5. คำถามจาก Planner: ปุ่มตัวเลือกและช่องพิมพ์เอง แบบเดียวกับ question card ใต้คำถามบอก "ถ้าไม่ตอบ แผนนี้ใช้ …" จาก `assumed` (เฉพาะเมื่อตรงกับตัวเลือก) เลือกแล้วขึ้นปุ่ม "ส่งคำตอบให้ Planner"
+6. สมมติฐานของ Planner หนึ่งบรรทัด และคำเตือนจากการตรวจ
+7. ปุ่ม ยืนยันแผน (น้ำเงิน, `Ctrl+Enter`), แก้แผน (focus ช่องพิมพ์), ยกเลิก
 
-การแก้ในการ์ด (model, effort, budget, การเริ่ม, prompt) บันทึกลง `edited_json` โดยไม่เรียก Planner ถ้าต้องคิดแผนใหม่ ให้กด แก้แผน แล้วพิมพ์ในช่องพิมพ์ซึ่งระหว่างนี้ส่งถึง Planner หรือเลือกคำตอบแล้วกด "ส่งคำตอบให้ Planner" ทั้งสองทางได้ version ใหม่ ร่างเก่าอยู่ในประวัติแผนใน popover ของ ⋯ พร้อมเวลาและค่าใช้จ่าย กดเพื่อเทียบ diff
+- **ระหว่างร่าง**: ขึ้น "กำลังร่างแผน… mm:ss" กับปุ่ม Stop การ์ดของ version ก่อนหน้า (ถ้ามี) กดไม่ได้ ส่วนปุ่ม ยืนยันแผน บอกให้หยุดร่างก่อน
+- **หยุดหรือล้ม**: ถ้ายังไม่มีแผน การ์ด stopped หรือ error มีปุ่ม ลองใหม่ และ ยกเลิก ถ้ามีแผนก่อนหน้า การ์ดแผนแสดงหมายเหตุพร้อม ลองใหม่ และยังยืนยันได้
+
+การแก้ในการ์ด (title, model, effort, budget, การเริ่ม, prompt, brief) ไม่เรียก Planner และอยู่ใน browser (store ต่อ plan id อยู่รอดเมื่อเปลี่ยนหน้า แต่ไม่รอด reload) จนกว่าจะส่งไปกับ ยืนยันแผน ซึ่งเก็บลง `edited_json` เมื่อต่างจากแผน หรือกับ revise ซึ่งบอก Planner ว่าแก้อะไรไปและให้คงไว้ ถ้าต้องคิดแผนใหม่ ให้กด แก้แผน แล้วพิมพ์ในช่องพิมพ์ซึ่งระหว่างนี้ส่งถึง Planner หรือเลือกคำตอบแล้วกด "ส่งคำตอบให้ Planner" ทั้งสองทางได้ version ใหม่
+
+**ประวัติแผน** อยู่ใน popover ของ ⋯: แต่ละ version มีเวลา, ค่าใช้จ่าย, "ส่วนใหญ่อ่านจาก cache" เมื่อ cache hit rate ของร่างนั้นเกินครึ่ง (tooltip แสดง rate จริง ไม่บังคับ) และประโยคแรกของสรุปหรือข้อความที่ส่งไป เลือก version เก่าแล้วแสดงแบบอ่านอย่างเดียวพร้อม diff กับ version ปัจจุบัน: field ที่เปลี่ยน และ diff รายบรรทัดของ prompt และ brief วาดแบบเดียวกับ diff ของไฟล์ (ดู "แถว tool และ diff")
 
 ### Design tokens และ library
 
@@ -441,10 +554,10 @@ Task view:
 
 | ตาราง | field หลัก |
 | --- | --- |
-| `tasks` | id, title, request (ข้อความที่ user พิมพ์ตอน New task แสดงเป็นคำขอแบบย่อในหัวงาน และใช้ได้แม้ข้าม Planner), workspace\_id, status (planning/running/waiting/idle/done/cancelled), budget\_cap\_usd, planner\_effort (xhigh/high), created\_at |
-| `planner_turns` | id, task\_id, role (user/assistant), content, plan\_id, created\_at |
+| `tasks` | id, title, request (ข้อความที่ user พิมพ์ตอน New task แสดงเป็นคำขอแบบย่อในหัวงาน และใช้ได้แม้ข้าม Planner), workspace\_id, status (planning/running/waiting/idle/done/cancelled), budget\_cap\_usd, planner\_effort (xhigh/high), planner\_model, planner\_sdk\_session\_id, planner\_token\_hash (unique, ดู "อายุของ token"), planner\_status (drafting/ready/stopped/failed ว่าง = ข้าม Planner), planner\_error\_json, created\_at |
+| `planner_turns` | id, task\_id, role (user/assistant), content (ทุกข้อความที่ส่งถึง Planner และทุกแผนที่ได้กลับ), plan\_id, created\_at |
 | `plans` | id, task\_id, version, json, edited\_json, status (proposed/approved/superseded/cancelled), created\_at |
-| `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama/mock: mock ใช้ใน test เท่านั้น), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash, config\_json (SessionConfig ตอนเริ่ม ไม่มี env และ token เก็บ MCP server แค่ชื่อ), created\_at |
+| `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama/mock: mock ใช้ใน test เท่านั้น), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash (ของ Gateway ล้างเมื่อ process จบ ดู "อายุของ token"), config\_json (SessionConfig ตอนเริ่ม ไม่มี env และ token เก็บ MCP server แค่ชื่อ), created\_at |
 | `events` | id, session\_id, seq, type, payload\_json, created\_at (SDK message ที่ normalize แล้ว ไม่เก็บ delta ผลลัพธ์ของ tool ตัดที่ 32 KB `tool_use_result` ที่ใหญ่กว่านั้นไม่เก็บ ยกเว้นของการแก้ไฟล์ที่ตัดเนื้อหาทั้งไฟล์ออกแล้วเหลือ patch ไม่เกิน 32 KB) |
 | `mailbox` | id, task\_id, from\_session, to\_session, type (brief/instruction/report/question/answer/approval\_result), body\_json, created\_at, delivered\_at |
 | `approvals` | id, session\_id, kind (tool/question/plan\_delta/budget), request\_json, decision\_json, created\_at, decided\_at |
@@ -454,7 +567,7 @@ Task view:
 | `workspaces` | id, name, summary, tree\_hash, updated\_at |
 | `settings` | key, value\_json |
 
-ใช้ Drizzle migrations ตั้งแต่ P0 และรันอัตโนมัติตอน start ส่วน migration 0001 (P1) เพิ่ม `sessions.config_json` และ `usage.source`
+ใช้ Drizzle migrations ตั้งแต่ P0 และรันอัตโนมัติตอน start ส่วน migration 0001 (P1) เพิ่ม `sessions.config_json` และ `usage.source` และ 0002 (P2) เพิ่ม field ของ Planner ใน `tasks`
 
 ### Browser ↔ app
 
@@ -462,11 +575,13 @@ Task view:
 | --- | --- |
 | `POST /api/auth/login`, `POST /api/auth/logout` | รหัสผ่าน → cookie |
 | `GET /api/auth/me` | เช็คว่า cookie ยังใช้ได้ (UI ใช้ตัดสินว่าจะแสดงหน้า login หรือไม่) |
-| `POST /api/tasks` | สร้าง task แล้วเริ่ม Planner (หรือข้าม) |
-| `GET /api/tasks`, `GET /api/tasks/:id` | รายการ / รายละเอียด + session tree + usage |
-| `POST /api/tasks/:id/stop`, `POST /api/tasks/:id/done` | หยุด / ปิด task |
-| `POST /api/plans/:id/revise` | feedback หรือคำตอบคำถาม → version ใหม่ |
-| `POST /api/plans/:id/approve` | body = แผนที่แก้ในการ์ด (ถ้ามี) |
+| `POST /api/tasks` | สร้าง task แล้วเริ่ม Planner หรือข้าม body `{ request, workspaceId, budgetUsd?, skipPlanner?, plannerEffort?, agent? }` (`agent` ต้องมีเมื่อ `skipPlanner`) ตอบ `{ taskId, sessionId }` ซึ่ง `sessionId` เป็น null เมื่อใช้ Planner |
+| `GET /api/tasks`, `GET /api/tasks/:id` | รายการ (มี `plannerState`) / รายละเอียด + session tree + usage + `planner` (state, model, effort, startedAt, error, costUsd) + `plans` (ทุก version ใหม่สุดก่อน แต่ละอันมีแผน, การแก้, คำเตือน, ข้อความที่ส่งแล้วได้แผนนี้, costUsd, durationMs และ cacheHitRate จากแถว `usage` ในช่วงเวลาของร่างนั้น) + ตัวเลขที่การ์ดใช้ตรวจการแก้ inline |
+| `POST /api/tasks/:id/stop`, `POST /api/tasks/:id/done` | หยุด (ระหว่างร่าง interrupt Planner) / ปิด task |
+| `POST /api/tasks/:id/cancel` | ยกเลิก task ที่ยัง `planning` รวมระหว่างร่าง (ดู "Planner") |
+| `POST /api/tasks/:id/planner/retry` | ร่างใหม่หลังร่างที่ถูกหยุดหรือล้ม (รวม revise) โดยส่งข้อความที่ยังไม่ได้คำตอบซ้ำ |
+| `POST /api/plans/:id/revise` | body `{ feedback?, answers?, edited? }` ต้องมี feedback หรือ answers ตอบ 202 แล้ว version ใหม่มาทาง `plan.updated` ตอบ 409 `plan_superseded` เมื่อไม่ใช่แผน `proposed` ปัจจุบัน และ 409 `planner_busy` ระหว่างร่าง |
+| `POST /api/plans/:id/approve` | body `{ edited? }` (แผนที่แก้ในการ์ด) ตอบ `{ sessionId }` ของ main ตอบ 409 สองแบบเดียวกับ revise และ 400 `plan_invalid` พร้อมรายการ error |
 | `POST /api/sessions/:id/messages` | ส่งข้อความเข้า session |
 | `POST /api/sessions/:id/{interrupt,resume,fork,handoff}` | ควบคุม session |
 | `GET /api/sessions/:id/events?after=` | history |
@@ -490,7 +605,9 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 | runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir, sessionsDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ |
 | runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath, suppressAlwaysAllowRule, defaultToNo ให้การ์ด), `harness.call(id, tool, args)` จาก harness tools |
 
-`config` ที่ app ส่งมีครบทุกอย่างที่ `query()` ต้องใช้: model, effort, tools, allowedTools, disallowedTools, permissionMode, maxTurns, cwd, systemPrompt ที่ประกอบแล้ว, mcpServers, env, `auth` (`plan` หรือ `gateway`) และ `idleTimeoutMs` runner ไม่ตัดสินใจเอง แต่ตรวจซ้ำในเรื่องความปลอดภัย
+`config` ที่ app ส่งมีครบทุกอย่างที่ `query()` ต้องใช้: model, effort, tools, allowedTools, disallowedTools, permissionMode, maxTurns, cwd, systemPrompt ที่ประกอบแล้ว, mcpServers, env, `auth` (`plan` หรือ `gateway`), `idleTimeoutMs` และ `outputFormat` (เฉพาะ Planner) runner ไม่ตัดสินใจเอง แต่ตรวจซ้ำในเรื่องความปลอดภัย
+
+- **Planner** ใช้ method ชุดเดียวกันด้วย id `planner-<task id>` app ส่ง `session.event`, `session.ended`, `permission.*` และ id ใน `runner.hello` ที่ขึ้นต้นด้วย `planner-` ให้ PlannerService (ดู "Planner")
 
 - **cwd**: app ประกอบจาก `workspacesDir` ใน `runner.hello` ส่วน runner รับเฉพาะโฟลเดอร์จริงที่อยู่ใต้ `workspacesDir` โดยตรงและไม่ใช่ symlink ถ้าไม่ผ่านตอบ `INVALID_PARAMS` และไม่เปิด process
 - **`workspace.scan`** ตอบ path ของไฟล์เรียงตามลำดับ ไม่เกิน 2,000 ไฟล์ (เกินแล้ว `truncated`) ข้าม `.git`, `node_modules` และ `.harness` ทุกระดับ และไม่ตาม symlink ส่วน `treeHash` คือ SHA-256 ของ path ทั้งหมดรวมที่เกิน 2,000 จึงเปลี่ยนเมื่อเพิ่ม ลบ หรือเปลี่ยนชื่อไฟล์ ไม่ใช่เมื่อแก้เนื้อหา app เก็บไว้ใน `workspaces.tree_hash` ทุกครั้งที่ scan
@@ -519,15 +636,22 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 
 ในโหมด subscription Gateway รับเฉพาะ session บน Ollama ส่วน session ของ Claude และ Planner ต่อ Anthropic ตรงผ่าน Claude Code ข้อด้านล่างจึงใช้กับ Claude เฉพาะโหมด API key
 
-1. รับ session token จาก `Authorization: Bearer` หรือ `x-api-key` แล้วหา session และ task
-2. ในโหมด subscription ตอบ 403 `permission_error` ให้ session ของ Claude
+1. รับ token จาก `Authorization: Bearer` หรือ `x-api-key` แล้วหา session และ task ถ้าไม่เจอ session หา Planner ของ task จาก `tasks.planner_token_hash` แล้วปฏิเสธ token ของ session ที่ไม่ได้ทำงานอยู่และของ Planner ที่ task ไม่ได้ `planning` แล้ว (ดู "อายุของ token" ด้านล่าง)
+2. ในโหมด subscription ตอบ 403 `permission_error` ให้ session และ Planner ของ Claude
 3. session ของ Claude เรียกได้เฉพาะ `POST /v1/messages`, `POST /v1/messages/count_tokens` และ `GET /v1/models[/<id>]` path อื่นตอบ 404 เพราะบาง path เสียเงินแต่ไม่คืน usage เช่น `POST /v1/messages/batches` ซึ่งจะหลุดจาก ledger session บน Ollama ใช้รายการเดียวกัน contract test เทียบกับ CLI จริงแล้ว (SDK 0.3.337): session ที่มี tool call เรียกแค่ `POST /v1/messages` ถ้า version ใหม่เรียก path นอกรายการ test จะไม่ผ่าน ให้หยุดและถามก่อนแก้
-4. ก่อนส่งต่อ `POST /v1/messages` เช็ค budget ของ session, task และวัน (วันนับเฉพาะ `usage.source` = `gateway`) ถ้าเกินตอบ HTTP 400 แบบ Anthropic error ที่ข้อความขึ้นต้นด้วย `HARNESS_BUDGET_EXCEEDED` และสร้างการ์ด budget ส่วน `count_tokens` ไม่เช็ค
+4. ก่อนส่งต่อ `POST /v1/messages` เช็ค budget ของ session, task และวัน (วันนับเฉพาะ `usage.source` = `gateway`) ถ้าเกินตอบ HTTP 400 แบบ Anthropic error ที่ข้อความขึ้นต้นด้วย `HARNESS_BUDGET_EXCEEDED` และสร้างการ์ด budget ส่วน `count_tokens` ไม่เช็ค Planner เช็คแค่ task และวัน ไม่มีการ์ด และร่างนั้นจบด้วย error `budget`
 5. Anthropic: ส่งต่อไป `https://api.anthropic.com` ด้วย method, path, query และ body เดิมทุก byte ใส่ `x-api-key` จริง และส่ง header `anthropic-*` ต่อ ไม่ส่ง `Authorization`, `x-api-key` และ cookie ของ client และไม่ตาม redirect เพื่อไม่ให้ key ไปถึง host อื่น error ของ Anthropic ส่งกลับตามเดิม ยกเว้น 401 (key ใช้ไม่ได้ หรือไม่มี key) ที่ Gateway ใส่ `x-should-retry: false` เพื่อให้ Claude Code จบ turn ทันที session จึงเป็น `error` และ health ของ Claude เป็นสีแดงเลย ไม่ต้องรอ CLI ลองซ้ำราว 3 นาที
 6. Ollama: ส่งต่อไป `OLLAMA_URL` path เดิม และเขียน `model` ใน body ใหม่เป็น model ของ session (ครอบ call พื้นหลังของ Claude Code ด้วย) รอ Ollama ที่เงียบได้ 30 นาที ทั้งก่อน header และระหว่าง chunk แทน 5 นาทีของ `fetch` เพราะต้องไม่เลิกก่อน Claude Code ซึ่งรอไม่เกิน `API_TIMEOUT_MS` (ค่าเริ่มต้น 10 นาทีใน SDK 0.3.337) session บน Ollama ได้ `API_FORCE_IDLE_TIMEOUT=0` เพราะถ้าไม่ตั้ง idle timer ของ CLI ตัดที่ 6 นาที (วัดได้ 360 วินาที ตั้งแล้วได้ 600 วินาที) เมื่อ Claude Code ตัดการเชื่อมต่อ Gateway ยกเลิก request ไป Ollama ทันที
 7. Stream กลับทันทีโดยไม่ buffer พร้อมอ่าน usage จาก `message_start` และ `message_delta` แล้วเขียนลง `usage`
 8. `count_tokens` ที่ Ollama ไม่รองรับ → ประมาณจากจำนวนตัวอักษร ÷ 4
 9. Provider `mock` ตอบ SSE ตายตัว ใช้ใน test ไม่เสียเงิน และเขียนลง `usage` เหมือน provider อื่น
+
+**อายุของ token** (ตัดสินใจ 2026-12-10 ทำใน P2 step 4 ส่วนของ session เป็นการแก้ของ P1 ซึ่ง token ของ session ยังใช้ได้หลัง session จบ):
+
+- **session**: token ใหม่ทุกครั้งที่เริ่มหรือ resume ผ่าน Gateway เก็บ SHA-256 ใน `sessions.token_hash` ล้างเมื่อ process ของ session จบ (`session.ended` ทุก reason) และที่ `runner.hello` สำหรับ session ที่ runner ไม่ได้ list Gateway รับ token เฉพาะเมื่อ session ทำงานอยู่ คือ status `running`, `waiting` หรือ `idle` ที่ process ยังเปิดอยู่ (กำลังทำงาน รอการ์ด หรือว่างระหว่าง turn ก่อน idle timeout) status อื่น (`interrupted`, `error`, `done`, `limited`, `queued`) ได้ 403 `permission_error` เช่นหลังกด Stop ซึ่ง process อาจยังเปิดอยู่
+- **Planner**: token ใหม่ทุกครั้งที่ process ของ Planner เริ่ม เก็บ SHA-256 ใน `tasks.planner_token_hash` ล้างเมื่อ process จบ, ตอน Confirm, ตอน Cancel และที่ `runner.hello` สำหรับ Planner ที่ runner ไม่ได้ list Gateway หา token นี้เมื่อไม่เจอ session และรับเฉพาะเมื่อ task ยัง `planning` นอกนั้นได้ 403 `permission_error`
+- **ทุกทางที่เปิด process ใหม่ออก token ใหม่และเก็บ hash ก่อน `session.start`** ไม่อย่างนั้น call แรกหลัง resume ได้ 403 หรือ 401 session: เริ่มครั้งแรก, ข้อความที่ resume หลัง idle timeout, ปุ่ม Resume, ทำต่อเองหลัง limit reset และเปิดใหม่เพราะเปลี่ยนโหมด auth Planner: ร่างแรก, revise หลัง idle timeout, ลองใหม่ และร่างที่เล่นซ้ำจาก `planner_turns` มี test ทุกทาง
+- token ที่หาไม่เจอได้ 401 `authentication_error` เหมือนเดิม การปฏิเสธเพราะ token ทุกแบบใส่ `x-should-retry: false` เพื่อให้ Claude Code จบ turn ทันทีแทนที่จะลองซ้ำ และทุกครั้งที่ Gateway ตอบ 403 ให้ token ที่หาเจอ (รวม 403 ของโหมด subscription ในข้อ 2) app เขียน warning ลง log พร้อม session หรือ task และเหตุผล
 
 ### Harness tools (`mcp__harness__*`, `alwaysLoad: true`)
 
@@ -573,7 +697,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | ภัย | กันด้วย |
 | --- | --- |
 | เว็บอื่นยิง `localhost:3000` ผ่าน browser (CSRF, DNS rebinding) | รหัสผ่าน, cookie `HttpOnly` + `SameSite=Strict`, ตรวจ `Host` (localhost/127.0.0.1/::1) และ `Origin` ทุก request ที่ไม่ใช่ GET/HEAD และตอนเปิด WebSocket โดย `Origin` ต้องเท่ากับ `http://<Host>` ทุกตัวอักษร (กันหน้าเว็บจาก port อื่นบน localhost ด้วย และใช้ได้กับทุก `HARNESS_PORT`) ส่วน Vite proxy ตอน dev ห้ามตั้ง `changeOrigin` เพื่อให้ Host กับ Origin ยังตรงกัน |
-| agent ขโมย credential | โหมด API key: key อยู่ใน `app` เท่านั้น runner ได้ session token ที่ใช้ได้เฉพาะ Gateway ภายใน Docker network และถูก budget ครอบ โหมด subscription: token ของ plan อยู่ใน memory ของ runner และของ Claude Code ใน session แบบ `auth: plan` เท่านั้น ไม่อยู่ใน env (ดู "Secret ของ runner") และ session ที่ผ่าน Gateway ไม่ได้ token นี้เลย ไม่ใช้ `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (ดู "ความต่างของ SDK" ข้อ 1) สิ่งที่ยังอ่านได้ดู "ข้อจำกัดที่รู้แล้ว" |
+| agent ขโมย credential | โหมด API key: key อยู่ใน `app` เท่านั้น runner ได้ session token ที่ใช้ได้เฉพาะ Gateway ภายใน Docker network ถูก budget ครอบ และใช้ได้เฉพาะตอน session หรือ Planner ทำงานอยู่ (ดู "อายุของ token") โหมด subscription: token ของ plan อยู่ใน memory ของ runner และของ Claude Code ใน session แบบ `auth: plan` เท่านั้น ไม่อยู่ใน env (ดู "Secret ของ runner") และ session ที่ผ่าน Gateway ไม่ได้ token นี้เลย ไม่ใช้ `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (ดู "ความต่างของ SDK" ข้อ 1) สิ่งที่ยังอ่านได้ดู "ข้อจำกัดที่รู้แล้ว" |
 | agent ปลอมเป็น runner | `RUNNER_SECRET` ไม่อยู่ใน env ของ process ไหนใน runner (ดู "Secret ของ runner") และ session ไม่ได้ `APP_INTERNAL_URL` shell ของ agent จึงไม่มี secret ที่ใช้ต่อ `/internal` |
 | agent ใช้เงินนอก ledger | Gateway รับเฉพาะ path ที่นับ usage ได้หรือไม่เสียเงิน (ดู "Model Gateway" ข้อ 3) |
 | script แปลกปลอมในหน้าเว็บ | CSP: `script-src 'self'` ไม่มี `unsafe-inline` และ `wasm-unsafe-eval` ส่วน `style-src 'self' 'unsafe-inline'` จำเป็นสำหรับ Monaco |
@@ -590,7 +714,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | `config/` (`models.yaml`, `mcp.json`) | rw | – |
 | `agents/` | rw | – |
 | `workspaces/` | – | rw |
-| `sessions/` (transcript ของ SDK โฟลเดอร์ละ session) | – | rw |
+| `sessions/` (transcript ของ SDK โฟลเดอร์ละ session และ `planner-<task id>` ของ Planner) | – | rw |
 
 **Image**: ทั้งสองใช้ `node:24-bookworm-slim` (Debian ไม่ใช่ Alpine เพื่อเลี่ยงปัญหา binary ของ Claude Code บน musl) runner เพิ่ม git, python3, pip, venv, build-essential, ripgrep, jq, curl, unzip, ca-certificates (curl และ git ผ่าน HTTPS ใช้ไม่ได้ถ้าไม่มี เพราะติดตั้งแบบ `--no-install-recommends`), tzdata และ git identity ของ agent ส่วน agent ติดตั้ง package ได้เฉพาะใน workspace (ไม่มีสิทธิ์ root)
 
@@ -662,7 +786,7 @@ HARNESS_PORT=3000
 | Setting | ค่าเริ่มต้น | หมายเหตุ |
 | --- | --- | --- |
 | Claude auth | subscription (`CLAUDE_CODE_OAUTH_TOKEN`) | เปลี่ยนเป็น API key ได้ |
-| Planner | `claude-opus-5-5`, effort `xhigh` | เลือก `high` ได้ทั้งใน Settings และตอนสร้างงาน |
+| Planner | `claude-opus-5-5`, effort `xhigh` | เลือก `high` ได้ทั้งใน Settings และตอนสร้างงาน task เก็บ model และ effort ไว้ตอนสร้าง ทุก revise จึงใช้ค่าเดิม |
 | ข้าม Planner | ปิด | เลือกเป็นรายครั้งตอน New task |
 | ภาษาภายใน | English | สรุปแผนและคำตอบสุดท้ายเป็นไทยเสมอ |
 | Budget ต่อ session | $5.00 | `budget_usd` ใน AGENT.md ไม่ใช่ setting agent ที่ไม่ใส่ได้ค่านี้ และไม่เกิน budget ของ task |
@@ -670,8 +794,8 @@ HARNESS_PORT=3000
 | Budget ต่อวัน | $5.00 | เฉพาะโหมด API key นับเฉพาะ `usage.source` = `gateway` ตัดวันตาม `TZ` (Asia/Bangkok) |
 | ไม่เริ่ม worker ใหม่เมื่อ limit 5 ชั่วโมงใช้ไปเกิน | 85% | เฉพาะโหมด subscription session ที่รันอยู่ทำต่อ |
 | ทำต่อเองเมื่อ limit reset | เปิด | session ที่ `limited` กลับเข้าคิว |
-| Worker สูงสุดต่อแผน | 5 |  |
-| Session ที่รันพร้อมกัน | 3 | ลดเป็น 2 ถ้าชน limit บ่อย |
+| Worker สูงสุดต่อแผน | 5 | ใช้ตั้งแต่ P3 จนถึงนั้นแผนมีแต่ single (ดู "Plan") |
+| Session ที่รันพร้อมกัน | 3 | ลดเป็น 2 ถ้าชน limit บ่อย Planner ไม่นับ (ดู "Planner") |
 | Writer ต่อ workspace | 1 | session ที่มี Write, Edit, NotebookEdit หรือ Bash อ่านอย่างเดียวใน Settings เพราะ write lock อาศัยค่านี้ |
 | รหัสผ่าน | `HARNESS_PASSWORD` ใน `.env` | อ่านอย่างเดียวใน Settings แก้ใน `.env` แล้ว restart (cookie เดิมใช้ไม่ได้ทันที) |
 | Auto-compact window | 200,000 tokens | ต่ำสุด 100,000 |
@@ -726,6 +850,8 @@ web_search_per_1000: 10
 | P5 Hardening & polish | sandbox ให้ Bash ของ agent (bubblewrap + seccomp profile เอง + เปิด `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`) เพื่อกันโปรแกรมที่ Bash รันออกจาก process และโฟลเดอร์ของ session อื่น, `PreToolUse` hook, egress proxy, MCP UI, notification, command palette, fork/export, `docs/SECURITY.md` | contract test ของ `/proc` ไม่เห็น process นอก sandbox, โปรแกรมที่ Bash รันเปิดโฟลเดอร์ของ session อื่นไม่ได้, ผ่าน threat-model checklist, runner ออกเน็ตได้เฉพาะ allowlist |
 
 ไม่อยู่ใน P1: แนบไฟล์ตอน New task, ลบ workspace, แก้ `CLAUDE.md` ใน UI (P1 อ่านได้อย่างเดียว), fork และ handoff ส่วน `holdNewWorkers()` ที่เทียบ limit 5 ชั่วโมงกับเกณฑ์ใน Settings ทำและ test ใน P1 แต่คิวที่เรียกใช้มาใน P3 เพราะ P1 ยังไม่มี worker
+
+ไม่อยู่ใน P2: แนบไฟล์ตอน New task (ยังไม่มี phase ไหนรับ), คำใบ้ค่าร่างแผนเฉลี่ยใน New task (ข้อมูลมากับหน้า Usage ของ P4), worker ที่รันจริงและ Plan delta card (P3) และการ์ด budget ของ Planner (ดู "ข้อจำกัดที่รู้แล้ว")
 
 ### Backlog
 
@@ -821,12 +947,16 @@ Done when: I can ask coder to edit a file, approve a risky Bash command, see the
 
 ```text
 Implement Phase 2 of docs/DESIGN.md: Planner and Plan card.
-- Planner runs as its own Agent SDK query() in the runner, with the same auth as other Claude sessions, charged to the task: model from settings (default claude-opus-5-5), effort from the task's planner_effort (xhigh or high, default from settings: xhigh), outputFormat { type: "json_schema", schema } with the schema generated from the Plan Zod schema (every field required, additionalProperties false on every object), tools: [] (no built-in tools), settingSources: [], maxTurns 3; read result.structured_output.
-- System prompt = prompts/planner.md, copied from DESIGN.md. First user message, in this fixed order: agent catalog (name, description, role, model, tools), models from models.yaml, limits from settings, workspace summary (the scanned file tree until Phase 4), then the task. Keep the order and wording stable so revisions hit the cache.
-- After parsing: Zod plus the rules in DESIGN.md "Plan". On failure send the errors back once; on a second failure show the plan with warnings.
-- Revise: resume the planner's SDK session and send the feedback or answers as the next user message; new plans row with version + 1; the previous one becomes superseded.
-- Plan card exactly as DESIGN.md: Thai summary, collapsible English prompt editable inline, per-session model/effort/budget selects, auto/manual toggle, depends_on hint, questions as option chips plus free text (choosing one shows "send answers to Planner", which revises), Cancel / Edit / Confirm (Ctrl+Enter), plan history in the details popover (⋯) as the version switcher with diff. Inline edits go to edited_json and never call the Planner.
-- Confirm -> approved snapshot -> main session with the approved prompt. "Skip planner" builds a single-mode plan from the chosen agent.
+- The Planner is a session of the runner with id planner-<taskId> and its own folder /sessions/planner-<taskId>, but no row in sessions (DESIGN.md "Planner"). App routes runner traffic for planner- ids to a PlannerService. Same auth as other Claude sessions, charged to the task. Config: model and effort stored on the task (planner_model copied from settings at creation, planner_effort xhigh or high), systemPrompt = apps/app/assets/prompts/planner.md (copied from DESIGN.md), tools: [] (no built-in tools), outputFormat { type: "json_schema", schema } generated from the Plan Zod schema with z.toJSONSchema() (every field required, additionalProperties false on every object), maxTurns 3, mcpServers {}, settingSources: [], the task's workspace as cwd; read result.structured_output.
+- First, measure with the bundled CLI and the fake API what Claude Code does with outputFormat: the StructuredOutput tool and its permission, tool_choice and output_config in the request, the cached prefix on resume, a failed resume, and maxItems: 0. Write the results into the DESIGN.md SDK table. If the CLI forces tool_choice on Opus or the tool cannot work with tools: [], stop and tell me.
+- Single plans only until Phase 3: the input says orchestration is not available yet, and the Planner answers with a P2 variant of the schema that cannot carry workers (DESIGN.md "Plan"). Every question has assumed, checked softly.
+- First user message, in this fixed order and wording: agent catalog, models from models.yaml, limits, the workspace file tree (until Phase 4), then the task (DESIGN.md "วางแผน"). Keep it stable so revisions hit the cache. Every message to the Planner and every plan back is a planner_turns row.
+- After parsing: Zod plus validatePlan() per DESIGN.md "Plan". On failure send the errors back once; on a second failure store the plan with warnings.
+- Revise: resume the Planner's SDK session and send the feedback, answers and inline edits as the next user message; if resume fails, replay planner_turns into a new SDK session. New plans row with version + 1; the previous one becomes superseded. Revise or approve during a draft: 409 planner_busy; on a plan that is not the current proposed one: 409 plan_superseded.
+- Planner states and lamps, Stop, Retry, Cancel, the hello reconciliation, caps, and the Planner's gateway token per DESIGN.md "Planner" and "Model Gateway".
+- Plan card exactly as DESIGN.md: Thai summary, collapsible English prompt editable inline, per-session model/effort/budget selects, auto/manual toggle, depends_on hint, questions as option chips plus free text with the assumed line (choosing one shows "send answers to Planner", which revises), Cancel / Edit / Confirm (Ctrl+Enter, disabled during a draft), plan history in the details popover (⋯) as the version switcher with diff. Inline edits stay in the browser until Confirm (edited_json) or revise, and never call the Planner by themselves.
+- Confirm -> approved snapshot -> main session with the approved prompt as its first message (origin plan); the task title comes from the approved plan, including an inline edit of it. "Skip planner" builds a single-mode plan from the chosen agent.
+- Phase 1 fix, as its own commit: clear a session's gateway token when its process ends, and refuse a session token unless its process is open and its status is running, waiting or idle. Every path that opens a process again issues a fresh token and stores its hash first, with a test for each path. Log a warning for every 403 the gateway gives a known token (DESIGN.md "อายุของ token").
 Done when: every new task gets a Plan card, I can revise it by chatting or answering its questions, and Confirm runs it.
 ```
 
@@ -835,7 +965,8 @@ Done when: every new task gets a Plan card, I can revise it by chatting or answe
 ```text
 Implement Phase 3 of docs/DESIGN.md: orchestrator / worker sessions.
 - Harness tools in the runner with createSdkMcpServer (server "harness", alwaysLoad: true). Each handler forwards to app as harness.call and returns app's answer at once. Main gets spawn_worker, message_worker, list_workers; workers get report_progress, submit_report, ask_parent. Workers never get spawn tools or AskUserQuestion.
-- Orchestrator in app: spawn_worker with a key from the approved plan -> start or queue; any other key -> plan_delta approval and pending_approval. Queue rules: depends_on (append the dependencies' report summaries to the brief), concurrency limit, workspace write lock (a session whose tools include Write, Edit, NotebookEdit or Bash takes the lock for each of its turns).
+- Lift the Phase 2 limits: the Planner's schema carries workers again (with workers.max_per_plan in the schema if Phase 2 measured that Claude Code and the API enforce maxItems), the Planner input drops "orchestration is not available yet", validatePlan uses workers.max_per_plan, and Confirm accepts plans with workers.
+- Orchestrator in app: spawn_worker with a key from the approved plan -> start or queue; any other key -> plan_delta approval and pending_approval. Queue rules: depends_on (append the dependencies' report summaries to the brief), concurrency limit (sessions.max_concurrent; a running Planner does not count, DESIGN.md "Planner"), workspace write lock (a session whose tools include Write, Edit, NotebookEdit or Bash takes the lock for each of its turns).
 - Append the harness protocol blocks for main and worker from DESIGN.md, filled with the task title, approved workers and limits.
 - Mailbox: push into the live session (the SDK delivers after in-flight tool calls) or resume it if closed. Wrap reports as <worker_report key="..." status="...">...</worker_report>.
 - Fallbacks from the DESIGN.md table: missing submit_report (one reminder, then a partial report from the last message), worker error or max turns (blocked report), stop task.
@@ -876,7 +1007,9 @@ Implement Phase 5 of docs/DESIGN.md: hardening and polish.
 - Threat-model pass: prompt injection through web pages, repos and worker reports; session-token misuse; path traversal; CSRF and DNS rebinding. Write findings and fixes to docs/SECURITY.md.
 ```
 
-### Planner system prompt (`prompts/planner.md`)
+### Planner system prompt (`apps/app/assets/prompts/planner.md`)
+
+ไฟล์อยู่กับ asset ของ app จึงเข้า image โดยไม่ต้องแก้ Dockerfile และ app อ่านตอน start
 
 ```text
 You are the Planner of a local multi-agent harness. You never do the task yourself. You answer with one JSON object that matches the Plan schema.
@@ -890,6 +1023,7 @@ Rules:
 - Workers that edit files run one at a time per workspace; use depends_on to order them.
 - budget_usd per session must fit the limits you are given. Keep the total low.
 - questions: at most 3, only when the answer changes the plan, with 2-4 options each. Otherwise make a reasonable assumption and list it in assumptions.
+- Every question has assumed: the exact label of the option this plan already uses if the user does not answer.
 - Write prompt and briefs in English. Write summary_th in Thai for the user (2-4 sentences). Tell the main session to give its final answer to the user in Thai.
 - On revision: apply the user's feedback, keep everything else unchanged, and start summary_th with what changed.
 ```
@@ -942,13 +1076,14 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
 
 - Worker บน local model เหมาะกับงานสั้น: Claude Code ตั้งเกณฑ์ auto-compact ได้ต่ำสุด 100,000 tokens ซึ่งมากกว่า context ของ local model ส่วนใหญ่ `local-helper` จึงตั้ง `max_turns: 15` และ Ollama ต้องตั้ง context อย่างน้อย 64K
 - Claude Code เลิกรอ local model ที่ไม่ส่งอะไรกลับเลยหลัง 10 นาที (`API_TIMEOUT_MS`) แล้วส่ง request ใหม่ local model ที่อ่าน prompt นานกว่านั้นจึงอาจไม่ได้ตอบ และ Ollama ที่ค้างก็ใช้เวลาเท่านี้กว่าจะรู้
-- Budget เกินได้ไม่เกิน 1 request (โหมด API key) หรือ 1 message (โหมด subscription) เพราะสิ่งที่กำลัง stream อยู่ตัดกลางทางไม่ได้
+- Budget เกินได้ไม่เกิน 1 request (โหมด API key) หรือ 1 message (โหมด subscription) เพราะสิ่งที่กำลัง stream อยู่ตัดกลางทางไม่ได้ ส่วน Planner ในโหมด subscription เกินได้ไม่เกิน 1 ร่าง เพราะเช็คก่อนเริ่มร่างเท่านั้น
+- **Planner ไม่มีการ์ด budget**: เมื่อ Planner ใช้ cap ของ task หมด ยังยืนยันแผนที่มีอยู่ได้ (การ์ด budget ของ main ให้เพิ่ม cap) หรือยกเลิกงาน
 - **extra usage ยังเสียเงินได้ 1 message** เหมือน budget ที่เกินได้ 1 message เพราะ app รู้ว่าใช้ extra usage หลัง message นั้นแล้ว และข้อความที่ส่งเอง หรือการกดรีเฟรช limit ก่อน reset แต่ละครั้งเสียได้อีก 1 message ทางเดียวที่กันได้คือปิด extra usage ใน claude.ai
 - ก่อนเปิด egress proxy (P5) agent ใน runner ยังส่งข้อมูลใน workspace ออกเน็ตได้ จึงไม่ควรเก็บ secret จริงใน workspace
 - ราคาใน `models.yaml` ไม่อัปเดตเอง ต้องแก้เมื่อ Anthropic เปลี่ยนราคา
 - Agent SDK pin version ไว้ที่ 0.3.337 อัปเดตเมื่อพร้อม แล้วตรวจตาราง "ความต่างของ SDK" ใหม่ทุกข้อ และรัน test (รวม contract test) ก่อนใช้งาน
 - **โปรแกรมที่ Bash รันยังอ่านบางอย่างจาก process อื่นได้** เพราะใช้ uid เดียวกัน `RUNNER_SECRET` กับ token ของ plan ไม่อยู่ใน `/proc/*/environ` แล้ว (ดู "Secret ของ runner") แต่ยังเหลือ:
-  - session token ของ session ที่ผ่าน Gateway อยู่ใน env ของ `claude` และ Bash ของ session นั้น (วัดแล้ว) ใช้ได้เฉพาะกับ Gateway และถูก budget ครอบ ส่วน env ของ MCP server แบบ stdio ก็อ่านได้แบบเดียวกัน
+  - session token ของ session ที่ผ่าน Gateway อยู่ใน env ของ `claude` และ Bash ของ session นั้น (วัดแล้ว) ใช้ได้เฉพาะกับ Gateway ถูก budget ครอบ และใช้ได้เฉพาะระหว่างที่ session ทำงานอยู่ (ดู "อายุของ token") token ของ Planner ในโหมด API key ก็อยู่ใน env ของ `claude` ของ Planner และใช้ได้ระหว่างที่ task ยังวางแผน ส่วน env ของ MCP server แบบ stdio ก็อ่านได้แบบเดียวกัน
   - memory ของ runner และ `claude` อ่านไม่ได้เพราะ kernel ห้าม (`kernel.yama.ptrace_scope` เป็น 1 ทั้งบน host และใน container วัดแล้ว) ไม่ใช่เพราะ harness ถ้าค่านี้เป็น 0 จะอ่าน secret ได้
   - `docker compose exec runner …` เปิด process ที่มี env เดิมของ container ครบ secret จึงอ่านได้ระหว่างที่ process นั้นยังอยู่ อย่าเปิดทิ้งไว้ขณะ agent ทำงาน
   - **ไม่ได้จำกัดแค่คำสั่งที่กดอนุมัติเอง** rule ที่อนุญาตไว้ล่วงหน้ารันโค้ดจาก repo โดยไม่ถาม (วัดแล้วทั้งสองแบบ): rule เช่น `Bash(npm test *)` ใน `allow` ของ AGENT.md และ rule ของ Bash ที่เกิดจากปุ่ม Always ถ้าคำสั่งนั้นรันโค้ดจาก repo agent ที่มากับระบบไม่มี rule แบบนี้แล้ว (ดู "`npm test` ของ `reviewer`")
@@ -962,6 +1097,8 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
 - TypeScript pin ที่ 6.0.3 เพราะ typescript-eslint ยังไม่รองรับ TypeScript 7.0
 - `claude auth status` ไม่ได้ตรวจว่า token ใช้ได้จริง health สีเขียวในโหมด subscription จึงแปลว่า "พบ token" เท่านั้น
 - limit ของ plan ใช้ร่วมกับแชตใน claude.ai และ Claude Code แบบ interactive การรันหลาย session พร้อมกันจึงกิน limit 5 ชั่วโมงเร็ว
+- Planner ไม่นับเข้า session พร้อมกัน task ที่วางแผนพร้อมกันจึงต่างมี Claude Code process ของตัวเอง และในโหมด subscription ใช้ limit 5 ชั่วโมงร่วมกัน
+- ร่างที่เล่นบทสนทนาซ้ำจาก `planner_turns` เพราะ resume ไม่สำเร็จอ่านจาก cache ไม่ได้ จึงแพงกว่า revise ปกติ
 - % การใช้ limit มาจาก `rate_limit_event` ซึ่งใน SDK 0.3.337 มี `unifiedWindows` ที่บอก % ของทั้งสอง window แต่ไม่อยู่ใน type ของ TypeScript จึงอาจหายไปใน version อื่น ถ้าไม่มี หน้าจออาจแสดงแค่เวลา reset
 - โหมด subscription อิงเงื่อนไขของ Anthropic ที่ให้ Agent SDK ซึ่ง login ด้วย plan นับเข้า limit ของ plan สำหรับการใช้ส่วนตัว ถ้าเงื่อนไขเปลี่ยน ให้สลับเป็นโหมด API key ใน Settings
 - token จาก `claude setup-token` มีอายุ 1 ปี ต้องสร้างใหม่แล้วแก้ `.env`
