@@ -104,6 +104,9 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] A failed or stopped revision is a note on the plan card from `planner.lastDraft` (outcome, reason codes, `finishedAt`) with Retry; Revise and Confirm stay available
   - [x] Asked by the user 2026-12-11: a test for the Thai texts of `task_planning` and `task_cancelled` (`error-text.ts`)
   - [x] Decided by the user 2026-12-11, into DESIGN.md: `PUT /api/plans/:id/edits` keeps taking the whole plan, not only the card's fields; Confirm's full plan check is enough
+- [x] Before step 8, asked by the user 2026-12-11 (its own commit): Docker setup broken after `docker compose up -d`
+  - [x] Found the cause (Docker Desktop started the containers before WSL shared the folders; the runner kept empty placeholders), nothing changed outside the repo
+  - [x] app and runner check at start that they can write their folders and exit 1 with the reason otherwise; the runner image has a `HEALTHCHECK` on its two folders; DESIGN.md "Windows"
 - [ ] Step 8. UI: plan history and diff
   - [ ] "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate; the actual rate in a tooltip is optional
 - [ ] Step 9. Final check
@@ -116,7 +119,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 7, the user's checks before step 5 and before step 6, and the user's decisions on step 6.
+- Done: steps 0 to 7, the user's checks before step 5 and before step 6, the user's decisions on step 6, and the Docker folders fix before step 8.
 - In progress: none.
 - Next: step 8 (UI: plan history and diff), with the checklist above.
 - Decisions not in DESIGN.md: none. Step 7's are in DESIGN.md "Plan card" (the list after the stored-edits flow) and "วางแผน" item 5.
@@ -313,3 +316,13 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The revision note: "ร่าง vN+1 ไม่สำเร็จ: …" or "หยุดร่าง vN+1 แล้ว", the time it ended, the reset time for `limited`, Settings for `daily_cap`, the English message as detail, Retry, and that plan vN can still be confirmed or revised.
 - Found, fixed in DESIGN.md: "วางแผน" item 5 still said the card's edits stay in the browser until Confirm or revise, which the decisions on step 6 had changed.
 - Not looked at in a browser: no Chromium here.
+
+### Before step 8: the Docker folders
+- Asked by the user 2026-12-11: after `docker compose up -d`, every workspace said its folder was missing, creating one failed with `EACCES: permission denied, mkdir '/workspaces/testing'`, and new tasks failed.
+- Measured: the host folders are `1000:1000` like the user (`id -u` 1000) and the containers (`user: 1000:1000`); the bind sources were right (`/home/kaano/harness/workspaces` and the others). Inside the runner `/workspaces` and `/sessions` were empty, `0:0` mode 755, on tmpfs from `/docker-desktop-bind-mounts/Ubuntu/<hash>` (`/proc/self/mountinfo`), while app's three were the real ext4 folders. Both containers were started by Docker at 05:42 UTC (`restart: unless-stopped`, after Windows or Docker Desktop started); app's first start logged `SqliteError: unable to open database file` and Docker restarted it 13 s later with the real folders. The runner did not crash and kept the placeholders. `docker compose up -d` changes nothing while the containers are up to date. Nothing on the host needed a change.
+- Files: `packages/shared/src/folders.ts` (new: `mountAt()`, `folderProblem()`, `unwritableFolders()`, exported as `@harness/shared/folders` so the browser never loads it), `packages/shared/package.json` (the `./folders` export), `vitest.config.ts` (an alias for the subpath), `apps/runner/src/index.ts` and `apps/app/src/index.ts` (the check at start, exit 1), `apps/runner/Dockerfile` (`HEALTHCHECK`); test `packages/shared/test/folders.test.ts` (7 tests, with the mountinfo lines read from the two containers); `docs/DESIGN.md` ("Windows"), this file.
+- Tests: typecheck and lint pass; 947 tests pass in 54 files. Each of 7 parts of the check was broken once and its test failed. Built both images under a separate tag and ran them with `--network none` and dummy secrets: root-owned `/workspaces` and `/sessions` (runner) and `/data` (app) exit 1 with the reason; writable folders start ("Harness runner started", "Harness app is listening"); the health check command passes on writable folders and fails on a root-owned one. The check images and containers were removed; the user's running stack was not touched. Docker Desktop's real placeholder cannot be made on purpose, so its text is tested with the measured mountinfo only.
+- Decisions made on the way (in DESIGN.md "Windows"):
+  - The check creates a missing folder first, as app does in development, so only a folder that exists and cannot be written stops the start. A mount point always exists, also as a placeholder.
+  - One function for both apps in `@harness/shared/folders` (a subpath, not the main entry, which the web bundle loads).
+  - No change to the bind paths, the container user or the restart policy: they were right. The restart policy is what makes the exit heal the start.

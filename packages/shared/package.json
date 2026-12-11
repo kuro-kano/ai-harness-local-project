@@ -8,6 +8,11 @@
       "@harness/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./folders": {
+      "@harness/source": "./src/folders.ts",
+      "types": "./dist/folders.d.ts",
+      "default": "./dist/folders.js"
     }
   },
   "files": [

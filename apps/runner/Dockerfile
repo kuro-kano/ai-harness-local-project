@@ -39,5 +39,9 @@ WORKDIR /app
 COPY --from=build /out ./
 COPY apps/runner/start.sh ./
 USER 1000:1000
+# The runner exits at start when it cannot write its folders (Docker Desktop's empty placeholder,
+# DESIGN.md "Windows"). This shows it in `docker compose ps` if one becomes unwritable later.
+HEALTHCHECK --interval=60s --timeout=5s --start-period=10s \
+  CMD ["sh", "-c", "test -w \"$WORKSPACES_DIR\" && test -x \"$WORKSPACES_DIR\" && test -w \"$CLAUDE_CONFIG_DIR\" && test -x \"$CLAUDE_CONFIG_DIR\""]
 # Moves the secrets out of the environment before node starts.
 CMD ["sh", "start.sh", "dist/index.js"]

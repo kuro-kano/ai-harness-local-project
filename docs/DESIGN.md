@@ -809,7 +809,11 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 **Windows**
 
 - เก็บ `~/harness` ไว้ใน filesystem ของ WSL และเช็คว่า `id -u` เป็น 1000
-- สร้าง `data/`, `config/`, `agents/`, `workspaces/` และ `sessions/` ด้วย user ของคุณก่อน `docker compose up` ครั้งแรก ถ้าปล่อยให้ Docker สร้าง โฟลเดอร์จะเป็นของ root และ container ที่รันเป็น uid 1000 จะเขียนไม่ได้
+- สร้าง `data/`, `config/`, `agents/`, `workspaces/` และ `sessions/` ด้วย user ของคุณก่อน `docker compose up` ครั้งแรก ถ้าปล่อยให้ Docker สร้าง โฟลเดอร์จะเป็นของ root และ container ที่รันเป็น uid 1000 จะเขียนไม่ได้ (repo มี `.gitkeep` ในทั้งห้าโฟลเดอร์ clone จึงมีให้แล้ว)
+- **Docker Desktop เริ่ม container ก่อน WSL แชร์โฟลเดอร์** (พบ 2026-12-11): หลังเปิด Windows หรือ restart Docker Desktop, Docker เริ่ม container ที่ `restart: unless-stopped` ก่อนที่ไฟล์ของ distro จะพร้อม bind mount จึงได้โฟลเดอร์เปล่าของ root บน tmpfs (`/docker-desktop-bind-mounts/<distro>/…` ใน `/proc/self/mountinfo`) แทนโฟลเดอร์จริง ครั้งนั้น app ล้มเพราะเปิด SQLite ไม่ได้ แล้ว Docker เริ่มใหม่และได้โฟลเดอร์จริง ส่วน runner ไม่ล้ม จึงรันต่อกับ `/workspaces` และ `/sessions` ที่ว่าง: workspace ทุกอันขึ้นว่าโฟลเดอร์หายไป สร้าง workspace ได้ `EACCES` และ `docker compose up -d` ไม่ช่วย เพราะไม่สร้าง container ใหม่เมื่อ config ไม่เปลี่ยน
+  - ทั้ง app (`data/`, `config/`, `agents/`) และ runner (`workspaces/`, `sessions/`) ตรวจตอนเริ่มว่าเขียนโฟลเดอร์ของตัวเองได้ (`unwritableFolders()` ใน `@harness/shared/folders` สร้างโฟลเดอร์ที่ยังไม่มีก่อน เหมือนที่ app ทำตอน dev) ถ้าไม่ได้ เขียนใน log ว่าโฟลเดอร์ไหน เจ้าของ, mode, mount มาจากไหน และทางแก้ แล้วออกด้วย exit 1 Docker จึงเริ่มใหม่จนกว่าโฟลเดอร์จริงจะมา
+  - runner image มี `HEALTHCHECK` ที่ตรวจว่ายังเขียน `workspaces/` และ `sessions/` ได้ ถ้าโฟลเดอร์ใช้ไม่ได้ทีหลัง `docker compose ps` ขึ้น `unhealthy`
+  - container ที่รันกับโฟลเดอร์เปล่าอยู่แล้ว: `docker compose up -d --force-recreate` (หรือ `docker compose restart`) หลัง WSL พร้อม
 - Ollama: ใช้ [v0.14.0 ขึ้นไป](https://ollama.com/blog/claude) ซึ่งรับ Anthropic Messages API แล้วตั้ง context length ใน Settings ของ Ollama อย่างน้อย 16K สำหรับ local job และอย่างน้อย 64K ถ้าจะรัน worker บน local model ([Ollama context length](https://docs.ollama.com/context-length))
 - container เรียก Ollama ที่ `http://host.docker.internal:11434` ถ้าต่อไม่ติด ตั้ง `OLLAMA_HOST=0.0.0.0:11434` แล้วใช้ Windows Firewall จำกัดให้รับเฉพาะ subnet ของ WSL/Docker
 

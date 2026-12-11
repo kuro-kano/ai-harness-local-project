@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { unwritableFolders } from '@harness/shared/folders';
 import { pino } from 'pino';
 import { AppChannel } from './app-channel.ts';
 import { ConfigError, loadConfig, scrubEnv } from './config.ts';
@@ -23,6 +24,14 @@ try {
     process.exit(1);
   }
   throw error;
+}
+
+// Docker Desktop can start the container before WSL shares the bind-mounted folders, which are then
+// empty and root-owned. Exiting lets Docker start it again until they are there (DESIGN.md "Windows").
+const unwritable = await unwritableFolders([config.workspacesDir, config.claudeConfigDir]);
+if (unwritable.length > 0) {
+  for (const problem of unwritable) console.error(problem);
+  process.exit(1);
 }
 
 // For `claude auth status`, which inherits this. Each session gets a folder of its own below it.

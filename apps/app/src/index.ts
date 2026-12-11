@@ -1,3 +1,4 @@
+import { unwritableFolders } from '@harness/shared/folders';
 import { ConfigError, loadConfig } from './config.ts';
 import { createHarness } from './harness.ts';
 import { createLogger } from './logger.ts';
@@ -15,6 +16,13 @@ async function main(): Promise<void> {
       process.exit(1);
     }
     throw error;
+  }
+  // Docker Desktop can start the container before WSL shares the bind-mounted folders, which are then
+  // empty and root-owned. Exiting lets Docker start it again until they are there (DESIGN.md "Windows").
+  const unwritable = await unwritableFolders([config.dataDir, config.configDir, config.agentsDir]);
+  if (unwritable.length > 0) {
+    for (const problem of unwritable) console.error(problem);
+    process.exit(1);
   }
 
   const log = createLogger(config);
