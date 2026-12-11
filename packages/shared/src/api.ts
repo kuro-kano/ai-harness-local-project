@@ -222,15 +222,14 @@ export type CreateTaskResponse = z.infer<typeof CreateTaskResponse>;
 export const PlanAnswers = z.record(z.string(), z.array(z.string().trim().min(1).max(4000)).min(1));
 export type PlanAnswers = z.infer<typeof PlanAnswers>;
 
-/** POST /api/plans/:id/revise: feedback, answers or both, plus the edits made in the card first. */
+/** POST /api/plans/:id/revise: feedback, answers or both. The card's edits go with them from `plans.edited_json`. */
 export const RevisePlanRequest = z
-  .strictObject({ feedback: MessageText.optional(), answers: PlanAnswers.optional(), edited: Plan.optional() })
+  .strictObject({ feedback: MessageText.optional(), answers: PlanAnswers.optional() })
   .refine((body) => body.feedback !== undefined || Object.keys(body.answers ?? {}).length > 0, {
     message: 'feedback or answers is required',
   });
 export type RevisePlanRequest = z.infer<typeof RevisePlanRequest>;
 
-/** POST /api/plans/:id/approve. `edited`: the plan as changed in the card. */
 /**
  * POST /api/tasks/:id/planner/revise: a message to the Planner when no plan waits, after a first
  * draft that stopped or failed (also "out of turns without a plan"). With a plan, revise the plan.
@@ -238,8 +237,20 @@ export type RevisePlanRequest = z.infer<typeof RevisePlanRequest>;
 export const RevisePlannerRequest = z.strictObject({ feedback: MessageText });
 export type RevisePlannerRequest = z.infer<typeof RevisePlannerRequest>;
 
-export const ApprovePlanRequest = z.strictObject({ edited: Plan.optional() });
+/** POST /api/plans/:id/approve: no fields. The plan approved is `plans.edited_json`, or the plan when there is none. */
+export const ApprovePlanRequest = z.strictObject({});
 export type ApprovePlanRequest = z.infer<typeof ApprovePlanRequest>;
+
+/**
+ * PUT /api/plans/:id/edits: the plan as the card shows it, the whole of it, sent debounced while
+ * the user edits (DESIGN.md "Plan card"). Null, or a plan equal to the Planner's, clears the edits.
+ */
+export const SavePlanEditsRequest = z.strictObject({ edited: Plan.nullable() });
+export type SavePlanEditsRequest = z.infer<typeof SavePlanEditsRequest>;
+
+/** What is stored now (null: no edits) and the checks of the plan that Confirm would approve. */
+export const SavePlanEditsResponse = z.object({ edited: Plan.nullable(), warnings: z.array(z.string()) });
+export type SavePlanEditsResponse = z.infer<typeof SavePlanEditsResponse>;
 
 export const ApprovePlanResponse = z.object({ sessionId: z.string() });
 export type ApprovePlanResponse = z.infer<typeof ApprovePlanResponse>;
@@ -354,6 +365,20 @@ export const SessionDto = z.object({
 });
 export type SessionDto = z.infer<typeof SessionDto>;
 
+/**
+ * The latest draft that ended (DESIGN.md "Planner"): with a plan, stopped or failed. With a plan
+ * waiting (state `waiting`), `stopped` or `failed` is a revision that did not finish, which the plan
+ * card shows as a note.
+ */
+export const LastDraft = z.object({
+  outcome: z.enum(['plan', 'stopped', 'failed']),
+  /** Only with `failed`; null there too when the stored error does not parse. */
+  error: PlannerError.nullable(),
+  /** Milliseconds. Null when not recorded: drafts that stopped or failed before migration 0004. */
+  finishedAt: z.number().nullable(),
+});
+export type LastDraft = z.infer<typeof LastDraft>;
+
 export const PlannerDto = z.object({
   state: PlannerState,
   /** Null when the Planner was skipped. */
@@ -361,8 +386,8 @@ export const PlannerDto = z.object({
   effort: PlannerEffort,
   /** When the latest message to the Planner was sent. Null before the first. */
   startedAt: z.number().nullable(),
-  /** Why the latest draft failed; null unless `planner_status` is `failed`. */
-  error: PlannerError.nullable(),
+  /** How the latest draft ended. Null while one drafts, and when the Planner was skipped. */
+  lastDraft: LastDraft.nullable(),
   /** Usage of the task without a session: the Planner's drafts. */
   costUsd: z.number(),
 });
@@ -374,9 +399,12 @@ export const PlanVersionDto = z.object({
   status: PlanStatus,
   createdAt: z.number(),
   plan: Plan,
-  /** The plan as approved with the card's edits; null when nothing was changed. */
+  /**
+   * The card's edits (`plans.edited_json`), stored as the user edits; null when nothing differs from
+   * `plan`. Of an approved plan: what was approved. Of a superseded one: what went with its revise.
+   */
   edited: Plan.nullable(),
-  /** validatePlan against the agents, models and cap of now. Only for the proposed plan; empty for others. */
+  /** validatePlan of `edited ?? plan` (what Confirm checks) against the agents, models and cap of now. Only for the proposed plan; empty for others. */
   warnings: z.array(z.string()),
   /** What was sent that led to this version: the request for the first draft, then the revise message. */
   message: z.string().nullable(),

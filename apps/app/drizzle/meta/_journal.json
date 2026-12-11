@@ -29,6 +29,13 @@
       "when": 1796931761592,
       "tag": "0003_usage_kind",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796934205257,
+      "tag": "0004_planner_finished_at",
+      "breakpoints": true
     }
   ]
 }

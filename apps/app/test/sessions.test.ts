@@ -136,7 +136,7 @@ describe('creating a task', () => {
     const detail = await get<TaskDetail>(`/tasks/${taskId}`);
     // The interim title is the first line cut at 80, as on the Planner path; a plan's title stays within 60.
     expect(detail.task).toMatchObject({ title: 'ก'.repeat(80), status: 'running', budgetCapUsd: 5 });
-    expect(detail.planner).toEqual({ state: 'skipped', model: null, effort: 'xhigh', startedAt: null, error: null, costUsd: 0 });
+    expect(detail.planner).toEqual({ state: 'skipped', model: null, effort: 'xhigh', startedAt: null, lastDraft: null, costUsd: 0 });
     expect(detail.plans).toMatchObject([{ version: 1, status: 'approved', plan: { title: 'ก'.repeat(60) }, edited: null, warnings: [], message: null, costUsd: null }]);
     expect(detail.sessions).toMatchObject([{ id: sessionId, role: 'main', key: 'main', agent: 'coder', status: 'running', budgetUsd: 5, lastError: null }]);
     expect(h.ctx.db.select().from(plans).get()!.json).toMatchObject({ mode: 'single', main: { agent: 'coder', budget_usd: 5 }, workers: [] });

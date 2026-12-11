@@ -42,6 +42,8 @@ export const tasks = sqliteTable(
     plannerStatus: text('planner_status', { enum: ['drafting', 'ready', 'stopped', 'failed'] }),
     /** Why the latest draft failed (PlannerError). */
     plannerErrorJson: text('planner_error_json', { mode: 'json' }).$type<PlannerError>(),
+    /** When the latest draft ended (ms): with a plan, stopped or failed. Null while one drafts, and when not recorded. */
+    plannerFinishedAt: integer('planner_finished_at'),
     createdAt: integer('created_at').notNull().default(now),
   },
   (t) => [index('tasks_created_at_idx').on(t.createdAt)],

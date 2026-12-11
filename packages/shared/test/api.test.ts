@@ -6,6 +6,7 @@ import {
   HarnessMessageEvent,
   PendingApproval,
   RevisePlanRequest,
+  SavePlanEditsRequest,
   SessionEventsQuery,
   ValidateAgentRequest,
   agentState,
@@ -45,22 +46,26 @@ describe('plan requests', () => {
     assumptions: [],
   };
 
-  it('revises with feedback or answers, plus the edits made first', () => {
+  it('revises with feedback or answers; the edits are stored, never in the body', () => {
     expect(RevisePlanRequest.parse({ feedback: ' shorter ' })).toEqual({ feedback: 'shorter' });
-    expect(RevisePlanRequest.parse({ answers: { 'Which?': ['A'] }, edited: plan })).toEqual({ answers: { 'Which?': ['A'] }, edited: plan });
+    expect(RevisePlanRequest.parse({ answers: { 'Which?': ['A'] } })).toEqual({ answers: { 'Which?': ['A'] } });
   });
 
-  it.each([{}, { edited: plan }, { answers: {} }, { answers: { 'Which?': [] } }, { feedback: '  ' }, { feedback: 'x', edited: { ...plan, extra: 1 } }])(
-    'refuses the revision %j',
-    (body) => {
-      expect(RevisePlanRequest.safeParse(body).success).toBe(false);
-    },
-  );
+  it.each([{}, { edited: plan }, { answers: {} }, { answers: { 'Which?': [] } }, { feedback: '  ' }, { feedback: 'x', edited: plan }])('refuses the revision %j', (body) => {
+    expect(RevisePlanRequest.safeParse(body).success).toBe(false);
+  });
 
-  it('approves with or without edits', () => {
+  it('approves with an empty body: the edits are stored', () => {
     expect(ApprovePlanRequest.parse({})).toEqual({});
-    expect(ApprovePlanRequest.parse({ edited: plan })).toEqual({ edited: plan });
-    expect(ApprovePlanRequest.safeParse({ edited: { ...plan, title: undefined } }).success).toBe(false);
+    expect(ApprovePlanRequest.safeParse({ edited: plan }).success).toBe(false);
+  });
+
+  it('saves the whole plan as edited, or null', () => {
+    expect(SavePlanEditsRequest.parse({ edited: plan })).toEqual({ edited: plan });
+    expect(SavePlanEditsRequest.parse({ edited: null })).toEqual({ edited: null });
+    for (const body of [{}, { edited: { ...plan, extra: 1 } }, { edited: { ...plan, title: undefined } }, { edited: plan, feedback: 'x' }]) {
+      expect(SavePlanEditsRequest.safeParse(body).success).toBe(false);
+    }
   });
 });
 

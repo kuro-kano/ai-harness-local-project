@@ -86,11 +86,22 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] A 409 `plan_proposed` from Revise without a plan shows the plan that just arrived and keeps the typed text (asked by the user 2026-12-11)
   - [x] The Planner node and the card without a plan for `failed` `no_plan` ("out of turns without a plan"): Retry, Revise and Cancel (asked by the user 2026-12-11)
   - [x] Rail text for `stopped` and `failed` (step 2 left the generic "ถูกขัดจังหวะ" and "ผิดพลาด"); the session line's Planner text per state is a first version from step 2
+- [x] The user's decisions on step 6 (2026-12-11), before step 7
+  - [x] `POST /api/tasks/:id/done`: 409 `task_planning` while planning (Cancel or Confirm are the way out) and 409 `task_cancelled` for a cancelled task
+  - [x] DESIGN.md: New task's agent list is below the form ("ใต้ฟอร์ม")
+  - [x] `PlannerDto.lastDraft { outcome: plan | stopped | failed, error, finishedAt }` instead of `PlannerDto.error`, with `tasks.planner_finished_at` (migration 0004)
+  - [x] `PlannerError.reason`: `max_turns` | `invalid_twice` for `no_plan`, `task_cap` | `daily_cap` for `budget`; the web picks its texts from the codes, never from app's English message
+  - [x] Card edits on the server: `PUT /api/plans/:id/edits`; Confirm and revise use `plans.edited_json`
 - [ ] Step 7. UI: Plan card
-  - [ ] Step 6 left a first version of the card (`components/planner-panel.tsx` `PlanCard`: version, total budget, title, summary, ยืนยันแผน without edits, แก้แผน, ยกเลิก, and only ยกเลิก during a draft). Step 7 adds the sessions table, the prompt, the questions with the `assumed` line, assumptions and warnings, the inline edits sent with Confirm and with revise (the composer sends only `feedback` now), and `plan_invalid` with its list (`ApiRequestError` does not keep `error.details` yet)
-  - [ ] The title is editable inline (at most 60 characters), like the other fields
-  - [ ] A failed revision (also `no_plan`) is a note on the plan card with Retry; Revise and Confirm stay available
-  - [ ] A stopped revision is a note too, but `PlannerDto` cannot tell it apart: with a proposed plan its state is `waiting` and `error` is null, as for a plan with nothing after it. Needs one more field (a contract change, with its callers)
+  - [ ] Step 6 left a first version of the card (`components/planner-panel.tsx` `PlanCard`: version, total budget, title, summary, ยืนยันแผน, แก้แผน, ยกเลิก, and only ยกเลิก during a draft). Step 7 adds:
+  - [ ] The sessions table (Session, Agent, Model, Effort, Budget, เริ่ม)
+  - [ ] "ดู prompt ของ main": collapsed, editable, with "ประมาณ N tokens"; worker briefs editable
+  - [ ] Questions with option chips and free text, the "ถ้าไม่ตอบ แผนนี้ใช้ …" line from `assumed`, and "ส่งคำตอบให้ Planner" (revise with `answers`)
+  - [ ] Assumptions in one line, and the warnings (from `edited ?? plan`)
+  - [ ] The title editable inline (at most 60 characters), like the other fields
+  - [ ] The editing UI on the stored edits: a debounced `PUT /api/plans/:id/edits` with the whole plan; the pending save finishes before Confirm and before revise; the answer does not overwrite the field being typed; a reload shows `edited`
+  - [ ] `plan_invalid` with its list from `error.details` (`ApiRequestError` does not keep `details` yet)
+  - [ ] A failed or stopped revision is a note on the plan card from `planner.lastDraft` (outcome, reason codes, `finishedAt`) with Retry; Revise and Confirm stay available
 - [ ] Step 8. UI: plan history and diff
   - [ ] "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate; the actual rate in a tooltip is optional
 - [ ] Step 9. Final check
@@ -103,10 +114,10 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 6, and the user's checks before step 5 and before step 6.
+- Done: steps 0 to 6, the user's checks before step 5 and before step 6, and the user's decisions on step 6.
 - In progress: none.
-- Next: step 7 (UI: Plan card).
-- Decisions not in DESIGN.md: none. Every decision of steps 4 and 5 and of the checks before step 6 is in DESIGN.md.
+- Next: step 7 (UI: Plan card), with the checklist above.
+- Decisions not in DESIGN.md: none. The decisions on step 6 are in DESIGN.md ("Plan", "Planner", "Plan card", the tables and the endpoint table).
 
 ## Stop points
 
@@ -266,5 +277,20 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The composer's label says "เพื่อขอแผน" without a plan and "เพื่อแก้แผน" with one; it takes text during a draft but does not send it. After a 409 `plan_proposed` or `plan_superseded` the task is read again and the text stays.
   - The text next to "ร่างแผน" names the Planner model and says the draft is paid from the task's budget; the average cost is P4.
   - Step 6 has a first Plan card with Confirm, so a task can go from New task to main before step 7. Step 7's checklist lists what it adds.
-- Found, not changed (for the user): `POST /api/tasks/:id/done` closes a planning task. `finishTask()` checks only for active sessions, and a planning task has none, so it becomes `done` while its Planner process stays open until the idle timeout (the gateway refuses its token, as the task no longer plans). The UI no longer offers it.
+- Found, not changed (for the user): `POST /api/tasks/:id/done` closes a planning task. `finishTask()` checks only for active sessions, and a planning task has none, so it becomes `done` while its Planner process stays open until the idle timeout (the gateway refuses its token, as the task no longer plans). The UI no longer offers it. Fixed after step 6: 409 `task_planning` (see below).
+
+### After step 6: the user's decisions
+- Asked by the user 2026-12-11, before step 7. All five, plus two more after the first report: the budget reason codes and done on a cancelled task.
+- Files, shared: `src/planner.ts` (`NoPlanReason`, `BudgetReason`, `PlannerErrorReason`; `PlannerError.reason`, null by default for rows stored before it), `src/api.ts` (`LastDraft`; `PlannerDto.lastDraft` instead of `error`; `RevisePlanRequest` without `edited`; `ApprovePlanRequest` is `{}`; `SavePlanEditsRequest`/`Response`); tests `test/api.test.ts`, `test/planner.test.ts`.
+- Files, app: `src/sessions/manager.ts` (`finishTask`: 409 `task_planning`, 409 `task_cancelled`), `src/db/schema.ts` and `drizzle/0004_planner_finished_at.sql` (+ meta; backfills `ready` tasks from the turn that stored their plan), `src/planner/service.ts` (`planner_finished_at` set when a draft ends and cleared when one starts; one timestamp for a stored plan and its turn; `reason` in `#answered` and from `budgetReason()`; `saveEdits()` in the task's queue; approve and revise read `edited_json`), `src/services/tasks.ts` (`lastDraftOf()`; warnings of `edited ?? plan`), `src/routes/plans.ts` (`PUT /plans/:id/edits`); tests `test/planner.test.ts`, `test/tasks.test.ts`, `test/sessions.test.ts`, `test/db.test.ts`.
+- Files, web: `src/lib/error-text.ts` (`task_planning`, `task_cancelled`; `plannerErrorText()` from `code` and `reason` only), `src/components/planner-panel.tsx` and `session-line.tsx` (`lastDraft.error`); tests `test/planner.test.tsx`, `test/events.ts`.
+- Files, docs: `docs/DESIGN.md` ("Plan": `no_plan` reasons; "Planner": `planner_finished_at`, `lastDraft`, budget reasons, Confirm on the stored edits, done while planning or cancelled; "Plan card": texts by reason, the stored-edits flow; the New task row; the `tasks` and `plans` rows; the endpoint table; the P2 prompt's edits line), this file.
+- Tests: typecheck and lint pass; 919 tests pass (909 after step 6). Each of 25 new behaviours was broken once by a script and its test failed, then the file was restored: done while planning and when cancelled; `lastDraft` outcome and null while drafting; `finishedAt` when stopped, failed, stored and cancelled, cleared for a new draft; the `no_plan` reason, its null default and the card title; the card reading `lastDraft`; the task cap winning, the budget reason before a draft and from the gateway, the budget card text; edits equal to the plan stored as null, no broadcast, the queue behind Confirm; Confirm and revise on the stored edits; the approve body; warnings of `edited ?? plan`; the 0004 backfill. Not covered by a test: the two new Thai error texts.
+- Decisions made on the way (all in DESIGN.md):
+  - No reason found to keep the edits in the browser. `PUT` takes the whole plan and stores null when it equals the Planner's; it answers the stored edits and the warnings; it does not broadcast, so another tab sees the edits on its next read; it waits in the task's queue, so an edit after Confirm gets 409 `plan_superseded`. A superseded version keeps the edits that went with its revise.
+  - The approve and revise bodies refuse `edited` (strict objects), so an old client fails loudly instead of having its edits ignored.
+  - `lastDraft` is null while a draft runs. `finishedAt` is null for stopped or failed drafts from before migration 0004.
+  - Both caps reached: the reason is `task_cap`, since only a new task gets past it; the message still names both. A budget error without a reason (stored before) gets "ถึง budget"; a `no_plan` without one gets "Planner ร่างไม่ได้แผน". The card no longer has a title for both caps.
+  - A stored plan's turn and `planner_finished_at` share one timestamp (the backfill reads the turn).
+- Found: running vitest from `apps/app` instead of the root config fails every task read (`plannerStateOf is not a function`): the root config is the one that resolves `@harness/shared`. Not a bug in the code; run tests from the root.
 

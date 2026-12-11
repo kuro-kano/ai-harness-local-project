@@ -41,7 +41,7 @@ export const taskDetail = (sessionOverrides: Partial<SessionDto> = {}, overrides
   },
   sessions: [session(sessionOverrides)],
   pendingApprovals: [],
-  planner: { state: 'skipped', model: null, effort: 'xhigh', startedAt: null, error: null, costUsd: 0 },
+  planner: { state: 'skipped', model: null, effort: 'xhigh', startedAt: null, lastDraft: null, costUsd: 0 },
   plans: [
     {
       id: 'p1',

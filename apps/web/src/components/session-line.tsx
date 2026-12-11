@@ -32,7 +32,8 @@ export const PLANNER_STATE_TEXT: Record<PlannerState, string> = {
 
 /** The status line of the Planner node: why a draft failed, and which version was approved. */
 export function plannerText({ planner, plans }: Pick<TaskDetail, 'planner' | 'plans'>): string {
-  if (planner.state === 'failed' && planner.error) return plannerErrorText(planner.error).short;
+  const error = planner.lastDraft?.error;
+  if (planner.state === 'failed' && error) return plannerErrorText(error).short;
   if (planner.state === 'approved') {
     const approved = plans.find((p) => p.status === 'approved');
     if (approved) return `ยืนยัน v${approved.version} แล้ว`;

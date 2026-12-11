@@ -14,7 +14,7 @@ import { silentLogger, tempDir } from './helpers.ts';
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** Entries in drizzle/meta/_journal.json. */
-const MIGRATIONS = 4;
+const MIGRATIONS = 5;
 
 const TABLES = [
   'approvals',
@@ -107,7 +107,7 @@ describe('database', () => {
     const { db, sqlite } = openDatabase(file);
     cleanups.push(() => sqlite.close());
     expect(db.select().from(tasks).all()).toMatchObject([
-      { id: 't1', plannerModel: null, plannerSdkSessionId: null, plannerTokenHash: null, plannerStatus: null, plannerErrorJson: null },
+      { id: 't1', plannerModel: null, plannerSdkSessionId: null, plannerTokenHash: null, plannerStatus: null, plannerErrorJson: null, plannerFinishedAt: null },
     ]);
     const insert = (id: string) =>
       sqlite.exec(
@@ -145,6 +145,51 @@ describe('database', () => {
       { taskId: 't1', sessionId: null, kind: 'planner' },
       { taskId: null, sessionId: null, kind: 'limits_check' },
     ]);
+  });
+
+  it('migrates a database of step 6: a draft that ended with a plan ended when the plan was stored', () => {
+    const { dir, cleanup } = tempDir();
+    cleanups.push(cleanup);
+    const file = path.join(dir, 'harness.db');
+    const old = new Database(file);
+    const journal = JSON.parse(readFileSync(path.join(MIGRATIONS_DIR, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string; when: number }[] };
+    old.exec('create table __drizzle_migrations (id integer primary key, hash text not null, created_at numeric)');
+    for (const entry of journal.entries.slice(0, 4)) {
+      old.exec(readFileSync(path.join(MIGRATIONS_DIR, `${entry.tag}.sql`), 'utf8'));
+      old.prepare('insert into __drizzle_migrations (hash, created_at) values (?, ?)').run(entry.tag, entry.when);
+    }
+    old.exec("insert into workspaces (id, name) values ('w', 'shop')");
+    const task = (id: string, status: string | null) =>
+      old.prepare("insert into tasks (id, title, request, workspace_id, status, budget_cap_usd, planner_effort, planner_status) values (?, 't', 'r', 'w', 'planning', 5, 'xhigh', ?)").run(id, status);
+    const turn = (taskId: string, role: string, planId: string | null, at: number) =>
+      old.prepare('insert into planner_turns (id, task_id, role, content, plan_id, created_at) values (?, ?, ?, ?, ?, ?)').run(`${taskId}-${at}`, taskId, role, 'x', planId, at);
+    task('ready', 'ready');
+    for (const [id, version] of [['p1', 1], ['p2', 2]] as const) {
+      old.prepare("insert into plans (id, task_id, version, json, status) values (?, 'ready', ?, '{}', 'proposed')").run(id, version);
+    }
+    turn('ready', 'user', null, 100);
+    turn('ready', 'assistant', 'p1', 200);
+    turn('ready', 'user', null, 300);
+    turn('ready', 'assistant', 'p2', 400);
+    task('stopped', 'stopped');
+    turn('stopped', 'user', null, 100);
+    task('failed', 'failed');
+    turn('failed', 'user', null, 100);
+    turn('failed', 'assistant', null, 200);
+    task('drafting', 'drafting');
+    turn('drafting', 'user', null, 100);
+    task('skipped', null);
+    old.close();
+
+    const { db, sqlite } = openDatabase(file);
+    cleanups.push(() => sqlite.close());
+    expect(Object.fromEntries(db.select({ id: tasks.id, at: tasks.plannerFinishedAt }).from(tasks).all().map((t) => [t.id, t.at]))).toEqual({
+      ready: 400,
+      stopped: null,
+      failed: null,
+      drafting: null,
+      skipped: null,
+    });
   });
 
   it('seeds every default setting once and never overwrites', () => {

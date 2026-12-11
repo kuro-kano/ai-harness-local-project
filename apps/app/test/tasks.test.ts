@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Plan, PlannerError, TaskDetail, TaskListItem } from '@harness/shared';
 import { plannerTurns, plans, tasks, usage, workspaces } from '../src/db/schema.ts';
@@ -63,7 +64,7 @@ const addPlan = (taskId: string, version: number, status: 'proposed' | 'supersed
 describe('a planning task', () => {
   it('is drafting before its first plan, with no versions yet', async () => {
     const id = planningTask();
-    expect((await detail(id)).planner).toEqual({ state: 'drafting', model: 'claude-opus-5-5', effort: 'high', startedAt: null, error: null, costUsd: 0 });
+    expect((await detail(id)).planner).toEqual({ state: 'drafting', model: 'claude-opus-5-5', effort: 'high', startedAt: null, lastDraft: null, costUsd: 0 });
     expect((await detail(id)).plans).toEqual([]);
     expect(await listed(id)).toMatchObject({ status: 'planning', plannerState: 'drafting' });
   });
@@ -87,18 +88,39 @@ describe('a planning task', () => {
   });
 
   it('keeps the reason a draft failed, also while an earlier plan waits', async () => {
-    const error: PlannerError = { code: 'limited', message: 'plan limit reached', resetsAt: 1_900_000_000_000 };
-    const id = planningTask({ plannerStatus: 'failed', plannerErrorJson: error });
-    expect((await detail(id)).planner).toMatchObject({ state: 'failed', error });
+    const error: PlannerError = { code: 'limited', message: 'plan limit reached', resetsAt: 1_900_000_000_000, reason: null };
+    const id = planningTask({ plannerStatus: 'failed', plannerErrorJson: error, plannerFinishedAt: 4000 });
+    expect((await detail(id)).planner).toMatchObject({ state: 'failed', lastDraft: { outcome: 'failed', error, finishedAt: 4000 } });
     expect(await listed(id)).toMatchObject({ plannerState: 'failed' });
 
     addPlan(id, 1, 'proposed', plan());
-    expect((await detail(id)).planner).toMatchObject({ state: 'waiting', error });
+    expect((await detail(id)).planner).toMatchObject({ state: 'waiting', lastDraft: { outcome: 'failed', error, finishedAt: 4000 } });
   });
 
-  it('shows no error for a corrupt record of one', async () => {
+  it('tells a stopped revision from a plan with nothing after it: both wait, the last draft differs', async () => {
+    const id = planningTask({ plannerStatus: 'ready', plannerFinishedAt: 3000 });
+    addPlan(id, 1, 'proposed', plan());
+    expect((await detail(id)).planner).toMatchObject({ state: 'waiting', lastDraft: { outcome: 'plan', error: null, finishedAt: 3000 } });
+
+    const stopped = planningTask({ plannerStatus: 'stopped', plannerFinishedAt: 5000 });
+    addPlan(stopped, 1, 'proposed', plan());
+    expect((await detail(stopped)).planner).toMatchObject({ state: 'waiting', lastDraft: { outcome: 'stopped', error: null, finishedAt: 5000 } });
+    // Not recorded (before migration 0004).
+    expect((await detail(planningTask({ plannerStatus: 'stopped' }))).planner.lastDraft).toEqual({ outcome: 'stopped', error: null, finishedAt: null });
+  });
+
+  it('reads an error stored before the reason existed, and shows no error for a corrupt record of one', async () => {
+    const old = planningTask({ plannerStatus: 'failed', plannerErrorJson: { code: 'no_plan', message: 'no plan', resetsAt: null } as unknown as PlannerError });
+    expect((await detail(old)).planner.lastDraft?.error).toEqual({ code: 'no_plan', message: 'no plan', resetsAt: null, reason: null });
     const id = planningTask({ plannerStatus: 'failed', plannerErrorJson: { code: 'teleported' } as unknown as PlannerError });
-    expect((await detail(id)).planner).toMatchObject({ state: 'failed', error: null });
+    expect((await detail(id)).planner).toMatchObject({ state: 'failed', lastDraft: { outcome: 'failed', error: null } });
+  });
+
+  it('warns about the plan as edited, which is what Confirm checks', async () => {
+    const id = planningTask({ plannerStatus: 'ready' });
+    addPlan(id, 1, 'proposed', plan());
+    h.ctx.db.update(plans).set({ editedJson: plan({ model: 'gpt-9' }) }).where(eq(plans.taskId, id)).run();
+    expect((await detail(id)).plans[0]).toMatchObject({ edited: plan({ model: 'gpt-9' }), warnings: ['main: model "gpt-9" is not in models.yaml'] });
   });
 
   it("charges the Planner's usage rows to the Planner, not other rows without a session", async () => {

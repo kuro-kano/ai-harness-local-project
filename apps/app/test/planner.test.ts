@@ -60,6 +60,11 @@ async function post(url: string, payload: object = {}) {
   const res = await h.publicServer.inject({ method: 'POST', url: `/api${url}`, headers: { ...browser(), cookie }, payload });
   return { status: res.statusCode, body: res.json(), code: res.json().error?.code as string | undefined };
 }
+/** PUT /plans/:id/edits, as the card saves its edits. */
+async function saveEdits(planId: string, edited: Plan | null) {
+  const res = await h.publicServer.inject({ method: 'PUT', url: `/api/plans/${planId}/edits`, headers: { ...browser(), cookie }, payload: { edited } });
+  return { status: res.statusCode, body: res.json(), code: res.json().error?.code as string | undefined };
+}
 async function detail(taskId: string): Promise<TaskDetail> {
   const res = await h.publicServer.inject({ method: 'GET', url: `/api/tasks/${taskId}`, headers: { ...browser(), cookie } });
   expect(res.statusCode).toBe(200);
@@ -190,7 +195,7 @@ describe('a new task with the Planner', () => {
     expect(sent).toContainEqual({ type: 'task.updated', taskId });
 
     const { planner, plans: versions } = await detail(taskId);
-    expect(planner).toMatchObject({ state: 'drafting', model: 'claude-opus-5-5', effort: 'high', error: null, costUsd: 0 });
+    expect(planner).toMatchObject({ state: 'drafting', model: 'claude-opus-5-5', effort: 'high', lastDraft: null, costUsd: 0 });
     expect(planner.startedAt).toBe(first!.createdAt);
     expect(versions).toEqual([]);
   });
@@ -211,7 +216,7 @@ describe('a new task with the Planner', () => {
     await boot({}, { onSession: (method) => { if (method === 'session.start') throw new Error('no room'); } });
     const taskId = await createTask();
     expect(task(taskId)).toMatchObject({ status: 'planning', plannerStatus: 'failed', plannerErrorJson: { code: 'start_failed' }, plannerTokenHash: null });
-    expect((await detail(taskId)).planner).toMatchObject({ state: 'failed', error: { code: 'start_failed' } });
+    expect((await detail(taskId)).planner).toMatchObject({ state: 'failed', lastDraft: { outcome: 'failed', error: { code: 'start_failed', reason: null }, finishedAt: expect.any(Number) } });
   });
 });
 
@@ -288,7 +293,19 @@ describe('a draft', () => {
     // Out of turns without calling the tool is an answer without a plan too.
     await play(taskId, INIT, MAX_TURNS);
     await settled(taskId);
-    expect(task(taskId)).toMatchObject({ plannerStatus: 'failed', plannerErrorJson: { code: 'no_plan' } });
+    expect(task(taskId)).toMatchObject({ plannerStatus: 'failed', plannerErrorJson: { code: 'no_plan', reason: 'max_turns' } });
+    expect(versions(taskId)).toEqual([]);
+  });
+
+  it('a second answer that does not parse either ends the draft with no_plan, reason invalid_twice', async () => {
+    await boot();
+    const taskId = await createTask();
+    await play(taskId, INIT, answer({ ...PLAN, mode: 'parallel' }));
+    await waitUntil(() => messages().length === 2);
+    await play(taskId, INIT, answer({ ...PLAN, workers: 'none' }));
+    await settled(taskId);
+    expect(task(taskId)).toMatchObject({ plannerStatus: 'failed', plannerErrorJson: { code: 'no_plan', reason: 'invalid_twice', resetsAt: null } });
+    expect((await detail(taskId)).planner).toMatchObject({ state: 'failed', lastDraft: { outcome: 'failed', error: { code: 'no_plan', reason: 'invalid_twice' } } });
     expect(versions(taskId)).toEqual([]);
   });
 
@@ -345,7 +362,8 @@ describe('revise, stop and retry', () => {
     await boot();
     const { taskId, v1 } = await ready();
     const edited = { ...PLAN, main: { ...PLAN.main, model: 'claude-haiku-5-5' } };
-    await h.ctx.planner.revise(v1, { feedback: 'Use pnpm, not npm.', edited });
+    await h.ctx.planner.saveEdits(v1, { edited });
+    await h.ctx.planner.revise(v1, { feedback: 'Use pnpm, not npm.' });
     expect(starts()).toHaveLength(1);
     expect(messages()).toHaveLength(2);
     expect(messages()[1]).toContain('Use pnpm, not npm.');
@@ -362,6 +380,8 @@ describe('revise, stop and retry', () => {
     expect(task(taskId).title).toBe('Fix login with pnpm');
     const { plans: dtos } = await detail(taskId);
     expect(dtos.map((p) => p.message)).toEqual([messages()[1], REQUEST]);
+    // v1 keeps the edits that went with its revise; v2 starts without any.
+    expect(dtos.map((p) => p.edited)).toEqual([null, edited]);
     await expect(h.ctx.planner.revise(v1, { feedback: 'Old' })).rejects.toMatchObject({ statusCode: 409, code: 'plan_superseded' });
   });
 
@@ -395,12 +415,19 @@ describe('revise, stop and retry', () => {
   it('Stop task interrupts the draft; its late result is dropped, its usage kept; Retry sends the same message again', async () => {
     await boot();
     const { taskId, v1 } = await ready();
+    const stored = turns(taskId).at(-1)!.createdAt;
+    expect((await detail(taskId)).planner).toMatchObject({ state: 'waiting', lastDraft: { outcome: 'plan', error: null, finishedAt: stored } });
     await h.ctx.planner.revise(v1, { feedback: 'Shorter.' });
     const revision = turns(taskId).at(-1)!;
+    expect((await detail(taskId)).planner).toMatchObject({ state: 'drafting', lastDraft: null });
+    expect(task(taskId).plannerFinishedAt).toBeNull();
     expect(await post(`/tasks/${taskId}/stop`)).toMatchObject({ status: 200 });
     expect(calls('session.interrupt').map((c) => c.id)).toEqual([pid(taskId)]);
     expect(task(taskId).plannerStatus).toBe('stopped');
-    expect((await detail(taskId)).planner.state).toBe('waiting');
+    // Still waiting with v1, and the card can tell that the revision stopped.
+    const view = await detail(taskId);
+    expect(view.planner).toMatchObject({ state: 'waiting', lastDraft: { outcome: 'stopped', error: null } });
+    expect(view.planner.lastDraft!.finishedAt).toBeGreaterThanOrEqual(revision.createdAt);
 
     await play(taskId, INIT, apiMessage('m2'), answer({ ...PLAN, title: 'Late' }));
     await flush();
@@ -415,10 +442,11 @@ describe('revise, stop and retry', () => {
     expect(turns(taskId)).toHaveLength(3);
     expect(turns(taskId).at(-1)).toMatchObject({ id: revision.id });
     expect(turns(taskId).at(-1)!.createdAt).toBeGreaterThan(revision.createdAt);
-    expect((await detail(taskId)).planner).toMatchObject({ state: 'drafting', startedAt: turns(taskId).at(-1)!.createdAt });
+    expect((await detail(taskId)).planner).toMatchObject({ state: 'drafting', startedAt: turns(taskId).at(-1)!.createdAt, lastDraft: null });
     await play(taskId, INIT, answer(PLAN));
     await settled(taskId);
     expect(versions(taskId).map((v) => v.status)).toEqual(['superseded', 'proposed']);
+    expect((await detail(taskId)).planner.lastDraft).toEqual({ outcome: 'plan', error: null, finishedAt: turns(taskId).at(-1)!.createdAt });
   });
 
   it('an interrupt that nobody asked for stops the draft', async () => {
@@ -434,9 +462,27 @@ describe('revise, stop and retry', () => {
     h.ctx.db.insert(usage).values({ taskId, sessionId: null, source: 'sdk', provider: 'anthropic', model: 'claude-opus-5-5', costUsd: 5 }).run();
     await h.ctx.planner.revise(v1, { feedback: 'More.' });
     expect(messages()).toHaveLength(1);
-    expect(task(taskId)).toMatchObject({ plannerStatus: 'failed', plannerErrorJson: { code: 'budget' } });
+    expect(task(taskId)).toMatchObject({ plannerStatus: 'failed', plannerErrorJson: { code: 'budget', reason: 'task_cap' } });
     expect((await detail(taskId)).planner.state).toBe('waiting');
     expect(h.ctx.approvals.pendingForTask(taskId)).toEqual([]);
+  });
+
+  it('names the cap a draft stopped at: the daily cap, or the task cap when both are reached', async () => {
+    await bootApiKey();
+    await h.ctx.settings.update({ 'budget.daily_usd': 1 });
+    const taskId = await createTask({ budgetUsd: 10 });
+    await play(taskId, INIT, answer(PLAN));
+    await settled(taskId);
+    const spend = (task: string | null, costUsd: number) =>
+      h.ctx.db.insert(usage).values({ taskId: task, sessionId: null, source: 'gateway', provider: 'anthropic', model: 'claude-opus-5-5', costUsd }).run();
+    // Other work spent the day's budget.
+    spend(null, 2);
+    await h.ctx.planner.revise(versions(taskId)[0]!.id, { feedback: 'More.' });
+    expect(task(taskId).plannerErrorJson).toMatchObject({ code: 'budget', reason: 'daily_cap', message: expect.stringMatching(/^day budget/) });
+    spend(taskId, 10);
+    await h.ctx.planner.retry(taskId);
+    expect(task(taskId).plannerErrorJson).toMatchObject({ code: 'budget', reason: 'task_cap', message: expect.stringContaining('day budget') });
+    expect(messages()).toHaveLength(1);
   });
 
   it('restart while drafting: a Planner the runner does not list stops; one it lists goes on', async () => {
@@ -515,7 +561,7 @@ describe('the Planner process and its token', () => {
     expect(h.ctx.approvals.pendingForTask(taskId)).toEqual([]);
     // What Claude Code then reports ends the draft with budget.
     await play(taskId, INIT, { type: 'result', subtype: 'success', is_error: true, api_error_status: 400, terminal_reason: 'api_error', result: 'API Error: 400 HARNESS_BUDGET_EXCEEDED: task' });
-    expect(task(taskId)).toMatchObject({ plannerStatus: 'failed', plannerErrorJson: { code: 'budget' } });
+    expect(task(taskId)).toMatchObject({ plannerStatus: 'failed', plannerErrorJson: { code: 'budget', reason: 'task_cap' } });
 
     // Not planning any more (Confirm and Cancel come in step 5): refused, with the reason in the log.
     h.ctx.db.update(tasks).set({ status: 'cancelled' }).where(eq(tasks.id, taskId)).run();
@@ -572,7 +618,10 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     await boot();
     const { taskId, v1 } = await ready();
     const edited = { ...PLAN, main: { ...PLAN.main, prompt: 'Fix it.\nAdd a test.' } };
-    expect(await post(`/plans/${v1}/revise`, { feedback: 'Keep it small.', answers: { 'ใช้ npm ไหม': ['ใช่'] }, edited })).toMatchObject({ status: 202, body: { ok: true } });
+    expect((await saveEdits(v1, edited)).status).toBe(200);
+    // The edits come from the plan, never from the body.
+    expect(await post(`/plans/${v1}/revise`, { feedback: 'x', edited })).toMatchObject({ status: 400, code: 'invalid_request' });
+    expect(await post(`/plans/${v1}/revise`, { feedback: 'Keep it small.', answers: { 'ใช้ npm ไหม': ['ใช่'] } })).toMatchObject({ status: 202, body: { ok: true } });
     expect(messages().at(-1)).toContain('Keep it small.');
     expect(messages().at(-1)).toContain('ใช้ npm ไหม → ใช่');
     expect(messages().at(-1)).toContain('<edited_text field="main.prompt">\nFix it.\nAdd a test.\n</edited_text>');
@@ -590,7 +639,9 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     await boot();
     const { taskId, v1 } = await ready({ budgetUsd: 3 });
     const edited = { ...PLAN, title: 'แก้ login', main: { ...PLAN.main, model: 'claude-haiku-5-5', effort: 'low' as const, budget_usd: 2.5, prompt: 'Fix the login bug. Add a test.' } };
-    const res = await post(`/plans/${v1}/approve`, { edited });
+    expect((await saveEdits(v1, edited)).status).toBe(200);
+    expect(await post(`/plans/${v1}/approve`, { edited: PLAN })).toMatchObject({ status: 400, code: 'invalid_request' });
+    const res = await post(`/plans/${v1}/approve`);
     expect(res.status).toBe(200);
     const { sessionId } = res.body as { sessionId: string };
 
@@ -625,12 +676,14 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     a.v1 = versions(a.taskId)[0]!.id;
     expect(await post(`/plans/${a.v1}/approve`)).toMatchObject({ status: 400, code: 'plan_invalid', body: { error: { details: [expect.stringContaining('budget')] } } });
     const fits = { ...PLAN, main: { ...PLAN.main, budget_usd: 1 } };
-    expect((await post(`/plans/${a.v1}/approve`, { edited: fits })).status).toBe(200);
+    expect(await saveEdits(a.v1, fits)).toMatchObject({ status: 200, body: { edited: fits, warnings: [] } });
+    expect((await post(`/plans/${a.v1}/approve`)).status).toBe(200);
     expect(versions(a.taskId)[0]!.editedJson).toEqual(fits);
     expect(mainRows(a.taskId)[0]).toMatchObject({ budgetUsd: 1, model: 'claude-sonnet-5-5', effort: 'high' });
 
     const b = await ready();
-    expect((await post(`/plans/${b.v1}/approve`, { edited: PLAN })).status).toBe(200);
+    expect(await saveEdits(b.v1, PLAN)).toMatchObject({ status: 200, body: { edited: null } });
+    expect((await post(`/plans/${b.v1}/approve`)).status).toBe(200);
     expect(versions(b.taskId)[0]).toMatchObject({ status: 'approved', editedJson: null });
     expect(task(b.taskId).title).toBe(PLAN.title);
   });
@@ -639,13 +692,61 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     await boot();
     const { taskId, v1 } = await ready();
     const bad = { ...PLAN, title: 'ก'.repeat(61), main: { ...PLAN.main, agent: 'nobody', model: 'gpt-9' } };
-    const res = await post(`/plans/${v1}/approve`, { edited: bad });
+    expect(await saveEdits(v1, bad)).toMatchObject({ status: 200, body: { edited: bad, warnings: expect.arrayContaining([expect.stringContaining('title')]) } });
+    const res = await post(`/plans/${v1}/approve`);
     expect(res).toMatchObject({ status: 400, code: 'plan_invalid' });
     expect(res.body.error.details).toEqual(expect.arrayContaining([expect.stringContaining('title'), expect.stringContaining('nobody'), expect.stringContaining('gpt-9')]));
-    expect(versions(taskId)[0]!.status).toBe('proposed');
+    expect(versions(taskId)[0]).toMatchObject({ status: 'proposed', editedJson: bad });
     expect(task(taskId).status).toBe('planning');
     expect(mainRows(taskId)).toEqual([]);
     expect(calls('session.close')).toEqual([]);
+  });
+
+  it('PUT edits: stored for the plan that waits, so a reload has them; equal to the plan clears them; checked as Confirm checks', async () => {
+    await boot();
+    const { taskId, v1 } = await ready({ budgetUsd: 3 });
+    const before = sent.length;
+    const edited = { ...PLAN, title: 'แก้ login', main: { ...PLAN.main, budget_usd: 5 } };
+    expect(await saveEdits(v1, edited)).toMatchObject({ status: 200, body: { edited, warnings: [expect.stringContaining('budget')] } });
+    expect(versions(taskId)[0]!.editedJson).toEqual(edited);
+    // A reload: the task view has them, and the warnings are of the plan Confirm would approve.
+    expect((await detail(taskId)).plans[0]).toMatchObject({ plan: PLAN, edited, warnings: [expect.stringContaining('budget')] });
+    // The tab that edits has them already: no refetch for every save.
+    expect(sent.slice(before)).toEqual([]);
+
+    expect(await saveEdits(v1, PLAN)).toMatchObject({ status: 200, body: { edited: null, warnings: [] } });
+    expect(versions(taskId)[0]!.editedJson).toBeNull();
+    expect((await saveEdits(v1, edited)).status).toBe(200);
+    expect(await saveEdits(v1, null)).toMatchObject({ status: 200, body: { edited: null } });
+    expect(versions(taskId)[0]!.editedJson).toBeNull();
+
+    const put = (planId: string, payload: unknown) => h.publicServer.inject({ method: 'PUT', url: `/api/plans/${planId}/edits`, headers: { ...browser(), cookie }, payload: payload as object });
+    expect((await put(v1, { edited: { ...PLAN, extra: 1 } })).statusCode).toBe(400);
+    expect((await put(v1, {})).statusCode).toBe(400);
+    expect(await saveEdits('nope', PLAN)).toMatchObject({ status: 404, code: 'plan_not_found' });
+
+    // Not while drafting, and never on a version that no longer waits.
+    expect((await post(`/plans/${v1}/revise`, { feedback: 'More.' })).status).toBe(202);
+    expect(await saveEdits(v1, edited)).toMatchObject({ status: 409, code: 'planner_busy' });
+    await play(taskId, INIT, answer({ ...PLAN, title: 'v2' }));
+    await settled(taskId);
+    expect(await saveEdits(v1, edited)).toMatchObject({ status: 409, code: 'plan_superseded' });
+    expect(versions(taskId)[0]!.editedJson).toBeNull();
+  });
+
+  it('Confirm approves the edits saved before it; an edit that comes after it finds the plan approved', async () => {
+    await boot();
+    const { taskId, v1 } = await ready();
+    const first = { ...PLAN, main: { ...PLAN.main, prompt: 'First.' } };
+    expect((await saveEdits(v1, first)).status).toBe(200);
+    const late = { ...PLAN, main: { ...PLAN.main, prompt: 'Too late.' } };
+    // Asked for in this order: the edit waits for Confirm, which scans the workspace first.
+    const approving = h.ctx.planner.approve(v1);
+    const after = h.ctx.planner.saveEdits(v1, { edited: late });
+    const { sessionId } = await approving;
+    await expect(after).rejects.toMatchObject({ statusCode: 409, code: 'plan_superseded' });
+    expect(versions(taskId)[0]).toMatchObject({ status: 'approved', editedJson: first });
+    expect(calls('session.send').at(-1)).toMatchObject({ id: sessionId, message: 'First.' });
   });
 
   it('Confirm: a main session that cannot start shows why, and Resume sends the approved prompt', async () => {
@@ -672,7 +773,7 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     const { taskId, v1 } = await ready();
     expect(await post(`/plans/${v1}/revise`, { feedback: 'More detail.' })).toMatchObject({ status: 202 });
     expect(await post(`/tasks/${taskId}/cancel`)).toMatchObject({ status: 200 });
-    expect(task(taskId)).toMatchObject({ status: 'cancelled', plannerStatus: 'stopped', plannerTokenHash: null });
+    expect(task(taskId)).toMatchObject({ status: 'cancelled', plannerStatus: 'stopped', plannerTokenHash: null, plannerFinishedAt: expect.any(Number) });
     expect(versions(taskId).map((v) => v.status)).toEqual(['cancelled']);
     expect(calls('session.close').map((c) => c.id)).toEqual([pid(taskId)]);
     // Events that were on their way before the process ended.
@@ -684,6 +785,26 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     expect((await detail(taskId)).planner.state).toBe('cancelled');
     expect(await post(`/tasks/${taskId}/cancel`)).toMatchObject({ status: 409, code: 'not_planning' });
     expect(await post('/tasks/nope/cancel')).toMatchObject({ status: 404, code: 'task_not_found' });
+  });
+
+  it('Done is refused while planning, drafting or not, and after Cancel, which is the way out', async () => {
+    await boot();
+    const taskId = await createTask();
+    expect(await post(`/tasks/${taskId}/done`)).toMatchObject({ status: 409, code: 'task_planning' });
+    await play(taskId, INIT, answer(PLAN));
+    await settled(taskId);
+    expect(await post(`/tasks/${taskId}/done`)).toMatchObject({ status: 409, code: 'task_planning' });
+    expect(await post(`/plans/${versions(taskId)[0]!.id}/revise`, { feedback: 'More.' })).toMatchObject({ status: 202 });
+    expect((await post(`/tasks/${taskId}/stop`)).status).toBe(200);
+    expect(await post(`/tasks/${taskId}/done`)).toMatchObject({ status: 409, code: 'task_planning' });
+    expect(task(taskId)).toMatchObject({ status: 'planning', plannerStatus: 'stopped' });
+    expect(calls('session.close')).toEqual([]);
+
+    expect((await post(`/tasks/${taskId}/cancel`)).status).toBe(200);
+    expect(task(taskId).status).toBe('cancelled');
+    // A cancelled task stays cancelled.
+    expect(await post(`/tasks/${taskId}/done`)).toMatchObject({ status: 409, code: 'task_cancelled' });
+    expect(task(taskId).status).toBe('cancelled');
   });
 
   it('the Planner token is refused after Confirm and after Cancel', async () => {
@@ -746,7 +867,10 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     await play(taskId, INIT, NO_PLAN);
     await settled(taskId);
     const failed = await detail(taskId);
-    expect(failed.planner).toMatchObject({ state: 'failed', error: { code: 'no_plan', message: expect.stringContaining('ran out of turns without a plan') } });
+    expect(failed.planner).toMatchObject({
+      state: 'failed',
+      lastDraft: { outcome: 'failed', error: { code: 'no_plan', reason: 'max_turns', message: expect.stringContaining('ran out of turns without a plan') } },
+    });
     expect(failed.plans).toEqual([]);
 
     // Retry: the request again.

@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PlanVersionDto, PlannerDto, TaskDetail } from '@harness/shared';
+import type { PlanVersionDto, PlannerDto, PlannerError, TaskDetail } from '@harness/shared';
 import { plannerErrorText } from '@/lib/error-text.ts';
 import { formatClock, formatDuration, formatReset, formatTime } from '@/lib/format.ts';
 import { useUi } from '@/stores/ui.ts';
@@ -45,13 +45,13 @@ const planning = (planner: Partial<PlannerDto> = {}, plans: PlanVersionDto[] = [
     ...base,
     task: { ...base.task, status: 'planning' },
     sessions: [],
-    planner: { state: 'drafting', model: 'claude-opus-5-5', effort: 'xhigh', startedAt: Date.now(), error: null, costUsd: 0.24, ...planner },
+    planner: { state: 'drafting', model: 'claude-opus-5-5', effort: 'xhigh', startedAt: Date.now(), lastDraft: null, costUsd: 0.24, ...planner },
     plans,
   };
 };
 
-const failed = (code: NonNullable<PlannerDto['error']>['code'], message: string, resetsAt: number | null = null) =>
-  planning({ state: 'failed', error: { code, message, resetsAt } });
+const failed = (code: PlannerError['code'], message: string, { resetsAt = null, reason = null }: Partial<Pick<PlannerError, 'resetsAt' | 'reason'>> = {}) =>
+  planning({ state: 'failed', lastDraft: { outcome: 'failed', error: { code, message, resetsAt, reason }, finishedAt: Date.now() } });
 
 const OUT_OF_TURNS = 'After the harness sent its answer back, the Planner again ran out of turns without a plan.';
 
@@ -109,7 +109,7 @@ describe('a draft at work', () => {
 
 describe('a first draft without a plan', () => {
   it('out of turns: the card says so, and Retry, แก้แผน and Cancel work', async () => {
-    const { user, posts } = openTask(failed('no_plan', OUT_OF_TURNS));
+    const { user, posts } = openTask(failed('no_plan', OUT_OF_TURNS, { reason: 'max_turns' }));
     const card = within(await screen.findByRole('article', { name: 'Planner ใช้ turn หมดโดยไม่ได้แผน' }));
     expect(card.getByText(OUT_OF_TURNS)).toBeInTheDocument();
     expect(plannerNode()).toHaveTextContent('ไม่ได้แผน');
@@ -141,12 +141,12 @@ describe('a first draft without a plan', () => {
 
   it('the plan limit: the reset time; the daily budget: a way to Settings', async () => {
     const resetsAt = new Date(2026, 11, 11, 18, 30).getTime();
-    const { unmount } = openTask(failed('limited', 'The plan usage limit was reached.', resetsAt));
+    const { unmount } = openTask(failed('limited', 'The plan usage limit was reached.', { resetsAt }));
     const limited = await screen.findByRole('article', { name: 'ชน limit ของ plan' });
     expect(limited).toHaveTextContent(`รีเซ็ต ${formatReset(resetsAt)}`);
     unmount();
 
-    openTask(failed('budget', 'day budget $5.00 reached ($5.02 used)'));
+    openTask(failed('budget', 'day budget $5.00 reached ($5.02 used)', { reason: 'daily_cap' }));
     const budget = within(await screen.findByRole('article', { name: 'ถึง budget ต่อวัน' }));
     expect(budget.getByRole('link', { name: 'เปิด Settings' })).toHaveAttribute('href', '/settings');
   });
@@ -254,13 +254,18 @@ describe('words', () => {
   });
 
   it('each failed draft in Thai, per DESIGN.md "Plan card"', () => {
-    const text = (code: Parameters<typeof failed>[0], message = '') => plannerErrorText({ code, message, resetsAt: null });
-    expect(text('no_plan', OUT_OF_TURNS).title).toBe('Planner ใช้ turn หมดโดยไม่ได้แผน');
-    expect(text('no_plan', 'After the harness sent its answer back, the Planner again answered with a plan that does not parse.').title).toBe('Planner ตอบแผนที่อ่านไม่ได้ 2 ครั้ง');
-    const task = text('budget', 'The gateway refused the draft: task budget $2.00 reached ($2.01 used).');
-    expect(task).toMatchObject({ title: 'ถึง budget ของงาน', settings: false });
+    const text = (code: PlannerError['code'], message = '', reason: PlannerError['reason'] = null) => plannerErrorText({ code, message, resetsAt: null, reason });
+    // From the reason code, never from app's English message.
+    expect(text('no_plan', 'does not parse', 'max_turns').title).toBe('Planner ใช้ turn หมดโดยไม่ได้แผน');
+    expect(text('no_plan', 'ran out of turns', 'invalid_twice').title).toBe('Planner ตอบแผนที่อ่านไม่ได้ 2 ครั้ง');
+    expect(text('no_plan', OUT_OF_TURNS).title).toBe('Planner ร่างไม่ได้แผน');
+    const task = text('budget', 'day budget $5.00 reached', 'task_cap');
+    expect(task).toMatchObject({ title: 'ถึง budget ของงาน', short: 'ถึง budget', settings: false });
     expect(task.help).toContain('สร้างงานใหม่ที่ budget สูงขึ้น');
-    expect(text('budget', 'task budget $2.00 reached ($2.01 used); day budget $5.00 reached ($5.10 used)')).toMatchObject({ title: 'ถึง budget ของงานและของวัน', settings: true });
+    const day = text('budget', 'task budget $2.00 reached', 'daily_cap');
+    expect(day).toMatchObject({ title: 'ถึง budget ต่อวัน', settings: true });
+    expect(day.help).toContain('Settings');
+    expect(text('budget', 'task budget $2.00 reached ($2.01 used)')).toEqual({ title: 'ถึง budget', short: 'ถึง budget', help: null, settings: false });
     expect(text('auth_mode_changed').help).toContain('ร่างต่อด้วย plan');
     expect(text('session_crashed')).toEqual({ title: 'ร่างแผนไม่สำเร็จ', short: 'ร่างไม่สำเร็จ', help: null });
   });

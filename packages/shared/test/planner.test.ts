@@ -39,4 +39,11 @@ describe('PlannerError', () => {
     expect(PlannerError.parse({ code: 'no_plan', message: 'no answer', resetsAt: null })).toMatchObject({ code: 'no_plan' });
     expect(PlannerError.safeParse({ code: 'max_turns', message: '', resetsAt: null }).success).toBe(false);
   });
+
+  it('says why no_plan and which cap budget reached; errors stored before the reason read as null', () => {
+    expect(PlannerError.parse({ code: 'no_plan', message: 'x', resetsAt: null, reason: 'invalid_twice' })).toMatchObject({ reason: 'invalid_twice' });
+    expect(PlannerError.parse({ code: 'no_plan', message: 'x', resetsAt: null })).toEqual({ code: 'no_plan', message: 'x', resetsAt: null, reason: null });
+    expect(PlannerError.safeParse({ code: 'no_plan', message: 'x', resetsAt: null, reason: 'tired' }).success).toBe(false);
+    expect(PlannerError.parse({ code: 'budget', message: 'x', resetsAt: null, reason: 'daily_cap' })).toMatchObject({ reason: 'daily_cap' });
+  });
 });

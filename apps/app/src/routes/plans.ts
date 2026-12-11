@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ApprovePlanRequest, RevisePlanRequest, RevisePlannerRequest } from '@harness/shared';
-import type { ApprovePlanResponse } from '@harness/shared';
+import { ApprovePlanRequest, RevisePlanRequest, RevisePlannerRequest, SavePlanEditsRequest } from '@harness/shared';
+import type { ApprovePlanResponse, SavePlanEditsResponse } from '@harness/shared';
 import type { AppContext } from '../context.ts';
 
 const Params = z.object({ id: z.string().min(1) });
@@ -16,7 +16,11 @@ export async function planRoutes(app: FastifyInstance, { ctx }: { ctx: AppContex
     return reply.code(202).send(OK);
   });
   app.post('/plans/:id/approve', async (request): Promise<ApprovePlanResponse> => {
-    return planner.approve(Params.parse(request.params).id, ApprovePlanRequest.parse(request.body ?? {}));
+    ApprovePlanRequest.parse(request.body ?? {});
+    return planner.approve(Params.parse(request.params).id);
+  });
+  app.put('/plans/:id/edits', async (request): Promise<SavePlanEditsResponse> => {
+    return planner.saveEdits(Params.parse(request.params).id, SavePlanEditsRequest.parse(request.body));
   });
 
   app.post('/tasks/:id/cancel', async (request) => {

@@ -101,7 +101,7 @@ function DraftingLine({ detail }: { detail: TaskDetail }) {
 function NoPlanCard({ detail }: { detail: TaskDetail }) {
   const { task, planner } = detail;
   const action = useTaskAction(task.id);
-  const error = planner.state === 'failed' ? planner.error : null;
+  const error = planner.state === 'failed' ? (planner.lastDraft?.error ?? null) : null;
   const copy = error ? plannerErrorText(error) : null;
   const retry = () => action.mutate('planner/retry');
   const aside = error?.code === 'limited' ? (error.resetsAt ? `รีเซ็ต ${formatReset(error.resetsAt)}` : 'ไม่รู้เวลารีเซ็ต') : undefined;

@@ -1,4 +1,4 @@
-import type { PlannerError, SessionErrorCode } from '@harness/shared';
+import type { BudgetReason, NoPlanReason, PlannerError, PlannerErrorReason, SessionErrorCode } from '@harness/shared';
 import { ApiRequestError } from './api.ts';
 
 const TEXT: Record<string, string> = {
@@ -15,6 +15,8 @@ const TEXT: Record<string, string> = {
   nothing_to_resume: 'session นี้ไม่มีอะไรให้ทำต่อ',
   session_not_running: 'session นี้หยุดอยู่แล้ว',
   task_active: 'หยุดงานก่อนแล้วจึงปิดงานได้',
+  task_planning: 'งานยังอยู่ระหว่างวางแผน ยกเลิกหรือยืนยันแผนก่อน',
+  task_cancelled: 'งานนี้ยกเลิกแล้ว ปิดงานไม่ได้',
   workspace_not_found: 'ไม่พบ workspace นี้',
   workspace_folder_missing: 'โฟลเดอร์ของ workspace นี้หายไปจาก ~/harness/workspaces/',
   planner_busy: 'Planner กำลังร่างอยู่ หยุดร่างก่อนแล้วลองอีกครั้ง',
@@ -48,28 +50,32 @@ export const SESSION_ERROR_TEXT: Record<SessionErrorCode, { title: string; help:
  */
 export type PlannerErrorCopy = { title: string; short: string; help: string | null; settings?: boolean };
 
-export function plannerErrorText({ code, message }: PlannerError): PlannerErrorCopy {
+const NO_PLAN_TITLE: Record<NoPlanReason, string> = {
+  max_turns: 'Planner ใช้ turn หมดโดยไม่ได้แผน',
+  invalid_twice: 'Planner ตอบแผนที่อ่านไม่ได้ 2 ครั้ง',
+};
+
+const BUDGET_COPY: Record<BudgetReason, Pick<PlannerErrorCopy, 'title' | 'help' | 'settings'>> = {
+  task_cap: { title: 'ถึง budget ของงาน', help: 'ยังเพิ่ม budget ของงานระหว่างวางแผนไม่ได้ ยกเลิกงานนี้แล้วสร้างงานใหม่ที่ budget สูงขึ้น', settings: false },
+  daily_cap: { title: 'ถึง budget ต่อวัน', help: 'เพิ่ม budget ต่อวันใน Settings หรือรอเที่ยงคืน แล้วกดลองใหม่', settings: true },
+};
+
+const isNoPlanReason = (reason: PlannerErrorReason): reason is NoPlanReason => reason in NO_PLAN_TITLE;
+const isBudgetReason = (reason: PlannerErrorReason): reason is BudgetReason => reason in BUDGET_COPY;
+
+/** From `code` and `reason` (DESIGN.md "Plan card"), never from app's English message. Errors stored before app gave a reason have none. */
+export function plannerErrorText({ code, reason }: PlannerError): PlannerErrorCopy {
   switch (code) {
     case 'no_plan':
       return {
-        // app says which of the two it was (planner/service.ts).
-        title: message.includes('does not parse') ? 'Planner ตอบแผนที่อ่านไม่ได้ 2 ครั้ง' : 'Planner ใช้ turn หมดโดยไม่ได้แผน',
+        title: reason && isNoPlanReason(reason) ? NO_PLAN_TITLE[reason] : 'Planner ร่างไม่ได้แผน',
         short: 'ไม่ได้แผน',
         help: 'กดลองใหม่เพื่อส่งคำขอเดิมอีกครั้ง หรือกดแก้แผนแล้วพิมพ์บอก Planner เพิ่มเติม',
       };
     case 'limited':
       return { title: 'ชน limit ของ plan', short: 'ชน limit ของ plan', help: 'Planner ไม่ลองใหม่เอง กดลองใหม่หลัง limit reset ถ้ากดก่อนจะชนอีก' };
-    case 'budget': {
-      // The message names the caps: "task budget $5.00 reached …; day budget …".
-      const task = /\btask budget\b/.test(message);
-      const day = /\bday budget\b/.test(message);
-      const help = [
-        task ? 'ยังเพิ่ม budget ของงานระหว่างวางแผนไม่ได้ ยกเลิกงานนี้แล้วสร้างงานใหม่ที่ budget สูงขึ้น' : null,
-        day ? 'เพิ่ม budget ต่อวันใน Settings หรือรอเที่ยงคืน แล้วกดลองใหม่' : null,
-      ].filter(Boolean);
-      const title = task && day ? 'ถึง budget ของงานและของวัน' : task ? 'ถึง budget ของงาน' : day ? 'ถึง budget ต่อวัน' : 'ถึง budget';
-      return { title, short: 'ถึง budget', help: help.length > 0 ? help.join(' ') : null, settings: day };
-    }
+    case 'budget':
+      return { ...(reason && isBudgetReason(reason) ? BUDGET_COPY[reason] : { title: 'ถึง budget', help: null, settings: false }), short: 'ถึง budget' };
     case 'auth_mode_changed':
       return { title: 'หยุดเพราะเปลี่ยนโหมด auth', short: 'เปลี่ยนโหมด auth', help: 'Claude auth เปลี่ยนเป็น subscription ระหว่างร่าง กดลองใหม่เพื่อร่างต่อด้วย plan' };
     default:

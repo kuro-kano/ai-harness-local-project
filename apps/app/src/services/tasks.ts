@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gt, lte, sql } from 'drizzle-orm';
 import { HARNESS_EVENT, PLANNER_MAX_WORKERS, PlannerError, SessionError, SessionLimit, plannerStateOf, validatePlan } from '@harness/shared';
-import type { PlanValidationContext, PlanVersionDto, PlannerDto, SessionDto, SessionStatus, TaskDetail, TaskListItem } from '@harness/shared';
+import type { LastDraft, PlanValidationContext, PlanVersionDto, PlannerDto, PlannerStatus, SessionDto, SessionStatus, TaskDetail, TaskListItem } from '@harness/shared';
 import type { AgentsService } from '../agents/service.ts';
 import type { Db } from '../db/client.ts';
 import { plannerTurns, plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
@@ -128,7 +128,7 @@ export class TasksService {
         plan: p.json,
         edited: p.editedJson,
         // Worked out on every read, against the agents and models of now. Only a proposed plan can still change.
-        warnings: p.status === 'proposed' ? validatePlan(p.json, planValidation) : [],
+        warnings: p.status === 'proposed' ? validatePlan(p.editedJson ?? p.json, planValidation) : [],
         ...this.#draft(id, drafts.get(p.id)),
       }),
     );
@@ -193,7 +193,7 @@ export class TasksService {
       model: t.plannerModel,
       effort: t.plannerEffort,
       startedAt,
-      error: t.plannerStatus === 'failed' ? (PlannerError.safeParse(t.plannerErrorJson).data ?? null) : null,
+      lastDraft: lastDraftOf(t),
       costUsd: cost?.cost ?? 0,
     };
   }
@@ -205,6 +205,18 @@ export class TasksService {
   #limit(sessionId: string): SessionLimit | null {
     return SessionLimit.safeParse(this.#deps.events.last(sessionId, HARNESS_EVENT.limited)?.payload).data ?? null;
   }
+}
+
+const OUTCOME = { ready: 'plan', stopped: 'stopped', failed: 'failed' } as const satisfies Record<Exclude<PlannerStatus, 'drafting'>, LastDraft['outcome']>;
+
+function lastDraftOf(t: typeof tasks.$inferSelect): LastDraft | null {
+  if (t.plannerStatus === null || t.plannerStatus === 'drafting') return null;
+  const outcome = OUTCOME[t.plannerStatus];
+  return {
+    outcome,
+    error: outcome === 'failed' ? (PlannerError.safeParse(t.plannerErrorJson).data ?? null) : null,
+    finishedAt: t.plannerFinishedAt,
+  };
 }
 
 type Turn = { role: 'user' | 'assistant'; content: string; planId: string | null; createdAt: number };

@@ -17,16 +17,19 @@ import {
   validatePlan,
 } from '@harness/shared';
 import type {
-  ApprovePlanRequest,
   ApprovePlanResponse,
+  BudgetReason,
   CreateTaskRequest,
   CreateTaskResponse,
   PermissionResult,
+  PlannerError,
   PlannerErrorCode,
   PlannerStatus,
   RevisePlanRequest,
   RevisePlannerRequest,
   RunnerHello,
+  SavePlanEditsRequest,
+  SavePlanEditsResponse,
   SessionAuth,
   SessionConfig,
   SessionConfigSnapshot,
@@ -40,7 +43,7 @@ import { plannerTurns, plans, tasks, workspaces } from '../db/schema.ts';
 import { HttpError } from '../http-error.ts';
 import { newId, sha256Hex } from '../ids.ts';
 import { describeExceeded } from '../services/budget.ts';
-import type { BudgetService } from '../services/budget.ts';
+import type { BudgetService, ExceededCap } from '../services/budget.ts';
 import type { EventsHub } from '../services/events-hub.ts';
 import type { HealthService } from '../services/health.ts';
 import type { ModelsService } from '../services/models.ts';
@@ -73,6 +76,7 @@ const MISSING_CONVERSATION = 'No conversation found with session ID';
 
 type TaskRow = typeof tasks.$inferSelect;
 type TurnRow = typeof plannerTurns.$inferSelect;
+type PlanRow = typeof plans.$inferSelect;
 
 /** A Planner process that is open in the runner. */
 type Live = {
@@ -184,18 +188,16 @@ export class PlannerService implements SessionTraffic {
     return { taskId, sessionId: null };
   }
 
-  /** A new version from feedback, answers and the card's edits (DESIGN.md "วางแผน" item 6). */
+  /** A new version from feedback, answers and the card's stored edits (DESIGN.md "วางแผน" item 6). */
   async revise(planId: string, request: RevisePlanRequest): Promise<void> {
-    const { db } = this.#deps;
-    const plan = db.select().from(plans).where(eq(plans.id, planId)).get();
-    if (!plan) throw new HttpError(404, 'plan_not_found', 'No such plan.');
+    const plan = this.#plan(planId);
     const task = this.#requireCurrent(plan);
     this.#requireRunner();
     this.#requireAuth(task.plannerModel);
     const text = buildRevisionMessage({
       feedback: request.feedback,
       answers: request.answers,
-      edits: request.edited ? diffPlans(plan.json, request.edited) : [],
+      edits: plan.editedJson ? diffPlans(plan.json, plan.editedJson) : [],
     });
     this.#newDraft(task.id, () => this.#addTurn(task.id, 'user', text));
     await this.#inOrder(task.id, () => this.#begin(task.id, text)).finally(() => this.#starting.delete(task.id));
@@ -242,18 +244,37 @@ export class PlannerService implements SessionTraffic {
   }
 
   /**
-   * Confirm (DESIGN.md "Planner"): the plan as the card shows it becomes `approved` and the task
-   * `running`, with the plan's title; the Planner is closed and its token cleared; then main starts
-   * with the approved prompt. Only the plan that waits, never while drafting, never with errors.
+   * The card's edits, saved as the user makes them (DESIGN.md "Plan card"): the whole plan as the
+   * card shows it, null when it equals the Planner's. Only the plan that waits, never while drafting.
+   * In line with Confirm, so edits that arrive after it find the plan approved. No broadcast: the
+   * tab that edits has them, and a refetch on every save would fight the typing.
    */
-  async approve(planId: string, { edited }: ApprovePlanRequest): Promise<ApprovePlanResponse> {
-    const { db, hub } = this.#deps;
-    const plan = db.select().from(plans).where(eq(plans.id, planId)).get();
-    if (!plan) throw new HttpError(404, 'plan_not_found', 'No such plan.');
-    const { taskId } = plan;
+  async saveEdits(planId: string, { edited }: SavePlanEditsRequest): Promise<SavePlanEditsResponse> {
+    const { db } = this.#deps;
+    const { taskId } = this.#plan(planId);
     return this.#inOrder(taskId, async () => {
+      const plan = this.#plan(planId);
       const task = this.#requireCurrent(plan);
-      const approved = edited ?? plan.json;
+      const stored = edited && !isDeepStrictEqual(edited, plan.json) ? edited : null;
+      db.update(plans).set({ editedJson: stored }).where(eq(plans.id, planId)).run();
+      return { edited: stored, warnings: validatePlan(stored ?? plan.json, this.#deps.tasks.planValidation(task.budgetCapUsd)) };
+    });
+  }
+
+  /**
+   * Confirm (DESIGN.md "Planner"): the plan as the card shows it (with its stored edits) becomes
+   * `approved` and the task `running`, with the plan's title; the Planner is closed and its token
+   * cleared; then main starts with the approved prompt. Only the plan that waits, never while
+   * drafting, never with errors.
+   */
+  async approve(planId: string): Promise<ApprovePlanResponse> {
+    const { db, hub } = this.#deps;
+    const { taskId } = this.#plan(planId);
+    return this.#inOrder(taskId, async () => {
+      // Read in line: edits saved before Confirm are in it.
+      const plan = this.#plan(planId);
+      const task = this.#requireCurrent(plan);
+      const approved = plan.editedJson ?? plan.json;
       const errors = validatePlan(approved, this.#deps.tasks.planValidation(task.budgetCapUsd));
       if (errors.length > 0) throw new HttpError(400, 'plan_invalid', 'The plan does not pass its checks.', errors);
       const workspace = db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, task.workspaceId)).get();
@@ -269,10 +290,7 @@ export class PlannerService implements SessionTraffic {
         write: () => {
           // Again inside the transaction: nothing may have changed while the workspace was scanned.
           this.#requireCurrent(plan);
-          db.update(plans)
-            .set({ status: 'approved', editedJson: edited && !isDeepStrictEqual(edited, plan.json) ? edited : null })
-            .where(eq(plans.id, planId))
-            .run();
+          db.update(plans).set({ status: 'approved' }).where(eq(plans.id, planId)).run();
           db.update(tasks).set({ status: 'running', title: approved.title, plannerTokenHash: null }).where(eq(tasks.id, taskId)).run();
         },
       });
@@ -301,7 +319,7 @@ export class PlannerService implements SessionTraffic {
           .run();
         // Nothing drafts any more.
         db.update(tasks)
-          .set({ plannerStatus: 'stopped' })
+          .set({ plannerStatus: 'stopped', plannerFinishedAt: Date.now() })
           .where(and(eq(tasks.id, taskId), eq(tasks.plannerStatus, 'drafting')))
           .run();
         return db
@@ -464,9 +482,11 @@ export class PlannerService implements SessionTraffic {
         // Interrupted by nobody here: it did not finish.
         else this.#setStatus(taskId, 'stopped');
         return;
-      case 'budget':
-        this.#fail(taskId, 'budget', `The gateway refused the draft: ${describeExceeded(this.#deps.budget.checkTask(taskId)) || 'a budget was reached'}.`);
+      case 'budget': {
+        const exceeded = this.#deps.budget.checkTask(taskId);
+        this.#fail(taskId, 'budget', `The gateway refused the draft: ${describeExceeded(exceeded) || 'a budget was reached'}.`, { reason: budgetReason(exceeded) });
         return;
+      }
       case 'error':
         if (modeChanged) this.#fail(taskId, 'auth_mode_changed', 'Claude auth changed to subscription. Retry to draft on the plan.');
         else if (outcome.status === 429 && live.limit) this.#limited(taskId, live.limit);
@@ -495,8 +515,9 @@ export class PlannerService implements SessionTraffic {
       this.#addTurn(taskId, 'assistant', content);
       if (retried) {
         // "Out of turns without a plan" when it never called StructuredOutput (DESIGN.md "Plan").
-        const why = structured === undefined ? 'ran out of turns without a plan' : 'answered with a plan that does not parse';
-        return this.#fail(taskId, 'no_plan', `After the harness sent its answer back, the Planner again ${why}.`);
+        const reason = structured === undefined ? 'max_turns' : 'invalid_twice';
+        const why = reason === 'max_turns' ? 'ran out of turns without a plan' : 'answered with a plan that does not parse';
+        return this.#fail(taskId, 'no_plan', `After the harness sent its answer back, the Planner again ${why}.`, { reason });
       }
       const errors = parsed ? parsed.error.issues.map((i) => `${i.path.join('.') || 'plan'}: ${i.message}`) : ['Your answer has no plan. Answer by calling the StructuredOutput tool with the whole plan.'];
       return this.#sendBack(taskId, errors);
@@ -519,6 +540,7 @@ export class PlannerService implements SessionTraffic {
   #store(taskId: string, plan: Plan, content: string): void {
     const { db, hub } = this.#deps;
     const planId = newId();
+    const at = Date.now();
     db.transaction(() => {
       const latest = db.select({ version: max(plans.version) }).from(plans).where(eq(plans.taskId, taskId)).get()?.version ?? 0;
       db.update(plans)
@@ -526,8 +548,9 @@ export class PlannerService implements SessionTraffic {
         .where(and(eq(plans.taskId, taskId), eq(plans.status, 'proposed')))
         .run();
       db.insert(plans).values({ id: planId, taskId, version: latest + 1, json: plan, status: 'proposed' }).run();
-      this.#addTurn(taskId, 'assistant', content, planId);
-      db.update(tasks).set({ title: plan.title, plannerStatus: 'ready', plannerErrorJson: null }).where(eq(tasks.id, taskId)).run();
+      this.#addTurn(taskId, 'assistant', content, planId, at);
+      // The draft ended when its plan was stored (migration 0004 fills old rows the same way).
+      db.update(tasks).set({ title: plan.title, plannerStatus: 'ready', plannerErrorJson: null, plannerFinishedAt: at }).where(eq(tasks.id, taskId)).run();
     });
     hub.broadcast({ type: 'plan.updated', taskId, planId });
     hub.broadcast({ type: 'task.updated', taskId });
@@ -553,7 +576,7 @@ export class PlannerService implements SessionTraffic {
   }
 
   #limited(taskId: string, limit: SessionLimit): void {
-    this.#fail(taskId, 'limited', 'The plan usage limit was reached.', limit.resetsAt);
+    this.#fail(taskId, 'limited', 'The plan usage limit was reached.', { resetsAt: limit.resetsAt });
   }
 
   // --- the plan: ledger and limits ------------------------------------------
@@ -585,7 +608,7 @@ export class PlannerService implements SessionTraffic {
   /** Before each draft the task's caps (DESIGN.md "Planner": Cap); then the message goes. A failure ends the draft. */
   async #begin(taskId: string, text: string): Promise<void> {
     const exceeded = this.#deps.budget.checkTask(taskId);
-    if (exceeded.length > 0) return this.#fail(taskId, 'budget', describeExceeded(exceeded));
+    if (exceeded.length > 0) return this.#fail(taskId, 'budget', describeExceeded(exceeded), { reason: budgetReason(exceeded) });
     try {
       await this.#send(taskId, text);
     } catch (error) {
@@ -696,29 +719,30 @@ export class PlannerService implements SessionTraffic {
     const { db, hub } = this.#deps;
     db.transaction(() => {
       write();
-      db.update(tasks).set({ plannerStatus: 'drafting', plannerErrorJson: null }).where(eq(tasks.id, taskId)).run();
+      db.update(tasks).set({ plannerStatus: 'drafting', plannerErrorJson: null, plannerFinishedAt: null }).where(eq(tasks.id, taskId)).run();
       this.#starting.add(taskId);
     });
     hub.broadcast({ type: 'task.updated', taskId });
   }
 
-  #setStatus(taskId: string, status: PlannerStatus): void {
-    const { changes } = this.#deps.db.update(tasks).set({ plannerStatus: status }).where(eq(tasks.id, taskId)).run();
+  /** The draft ended without a plan or error. */
+  #setStatus(taskId: string, status: Exclude<PlannerStatus, 'drafting'>): void {
+    const { changes } = this.#deps.db.update(tasks).set({ plannerStatus: status, plannerFinishedAt: Date.now() }).where(eq(tasks.id, taskId)).run();
     if (changes > 0) this.#deps.hub.broadcast({ type: 'task.updated', taskId });
   }
 
-  #fail(taskId: string, code: PlannerErrorCode, message: string, resetsAt: number | null = null): void {
-    this.#deps.log.warn({ taskId, code, error: message }, 'Planner draft failed');
+  #fail(taskId: string, code: PlannerErrorCode, message: string, { resetsAt = null, reason = null }: Partial<Pick<PlannerError, 'resetsAt' | 'reason'>> = {}): void {
+    this.#deps.log.warn({ taskId, code, reason, error: message }, 'Planner draft failed');
     this.#deps.db
       .update(tasks)
-      .set({ plannerStatus: 'failed', plannerErrorJson: { code, message, resetsAt } })
+      .set({ plannerStatus: 'failed', plannerErrorJson: { code, message, resetsAt, reason }, plannerFinishedAt: Date.now() })
       .where(eq(tasks.id, taskId))
       .run();
     this.#deps.hub.broadcast({ type: 'task.updated', taskId });
   }
 
-  #addTurn(taskId: string, role: PlannerTurn['role'], content: string, planId: string | null = null): void {
-    this.#deps.db.insert(plannerTurns).values({ id: newId(), taskId, role, content, planId, createdAt: Date.now() }).run();
+  #addTurn(taskId: string, role: PlannerTurn['role'], content: string, planId: string | null = null, createdAt = Date.now()): void {
+    this.#deps.db.insert(plannerTurns).values({ id: newId(), taskId, role, content, planId, createdAt }).run();
   }
 
   /** In the order they were sent and received. */
@@ -741,6 +765,12 @@ export class PlannerService implements SessionTraffic {
     if (task.status !== 'planning' || current?.status !== 'proposed') throw new HttpError(409, 'plan_superseded', 'This is not the plan that waits for you.');
     if (task.plannerStatus === 'drafting') throw new HttpError(409, 'planner_busy', 'The Planner is drafting. Stop the draft first.');
     return task;
+  }
+
+  #plan(planId: string): PlanRow {
+    const plan = this.#deps.db.select().from(plans).where(eq(plans.id, planId)).get();
+    if (!plan) throw new HttpError(404, 'plan_not_found', 'No such plan.');
+    return plan;
   }
 
   #proposed(taskId: string): { id: string } | undefined {
@@ -796,6 +826,13 @@ export class PlannerService implements SessionTraffic {
 }
 
 const providerOf = (model: string) => (model.startsWith(OLLAMA_PREFIX) ? 'ollama' : 'anthropic');
+
+/** The cap a draft stopped at; the task's when both are reached, since only a new task gets past it. */
+function budgetReason(exceeded: readonly ExceededCap[]): BudgetReason | null {
+  if (exceeded.some((e) => e.scope === 'task')) return 'task_cap';
+  if (exceeded.some((e) => e.scope === 'day')) return 'daily_cap';
+  return null;
+}
 const isRpcError = (error: unknown, code: number) => error instanceof RpcError && error.code === code;
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 

@@ -302,9 +302,15 @@ export class SessionManager implements SessionTraffic {
     );
   }
 
-  /** Closes the task. A later message opens it again. */
+  /**
+   * Closes the task. A later message opens it again. Not while planning: Cancel or Confirm ends that
+   * (DESIGN.md "Planner"). Never a cancelled task, which would lose that it was cancelled.
+   */
   finishTask(taskId: string): void {
     const rows = this.#sessionsOf(taskId);
+    const task = this.#deps.db.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, taskId)).get();
+    if (task?.status === 'planning') throw new HttpError(409, 'task_planning', 'The task is being planned: cancel it or confirm its plan.');
+    if (task?.status === 'cancelled') throw new HttpError(409, 'task_cancelled', 'A cancelled task stays cancelled.');
     if (rows.some((s) => ACTIVE_STATUSES.includes(s.status))) throw new HttpError(409, 'task_active', 'Stop the task before closing it.');
     this.#deps.status.setTask(taskId, 'done');
     for (const { id } of rows) {
