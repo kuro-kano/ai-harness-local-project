@@ -1,81 +1,16 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PlanVersionDto, PlannerDto, PlannerError, TaskDetail } from '@harness/shared';
-import { plannerErrorText } from '@/lib/error-text.ts';
+import { describe, expect, it, vi } from 'vitest';
+import type { PlannerError } from '@harness/shared';
+import { ApiRequestError, api } from '@/lib/api.ts';
+import { errorText, plannerErrorText } from '@/lib/error-text.ts';
 import { formatClock, formatDuration, formatReset, formatTime } from '@/lib/format.ts';
-import { useUi } from '@/stores/ui.ts';
 import { taskDetail } from './events.ts';
-import { errorResponse, renderApp, signedInApi } from './utils.tsx';
-import type { FakeRequest } from './utils.tsx';
+import { OUT_OF_TURNS, composer, failed, openTask, planning, plannerNode, setUpPlanning, version } from './planning.ts';
+import { errorResponse, mockApi } from './utils.tsx';
 
-/** The Planner in the task view (DESIGN.md "Plan card", "Planner"). */
+/** The Planner in the task view (DESIGN.md "Plan card", "Planner"). The card's own parts are in plan-card.test.tsx. */
 
-class SilentSocket {
-  onopen = null;
-  onmessage = null;
-  onclose = null;
-  close(): void {}
-}
-
-beforeEach(() => {
-  vi.stubGlobal('WebSocket', SilentSocket);
-  useUi.setState({ selectedSession: {} });
-});
-afterEach(() => vi.useRealTimers());
-
-const version = (overrides: Partial<PlanVersionDto> = {}): PlanVersionDto => {
-  const base = taskDetail().plans[0]!;
-  return {
-    ...base,
-    status: 'proposed',
-    createdAt: new Date(2026, 11, 11, 14, 35).getTime(),
-    plan: { ...base.plan, title: 'ปรับ README ให้อ่านง่าย', summary_th: 'writer แก้ README ทีละหัวข้อแล้วสรุปให้คุณ', main: { ...base.plan.main, budget_usd: 1.5 } },
-    message: 'แก้ README ให้ชัดขึ้น',
-    costUsd: 0.2,
-    durationMs: 52_000,
-    cacheHitRate: 0.1,
-    ...overrides,
-  };
-};
-
-/** A task in planning, with no session yet. */
-const planning = (planner: Partial<PlannerDto> = {}, plans: PlanVersionDto[] = []): TaskDetail => {
-  const base = taskDetail();
-  return {
-    ...base,
-    task: { ...base.task, status: 'planning' },
-    sessions: [],
-    planner: { state: 'drafting', model: 'claude-opus-5-5', effort: 'xhigh', startedAt: Date.now(), lastDraft: null, costUsd: 0.24, ...planner },
-    plans,
-  };
-};
-
-const failed = (code: PlannerError['code'], message: string, { resetsAt = null, reason = null }: Partial<Pick<PlannerError, 'resetsAt' | 'reason'>> = {}) =>
-  planning({ state: 'failed', lastDraft: { outcome: 'failed', error: { code, message, resetsAt, reason }, finishedAt: Date.now() } });
-
-const OUT_OF_TURNS = 'After the harness sent its answer back, the Planner again ran out of turns without a plan.';
-
-/** `detail.current` is what app answers; a route can change it. */
-function openTask(first: TaskDetail, extra: Record<string, (req: FakeRequest) => unknown> = {}) {
-  const detail = { current: first };
-  const ok = () => Response.json({ ok: true }, { status: 202 });
-  const calls = signedInApi({
-    'GET /tasks/t1': () => detail.current,
-    'GET /sessions/s1/events': { events: [], hasMore: false },
-    'POST /tasks/t1/stop': ok,
-    'POST /tasks/t1/cancel': ok,
-    'POST /tasks/t1/planner/retry': ok,
-    'POST /tasks/t1/planner/revise': ok,
-    'POST /plans/p1/revise': ok,
-    ...extra,
-  });
-  const view = renderApp('/tasks/t1');
-  const posts = () => calls.filter((c) => c.method === 'POST').map(({ path, body }) => (body === undefined ? path : { path, body }));
-  return { ...view, detail, posts };
-}
-
-const plannerNode = () => screen.getByRole('button', { name: /^Planner/ });
-const composer = (purpose: 'ขอแผน' | 'แก้แผน') => screen.findByRole('textbox', { name: new RegExp(`ส่งถึง Planner เพื่อ${purpose}`) });
+setUpPlanning();
 
 describe('a draft at work', () => {
   it('counts the time since the message was sent', async () => {
@@ -162,7 +97,8 @@ describe('a first draft without a plan', () => {
     const box = await composer('ขอแผน');
     await user.type(box, 'เพิ่ม test ด้วย{Enter}');
     expect(await screen.findByRole('alert')).toHaveTextContent('แผนเพิ่งมาถึง ข้อความยังอยู่ในช่องพิมพ์');
-    expect(await screen.findByRole('article', { name: 'แผนรอยืนยัน' })).toHaveTextContent('ปรับ README ให้อ่านง่าย');
+    const card = within(await screen.findByRole('article', { name: 'แผนรอยืนยัน' }));
+    expect(card.getByRole('textbox', { name: 'ชื่องาน' })).toHaveValue('ปรับ README ให้อ่านง่าย');
     expect(box).toHaveValue('เพิ่ม test ด้วย');
     expect(await composer('แก้แผน')).toBe(box);
 
@@ -233,6 +169,14 @@ describe('after planning', () => {
     expect(screen.queryByRole('button', { name: 'ปิดงาน' })).not.toBeInTheDocument();
   });
 
+  it('closing a task that another tab cancelled says so in Thai', async () => {
+    const { user } = openTask(taskDetail({ status: 'idle' }, { task: { ...taskDetail().task, status: 'idle' } }), {
+      'POST /tasks/t1/done': () => errorResponse(409, 'task_cancelled', 'The task was cancelled.'),
+    });
+    await user.click(await screen.findByRole('button', { name: 'ปิดงาน' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('งานนี้ยกเลิกแล้ว ปิดงานไม่ได้');
+  });
+
   it('the Planner of an approved task names the version, and the task can be closed', async () => {
     const { user } = openTask(taskDetail({ status: 'idle' }, { task: { ...taskDetail().task, status: 'idle' }, planner: { ...planning().planner, state: 'approved' }, plans: [version({ status: 'approved' })] }));
     await user.click(await screen.findByRole('button', { name: /^Planner/ }));
@@ -251,6 +195,32 @@ describe('words', () => {
     expect(formatDuration(52_000)).toBe('52 วินาที');
     expect(formatDuration(185_000)).toBe('3 นาที 05 วินาที');
     expect(formatDuration(120_000)).toBe('2 นาที');
+  });
+
+  it('closing a task while it is planned or after it was cancelled, in Thai (DESIGN.md "ปิดงานระหว่างวางแผน")', () => {
+    expect(errorText(new ApiRequestError(409, 'task_planning', 'The task is being planned. Cancel it or confirm a plan.'))).toBe(
+      'งานยังอยู่ระหว่างวางแผน ยกเลิกหรือยืนยันแผนก่อน',
+    );
+    expect(errorText(new ApiRequestError(409, 'task_cancelled', 'The task was cancelled.'))).toBe('งานนี้ยกเลิกแล้ว ปิดงานไม่ได้');
+  });
+
+  it('an error answer keeps its list of details, and only a list of strings', async () => {
+    mockApi({
+      'POST /plans/p1/approve': errorResponse(400, 'plan_invalid', 'The plan does not pass its checks.', ['main: model "x" is not in models.yaml']),
+      'POST /plans/p2/approve': errorResponse(400, 'plan_invalid', 'The plan does not pass its checks.', [{ path: 'main' }]),
+      'POST /tasks/t1/done': errorResponse(409, 'task_active', 'Stop the task first.'),
+    });
+    const refused = async (path: string): Promise<ApiRequestError> => {
+      try {
+        await api(path, { method: 'POST', body: {} });
+      } catch (error) {
+        if (error instanceof ApiRequestError) return error;
+      }
+      throw new Error(`${path} was not refused`);
+    };
+    expect(await refused('/plans/p1/approve')).toMatchObject({ status: 400, code: 'plan_invalid', details: ['main: model "x" is not in models.yaml'] });
+    expect((await refused('/plans/p2/approve')).details).toEqual([]);
+    expect((await refused('/tasks/t1/done')).details).toEqual([]);
   });
 
   it('each failed draft in Thai, per DESIGN.md "Plan card"', () => {

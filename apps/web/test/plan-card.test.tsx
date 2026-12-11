@@ -1,0 +1,389 @@
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import type { Plan, PlanVersionDto, SavePlanEditsRequest, TaskDetail } from '@harness/shared';
+import { formatReset, formatTime } from '@/lib/format.ts';
+import { EDIT_SAVE_DELAY_MS } from '@/lib/plan-edits.ts';
+import { taskDetail } from './events.ts';
+import { composer, openTask, planning, setUpPlanning, version } from './planning.ts';
+import { errorResponse } from './utils.tsx';
+import type { FakeRequest } from './utils.tsx';
+
+/** The Plan card (DESIGN.md "Plan card"): its parts, and the edits it stores on app as they are made. */
+
+setUpPlanning();
+
+const PROMPT = 'Rewrite README.md one section at a time and keep every command working.';
+
+/** A plan with two questions (the second one's `assumed` names no option) and two assumptions. */
+const asked = (overrides: Partial<Plan> = {}): Plan => ({
+  ...version().plan,
+  main: { ...version().plan.main, prompt: PROMPT },
+  questions: [
+    {
+      header: 'ขอบเขต',
+      question: 'แก้ไฟล์ไหนบ้าง',
+      multi_select: false,
+      options: [
+        { label: 'README อย่างเดียว', description: 'เร็วกว่า' },
+        { label: 'README และ docs/', description: '' },
+      ],
+      assumed: 'README อย่างเดียว',
+    },
+    {
+      header: 'ภาษา',
+      question: 'เขียนภาษาอะไร',
+      multi_select: false,
+      options: [
+        { label: 'ไทย', description: '' },
+        { label: 'อังกฤษ', description: '' },
+      ],
+      assumed: 'ญี่ปุ่น',
+    },
+  ],
+  assumptions: ['README อยู่ที่ root', 'ไม่ต้องแก้โค้ด'],
+  ...overrides,
+});
+
+/** A plan waiting, as app sends it; `version` is p1 v1. */
+const waiting = (plan: Plan = asked(), more: Partial<PlanVersionDto> = {}, task: Partial<TaskDetail> = {}): TaskDetail => ({
+  ...planning({ state: 'waiting', startedAt: null, lastDraft: { outcome: 'plan', error: null, finishedAt: Date.now() } }, [version({ plan, ...more })]),
+  ...task,
+});
+
+const card = async () => within(await screen.findByRole('article', { name: 'แผนรอยืนยัน' }));
+const saves = (writes: () => { method: string; path: string; body: unknown }[]) =>
+  writes()
+    .filter((w) => w.method === 'PUT')
+    .map((w) => (w.body as SavePlanEditsRequest).edited);
+
+/** An answer that comes when the test says so. */
+function held<T>() {
+  let release!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => (release = resolve));
+  return { promise, release };
+}
+
+describe('what the card shows', () => {
+  it('the sessions table: agent, model, effort, budget and start of each session; Ollama has no effort; a worker waits for another', async () => {
+    const plan: Plan = {
+      ...asked(),
+      mode: 'orchestrated',
+      workers: [
+        { key: 'w1', agent: 'researcher', model: 'claude-sonnet-5-5', effort: 'medium', budget_usd: 0.4, brief: 'Compare two libraries.', depends_on: [], run: 'auto' },
+        { key: 'w2', agent: 'local-helper', model: 'ollama:qwen3:8b', effort: 'low', budget_usd: 0.6, brief: 'List the files.', depends_on: ['w1'], run: 'manual' },
+      ],
+    };
+    const models = ['claude-opus-5-5', 'claude-sonnet-5-5', 'ollama:qwen3:8b'];
+    openTask(waiting(plan, {}, { planValidation: { ...taskDetail().planValidation, modelIds: models } }));
+    const c = await card();
+    expect(c.getByText(/v1 · budget รวม/)).toHaveTextContent('v1 · budget รวม $2.50');
+    const table = within(c.getByRole('table', { name: 'Session ตามแผนนี้' }));
+    expect(table.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Session', 'Agent', 'Model', 'Effort', 'Budget', 'เริ่ม']);
+
+    const [, main, w1, w2] = table.getAllByRole('row').map((r) => within(r));
+    expect(main!.getByRole('rowheader')).toHaveTextContent('main');
+    expect(main!.getByRole('cell', { name: 'writer' })).toBeInTheDocument();
+    expect(main!.getByRole('combobox', { name: 'Model ของ main' })).toHaveDisplayValue('Sonnet 5.5');
+    expect(main!.getByRole('combobox', { name: 'Effort ของ main' })).toHaveValue('medium');
+    expect(main!.getByRole('textbox', { name: 'Budget ของ main' })).toHaveValue('1.50');
+    expect(main!.getByText('ทันที')).toBeInTheDocument();
+
+    expect(w1!.getByRole('rowheader')).toHaveTextContent('w1');
+    expect(w1!.getByRole('combobox', { name: 'การเริ่มของ w1' })).toHaveDisplayValue('เริ่มเอง');
+    expect(w2!.getByRole('combobox', { name: 'Model ของ w2' })).toHaveDisplayValue('qwen3:8b');
+    expect(w2!.queryByRole('combobox', { name: 'Effort ของ w2' })).not.toBeInTheDocument();
+    expect(w2!.getByText('ไม่ใช้กับ Ollama')).toBeInTheDocument();
+    expect(w2!.getByRole('combobox', { name: 'การเริ่มของ w2' })).toHaveDisplayValue('รอฉันกด');
+    expect(w2!.getByText('หลัง w1 ส่ง report')).toBeInTheDocument();
+    // P2 plans have no workers: the checks say so.
+    expect(c.getByRole('region', { name: 'คำเตือนจากการตรวจ' })).toHaveTextContent('2 workers exceed the maximum of 0');
+  });
+
+  it('main prompt: folded, with its size, editable; a worker brief too', async () => {
+    const plan: Plan = {
+      ...asked(),
+      mode: 'orchestrated',
+      workers: [{ key: 'w1', agent: 'writer', model: 'claude-sonnet-5-5', effort: 'medium', budget_usd: 0.2, brief: 'Check the links.', depends_on: [], run: 'auto' }],
+    };
+    const { user, writes } = openTask(waiting(plan));
+    const c = await card();
+    const toggle = c.getByRole('button', { name: /^ดู prompt ของ main/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveTextContent(`ภาษาอังกฤษ ประมาณ ${Math.ceil(PROMPT.length / 4)} tokens`);
+    expect(c.queryByRole('textbox', { name: 'prompt ของ main' })).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle).toHaveTextContent(/^ซ่อน prompt ของ main/);
+    const prompt = c.getByRole('textbox', { name: 'prompt ของ main' });
+    expect(prompt).toHaveValue(PROMPT);
+    await user.clear(prompt);
+    await user.type(prompt, 'Keep it short.');
+    expect(toggle).toHaveTextContent('ประมาณ 4 tokens');
+
+    await user.click(c.getByRole('button', { name: /^ดู brief ของ w1/ }));
+    await user.type(c.getByRole('textbox', { name: 'brief ของ w1' }), ' Then fix them.');
+    await waitFor(() => expect(saves(writes).at(-1)?.workers[0]?.brief).toBe('Check the links. Then fix them.'));
+    expect(saves(writes).at(-1)?.main.prompt).toBe('Keep it short.');
+  });
+
+  it('questions: option chips and free text, the assumed line only when it names an option, then "ส่งคำตอบให้ Planner"', async () => {
+    const { user, writes } = openTask(waiting());
+    const c = await card();
+    const scope = within(c.getByRole('group', { name: 'Planner ถาม: แก้ไฟล์ไหนบ้าง' }));
+    const language = within(c.getByRole('group', { name: 'Planner ถาม: เขียนภาษาอะไร' }));
+    expect(scope.getByText('ถ้าไม่ตอบ แผนนี้ใช้ README อย่างเดียว')).toBeInTheDocument();
+    expect(language.queryByText(/ถ้าไม่ตอบ/)).not.toBeInTheDocument();
+    expect(c.queryByRole('button', { name: 'ส่งคำตอบให้ Planner' })).not.toBeInTheDocument();
+
+    await user.click(scope.getByRole('button', { name: /README และ docs\// }));
+    expect(scope.queryByText(/ถ้าไม่ตอบ/)).not.toBeInTheDocument();
+    expect(c.getByText(/Planner จะร่าง v2 จากคำตอบนี้/)).toBeInTheDocument();
+    await user.type(language.getByRole('textbox', { name: 'ตอบเอง: เขียนภาษาอะไร' }), 'ไทย ศัพท์เทคนิคเป็นอังกฤษ');
+    await user.click(c.getByRole('button', { name: 'ส่งคำตอบให้ Planner' }));
+    await waitFor(() =>
+      expect(writes()).toEqual([
+        {
+          method: 'POST',
+          path: '/plans/p1/revise',
+          body: { answers: { 'แก้ไฟล์ไหนบ้าง': ['README และ docs/'], 'เขียนภาษาอะไร': ['ไทย ศัพท์เทคนิคเป็นอังกฤษ'] } },
+        },
+      ]),
+    );
+  });
+
+  it('the assumptions in one line; the checks follow each edit', async () => {
+    const { user } = openTask(waiting());
+    const c = await card();
+    expect(c.getByText('Planner สมมติว่า README อยู่ที่ root · ไม่ต้องแก้โค้ด')).toBeInTheDocument();
+    expect(c.queryByRole('region', { name: 'คำเตือนจากการตรวจ' })).not.toBeInTheDocument();
+
+    const budget = c.getByRole('textbox', { name: 'Budget ของ main' });
+    await user.clear(budget);
+    await user.type(budget, '3');
+    expect(c.getByRole('region', { name: 'คำเตือนจากการตรวจ' })).toHaveTextContent('total budget $3.00 exceeds the task cap $2.00');
+    expect(c.getByText(/v1 · budget รวม/)).toHaveTextContent('$3.00');
+    await user.clear(budget);
+    await user.type(budget, '1');
+    expect(c.queryByRole('region', { name: 'คำเตือนจากการตรวจ' })).not.toBeInTheDocument();
+  });
+
+  it('the title is edited in place, at most 60 characters; an empty one goes back to the Planner’s', async () => {
+    const { user } = openTask(waiting());
+    const c = await card();
+    const title = c.getByRole('textbox', { name: 'ชื่องาน' });
+    expect(title).toHaveValue('ปรับ README ให้อ่านง่าย');
+    expect(title).toHaveAccessibleDescription('23/60');
+    await user.clear(title);
+    await user.type(title, 'ก'.repeat(70));
+    expect(title).toHaveValue('ก'.repeat(60));
+    expect(title).toHaveAccessibleDescription('60/60');
+    await user.clear(title);
+    await user.tab();
+    expect(title).toHaveValue('ปรับ README ให้อ่านง่าย');
+  });
+
+  it('a budget that does not parse is marked and goes back when the field is left', async () => {
+    const { user } = openTask(waiting());
+    const budget = (await card()).getByRole('textbox', { name: 'Budget ของ main' });
+    await user.clear(budget);
+    await user.type(budget, 'abc');
+    expect(budget).toHaveAttribute('aria-invalid', 'true');
+    await user.tab();
+    expect(budget).toHaveValue('1.50');
+    expect(budget).toHaveAttribute('aria-invalid', 'false');
+  });
+
+  it('while a new version is drafted nothing in the card can be changed', async () => {
+    openTask(planning({ state: 'drafting' }, [version({ plan: asked() })]));
+    const c = await card();
+    expect(c.getByRole('textbox', { name: 'ชื่องาน' })).toBeDisabled();
+    expect(c.getByRole('combobox', { name: 'Model ของ main' })).toBeDisabled();
+    expect(c.getByRole('combobox', { name: 'Effort ของ main' })).toBeDisabled();
+    expect(c.getByRole('textbox', { name: 'Budget ของ main' })).toBeDisabled();
+    expect(c.getByRole('button', { name: /README และ docs\// })).toBeDisabled();
+  });
+});
+
+describe('the edits, stored on app', () => {
+  it('wait until the changes stop, then one save with the whole plan', async () => {
+    const { user, writes } = openTask(waiting());
+    const title = (await card()).getByRole('textbox', { name: 'ชื่องาน' });
+    await user.type(title, ' ฉบับใหม่');
+    expect(saves(writes)).toEqual([]);
+    await waitFor(() => expect(saves(writes)).toHaveLength(1));
+    expect(saves(writes)[0]).toEqual({ ...asked(), title: 'ปรับ README ให้อ่านง่าย ฉบับใหม่' });
+    expect((await card()).getByText('แก้ในการ์ด 1 จุด · บันทึกแล้ว')).toBeInTheDocument();
+  });
+
+  it('the answer never overwrites the field being typed in, nor does a new read of the task', async () => {
+    const first = held<Response>();
+    let n = 0;
+    const { user, writes, detail, refresh } = openTask(waiting(), {
+      'PUT /plans/p1/edits': ({ body }: FakeRequest) => {
+        n += 1;
+        const { edited } = body as SavePlanEditsRequest;
+        return n === 1 ? first.promise : { edited, warnings: [] };
+      },
+    });
+    const title = (await card()).getByRole('textbox', { name: 'ชื่องาน' });
+    await user.type(title, ' ab');
+    await waitFor(() => expect(saves(writes)).toHaveLength(1));
+    // More typing while the first save is on its way: it waits for that one, however long it takes.
+    await user.type(title, 'cd');
+    await act(() => new Promise((resolve) => setTimeout(resolve, EDIT_SAVE_DELAY_MS + 150)));
+    expect(saves(writes)).toHaveLength(1);
+    const other = { ...asked(), title: 'ชื่อจาก app' };
+    detail.current = waiting(asked(), { edited: other });
+    await act(async () => first.release(Response.json({ edited: other, warnings: [] })));
+    await refresh();
+    expect(title).toHaveValue('ปรับ README ให้อ่านง่าย abcd');
+    await waitFor(() => expect(saves(writes)).toHaveLength(2));
+    expect(saves(writes)[1]?.title).toBe('ปรับ README ให้อ่านง่าย abcd');
+    expect(title).toHaveValue('ปรับ README ให้อ่านง่าย abcd');
+  });
+
+  it('leaving the task sends the changes that wait at once', async () => {
+    const { user, writes, router } = openTask(waiting());
+    await user.type((await card()).getByRole('textbox', { name: 'ชื่องาน' }), '!');
+    await act(() => router.navigate('/'));
+    // Well before the delay is over.
+    await waitFor(() => expect(saves(writes)).toEqual([{ ...asked(), title: 'ปรับ README ให้อ่านง่าย!' }]), { timeout: 200 });
+  });
+
+  it('a reload shows the stored edits; "ใช้แผนของ Planner" stores none', async () => {
+    const edited = { ...asked(), title: 'ชื่อที่แก้แล้ว', main: { ...asked().main, budget_usd: 1.2 } };
+    const { user, writes } = openTask(waiting(asked(), { edited }));
+    const c = await card();
+    expect(c.getByRole('textbox', { name: 'ชื่องาน' })).toHaveValue('ชื่อที่แก้แล้ว');
+    expect(c.getByRole('textbox', { name: 'Budget ของ main' })).toHaveValue('1.20');
+    expect(c.getByText(/v1 · budget รวม/)).toHaveTextContent('$1.20');
+    expect(c.getByText('แก้ในการ์ด 2 จุด · บันทึกแล้ว')).toBeInTheDocument();
+    expect(writes()).toEqual([]);
+
+    await user.click(c.getByRole('button', { name: 'ใช้แผนของ Planner' }));
+    expect(c.getByRole('textbox', { name: 'ชื่องาน' })).toHaveValue('ปรับ README ให้อ่านง่าย');
+    expect(c.getByRole('textbox', { name: 'Budget ของ main' })).toHaveValue('1.50');
+    await waitFor(() => expect(saves(writes)).toEqual([asked()]));
+  });
+
+  it('Confirm sends the save that waits first, then approves', async () => {
+    const { user, writes, detail } = openTask(waiting(), {
+      'POST /plans/p1/approve': () => {
+        detail.current = taskDetail({}, { planner: { ...planning().planner, state: 'approved' }, plans: [version({ status: 'approved' })] });
+        return { sessionId: 's1' };
+      },
+    });
+    const c = await card();
+    await user.selectOptions(c.getByRole('combobox', { name: 'Effort ของ main' }), 'high');
+    await user.click(c.getByRole('button', { name: /ยืนยันแผน/ }));
+    expect(await screen.findByRole('region', { name: 'Transcript' })).toBeInTheDocument();
+    expect(writes()).toEqual([
+      { method: 'PUT', path: '/plans/p1/edits', body: { edited: { ...asked(), main: { ...asked().main, effort: 'high' } } } },
+      { method: 'POST', path: '/plans/p1/approve', body: {} },
+    ]);
+  });
+
+  it('a save refused with 409 reads the task again: here a newer version, which gets a card of its own', async () => {
+    const v2 = version({ id: 'p2', version: 2, plan: { ...asked(), title: 'แผนรุ่นสอง' } });
+    const { user, writes, detail } = openTask(waiting(), {
+      'PUT /plans/p1/edits': () => {
+        detail.current = { ...waiting(), plans: [v2, version({ plan: asked(), status: 'superseded' })] };
+        return errorResponse(409, 'plan_superseded', 'A newer plan exists.');
+      },
+    });
+    await user.type((await card()).getByRole('textbox', { name: 'ชื่องาน' }), '!');
+    await waitFor(async () => expect((await card()).getByText(/budget รวม/)).toHaveTextContent('v2'));
+    expect((await card()).getByRole('textbox', { name: 'ชื่องาน' })).toHaveValue('แผนรุ่นสอง');
+    expect(writes().map((w) => `${w.method} ${w.path}`)).toEqual(['PUT /plans/p1/edits']);
+  });
+
+  it('a save that fails stops Confirm, and is said once, under the edits', async () => {
+    const { user, writes } = openTask(waiting(), { 'PUT /plans/p1/edits': () => errorResponse(409, 'planner_busy', 'The Planner is drafting.') });
+    const c = await card();
+    await user.type(c.getByRole('textbox', { name: 'ชื่องาน' }), '!');
+    await user.click(c.getByRole('button', { name: /ยืนยันแผน/ }));
+    const alert = await c.findByRole('alert');
+    expect(alert).toHaveTextContent('บันทึกการแก้ไม่ได้: Planner กำลังร่างอยู่');
+    expect(c.getAllByRole('alert')).toHaveLength(1);
+    expect(c.getByText('แก้ในการ์ด 1 จุด · ยังไม่ได้บันทึก')).toBeInTheDocument();
+    expect(writes().some((w) => w.path === '/plans/p1/approve')).toBe(false);
+  });
+
+  it('a revise from the composer sends the save first, and the picked answers go with it', async () => {
+    const { user, writes } = openTask(waiting());
+    const c = await card();
+    await user.click(c.getByRole('button', { name: /README และ docs\// }));
+    const budget = c.getByRole('textbox', { name: 'Budget ของ main' });
+    await user.clear(budget);
+    await user.type(budget, '1.75');
+    const box = await composer('แก้แผน');
+    expect(box).toHaveAccessibleDescription('คำตอบที่เลือกในการ์ดจะส่งไปกับข้อความนี้');
+    await user.type(box, 'เพิ่มตัวอย่างการติดตั้ง{Enter}');
+    await waitFor(() => expect(box).toHaveValue(''));
+    expect(writes()).toEqual([
+      { method: 'PUT', path: '/plans/p1/edits', body: { edited: { ...asked(), main: { ...asked().main, budget_usd: 1.75 } } } },
+      { method: 'POST', path: '/plans/p1/revise', body: { feedback: 'เพิ่มตัวอย่างการติดตั้ง', answers: { 'แก้ไฟล์ไหนบ้าง': ['README และ docs/'] } } },
+    ]);
+    // App has them: picked no more.
+    expect(box).not.toHaveAccessibleDescription();
+    expect(c.getByRole('button', { name: /README และ docs\// })).toHaveAttribute('aria-pressed', 'false');
+  });
+});
+
+describe('Confirm refused, and a revision that did not finish', () => {
+  it('plan_invalid shows its list', async () => {
+    const details = ['main: agent "ghost" does not exist', 'total budget $3.00 exceeds the task cap $2.00'];
+    const { user } = openTask(waiting(), { 'POST /plans/p1/approve': () => errorResponse(400, 'plan_invalid', 'The plan does not pass its checks.', details) });
+    const c = await card();
+    await user.click(c.getByRole('button', { name: /ยืนยันแผน/ }));
+    const alert = within(await c.findByRole('alert'));
+    expect(alert.getByText('แผนนี้ยังไม่ผ่านการตรวจ แก้ตามรายการนี้แล้วยืนยันอีกครั้ง')).toBeInTheDocument();
+    expect(alert.getAllByRole('listitem').map((li) => li.textContent)).toEqual(details);
+  });
+
+  it('a revision that failed is a note with its time and Retry; the plan can still be confirmed and revised', async () => {
+    const finishedAt = new Date(2026, 11, 11, 14, 40).getTime();
+    const resetsAt = new Date(2026, 11, 11, 18, 30).getTime();
+    const { user, posts } = openTask(
+      waiting(asked(), {}, {
+        planner: {
+          ...planning().planner,
+          state: 'waiting',
+          lastDraft: { outcome: 'failed', error: { code: 'limited', message: 'The plan usage limit was reached.', resetsAt, reason: null }, finishedAt },
+        },
+      }),
+    );
+    const c = await card();
+    const note = within(c.getByRole('region', { name: 'ร่างล่าสุด' }));
+    expect(note.getByText('ร่าง v2 ไม่สำเร็จ: ชน limit ของ plan')).toBeInTheDocument();
+    expect(note.getByText(`เมื่อ ${formatTime(finishedAt)} · รีเซ็ต ${formatReset(resetsAt)}`)).toBeInTheDocument();
+    expect(note.getByText('The plan usage limit was reached.')).toBeInTheDocument();
+    expect(note.getByText('แผน v1 นี้ยังยืนยันหรือแก้ต่อได้')).toBeInTheDocument();
+    expect(c.getByRole('button', { name: /ยืนยันแผน/ })).toBeEnabled();
+    expect(c.getByRole('button', { name: 'แก้แผน' })).toBeEnabled();
+
+    await user.click(note.getByRole('button', { name: 'ลองใหม่' }));
+    await user.type(await composer('แก้แผน'), 'ลองอีกที{Enter}');
+    await waitFor(() => expect(posts()).toEqual(['/tasks/t1/planner/retry', { path: '/plans/p1/revise', body: { feedback: 'ลองอีกที' } }]));
+  });
+
+  it('a revision that stopped; one over the daily budget links to Settings; a plan that came has no note', async () => {
+    const lastDraft = (d: NonNullable<TaskDetail['planner']['lastDraft']>) => waiting(asked(), {}, { planner: { ...planning().planner, state: 'waiting', lastDraft: d } });
+    const stopped = openTask(lastDraft({ outcome: 'stopped', error: null, finishedAt: null }));
+    const note = (await card()).getByRole('region', { name: 'ร่างล่าสุด' });
+    expect(note).toHaveTextContent('หยุดร่าง v2 แล้ว');
+    expect(note.querySelector('[data-lamp]')).toHaveAttribute('data-lamp', 'hold');
+    expect(note).not.toHaveTextContent('เมื่อ');
+    stopped.unmount();
+
+    const budget = openTask(lastDraft({ outcome: 'failed', error: { code: 'budget', message: 'day budget reached', resetsAt: null, reason: 'daily_cap' }, finishedAt: Date.now() }));
+    const daily = within((await card()).getByRole('region', { name: 'ร่างล่าสุด' }));
+    expect(daily.getByText('ร่าง v2 ไม่สำเร็จ: ถึง budget ต่อวัน')).toBeInTheDocument();
+    expect(daily.getByRole('link', { name: 'เปิด Settings' })).toHaveAttribute('href', '/settings');
+    budget.unmount();
+
+    openTask(waiting());
+    expect((await card()).queryByRole('region', { name: 'ร่างล่าสุด' })).not.toBeInTheDocument();
+  });
+});

@@ -92,16 +92,18 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] `PlannerDto.lastDraft { outcome: plan | stopped | failed, error, finishedAt }` instead of `PlannerDto.error`, with `tasks.planner_finished_at` (migration 0004)
   - [x] `PlannerError.reason`: `max_turns` | `invalid_twice` for `no_plan`, `task_cap` | `daily_cap` for `budget`; the web picks its texts from the codes, never from app's English message
   - [x] Card edits on the server: `PUT /api/plans/:id/edits`; Confirm and revise use `plans.edited_json`
-- [ ] Step 7. UI: Plan card
-  - [ ] Step 6 left a first version of the card (`components/planner-panel.tsx` `PlanCard`: version, total budget, title, summary, ยืนยันแผน, แก้แผน, ยกเลิก, and only ยกเลิก during a draft). Step 7 adds:
-  - [ ] The sessions table (Session, Agent, Model, Effort, Budget, เริ่ม)
-  - [ ] "ดู prompt ของ main": collapsed, editable, with "ประมาณ N tokens"; worker briefs editable
-  - [ ] Questions with option chips and free text, the "ถ้าไม่ตอบ แผนนี้ใช้ …" line from `assumed`, and "ส่งคำตอบให้ Planner" (revise with `answers`)
-  - [ ] Assumptions in one line, and the warnings (from `edited ?? plan`)
-  - [ ] The title editable inline (at most 60 characters), like the other fields
-  - [ ] The editing UI on the stored edits: a debounced `PUT /api/plans/:id/edits` with the whole plan; the pending save finishes before Confirm and before revise; the answer does not overwrite the field being typed; a reload shows `edited`
-  - [ ] `plan_invalid` with its list from `error.details` (`ApiRequestError` does not keep `details` yet)
-  - [ ] A failed or stopped revision is a note on the plan card from `planner.lastDraft` (outcome, reason codes, `finishedAt`) with Retry; Revise and Confirm stay available
+- [x] Step 7. UI: Plan card
+  - [x] Step 6 left a first version of the card (`components/planner-panel.tsx` `PlanCard`: version, total budget, title, summary, ยืนยันแผน, แก้แผน, ยกเลิก, and only ยกเลิก during a draft). Step 7 adds:
+  - [x] The sessions table (Session, Agent, Model, Effort, Budget, เริ่ม)
+  - [x] "ดู prompt ของ main": collapsed, editable, with "ประมาณ N tokens"; worker briefs editable
+  - [x] Questions with option chips and free text, the "ถ้าไม่ตอบ แผนนี้ใช้ …" line from `assumed`, and "ส่งคำตอบให้ Planner" (revise with `answers`)
+  - [x] Assumptions in one line, and the warnings (from `edited ?? plan`)
+  - [x] The title editable inline (at most 60 characters), like the other fields
+  - [x] The editing UI on the stored edits: a debounced `PUT /api/plans/:id/edits` with the whole plan; the pending save finishes before Confirm and before revise; the answer does not overwrite the field being typed; a reload shows `edited`
+  - [x] `plan_invalid` with its list from `error.details` (`ApiRequestError` keeps `details` now)
+  - [x] A failed or stopped revision is a note on the plan card from `planner.lastDraft` (outcome, reason codes, `finishedAt`) with Retry; Revise and Confirm stay available
+  - [x] Asked by the user 2026-12-11: a test for the Thai texts of `task_planning` and `task_cancelled` (`error-text.ts`)
+  - [x] Decided by the user 2026-12-11, into DESIGN.md: `PUT /api/plans/:id/edits` keeps taking the whole plan, not only the card's fields; Confirm's full plan check is enough
 - [ ] Step 8. UI: plan history and diff
   - [ ] "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate; the actual rate in a tooltip is optional
 - [ ] Step 9. Final check
@@ -114,10 +116,11 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 6, the user's checks before step 5 and before step 6, and the user's decisions on step 6.
+- Done: steps 0 to 7, the user's checks before step 5 and before step 6, and the user's decisions on step 6.
 - In progress: none.
-- Next: step 7 (UI: Plan card), with the checklist above.
-- Decisions not in DESIGN.md: none. The decisions on step 6 are in DESIGN.md ("Plan", "Planner", "Plan card", the tables and the endpoint table).
+- Next: step 8 (UI: plan history and diff), with the checklist above.
+- Decisions not in DESIGN.md: none. Step 7's are in DESIGN.md "Plan card" (the list after the stored-edits flow) and "วางแผน" item 5.
+- Open: nothing in steps 6 and 7 has been looked at in a browser (no Chromium here; step 9 has the headless look). Another open tab sees saved edits only on its next read (no broadcast), as decided.
 
 ## Stop points
 
@@ -294,3 +297,19 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - A stored plan's turn and `planner_finished_at` share one timestamp (the backfill reads the turn).
 - Found: running vitest from `apps/app` instead of the root config fails every task read (`plannerStateOf is not a function`): the root config is the one that resolves `@harness/shared`. Not a bug in the code; run tests from the root.
 
+
+### Step 7
+- Files, web: `src/lib/plan-edits.ts` (new: `PlanEdits`, one per proposed plan: the card's draft and answers, saves 600 ms after the last change, one at a time, `flush()` before Confirm and revise, `leave()`; `usePlanEdits()`, `usePlanEditsState()`), `src/components/plan-card.tsx` (new: the card; the old first version left `planner-panel.tsx`), `src/components/planner-panel.tsx` (takes `edits`), `src/pages/task-view.tsx` (makes the edits, gives them to the card and the composer), `src/components/composer.tsx` (the revise waits for the save and takes the picked answers; `focusPlannerComposer()`; `MessageBox` `note`), `src/components/cards/question-card.tsx` (`Question` exported, with `lead` and a line under it), `src/components/cards/card.tsx` (`ErrorText` with the `details` list), `src/lib/api.ts` (`ApiRequestError.details`), `src/lib/queries.ts` (`useApprovePlan(edits)`, `usePlannerMessage(taskId, edits)`, `useAnswerPlanner()`), `src/lib/error-text.ts` (`plan_invalid`), `src/lib/format.ts` (`estimateTokens()`, `usdInputText()`).
+- Files, tests: `test/plan-card.test.tsx` (new), `test/planning.ts` (new: the planning helpers that were in `planner.test.tsx`), `test/planner.test.tsx` (the title is an input now; the Thai texts of `task_planning` and `task_cancelled`; `details`; closing a task another tab cancelled), `test/utils.tsx` (`errorResponse` with details).
+- Files, docs: `docs/DESIGN.md` ("วางแผน" item 5 said the edits stay in the browser: now app keeps them; "Plan card": the user's decision on `PUT` and how the card works; the `PUT` row), this file.
+- Tests: typecheck and lint pass; 940 tests pass in 53 files (919 before); `vite build` of web works. Each of 40 new behaviours was broken once by a script and its test failed, then the file was restored: the 600 ms wait; the answer of a save, and a new read of the task, never going into the fields; one save at a time; Confirm and the composer's revise waiting for the save; a failed save stopping Confirm, said once; a 409 reading the task again; leaving the task sending what waits; the composer taking the picked answers, its note, the answers cleared after; a reload showing `edited`; "ใช้แผนของ Planner"; the title cut at 60 and an empty one going back; a budget that does not parse; `details` kept by `ApiRequestError` (only a list of strings) and shown by the card; the revision note (shown only for stopped or failed, its time, Retry, the Settings link); the assumed line only for an option; the answers button; the assumptions; the checks following the edits; nothing editable while drafting; no effort for Ollama; the `depends_on` hint; the total budget of the edits; the token estimate; the prompt folded; the brief editable; the Thai texts of `task_planning`, `task_cancelled` and `plan_invalid`. One break hung the first time (an endless save loop made by the break itself, not by the code); written as a clean break it was caught.
+- Decisions made on the way (all in DESIGN.md "Plan card"):
+  - The card keeps its own draft per proposed plan (`PlanEdits`, made in the task view and shared with the composer): what app answers and later reads of the task never go back into it. A new proposed plan gets a new draft; the composer's text is not touched.
+  - Saves wait 600 ms and go one at a time with the whole plan, so app stores them in the order they were made. A failed save is shown under the edits ("บันทึกการแก้ไม่ได้") and is not retried by itself; a 409 reads the task again. Leaving the task sends changes that still wait.
+  - The checks are worked out in the browser on every edit, with `validatePlan()` and `planValidation` (app's check of `edited ?? plan`). Confirm is not disabled by them: app's `plan_invalid` list is shown when it refuses.
+  - The answers picked in the card also go with a revise from the composer (it says so); they are cleared once app has them. Without that they were lost when the new version came.
+  - "แก้ในการ์ด N จุด" with the save state, and "ใช้แผนของ Planner" to go back (app stores null).
+  - An empty title goes back to the Planner's when the field is left. A model not in `models.yaml` stays in the list, marked. "ประมาณ N tokens" is characters ÷ 4.
+  - The revision note: "ร่าง vN+1 ไม่สำเร็จ: …" or "หยุดร่าง vN+1 แล้ว", the time it ended, the reset time for `limited`, Settings for `daily_cap`, the English message as detail, Retry, and that plan vN can still be confirmed or revised.
+- Found, fixed in DESIGN.md: "วางแผน" item 5 still said the card's edits stay in the browser until Confirm or revise, which the decisions on step 6 had changed.
+- Not looked at in a browser: no Chromium here.

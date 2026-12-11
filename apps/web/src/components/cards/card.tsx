@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import type { Lamp as LampKind } from '@harness/shared';
+import { ApiRequestError } from '@/lib/api.ts';
 import { errorText } from '@/lib/error-text.ts';
 import { Lamp } from '../lamp.tsx';
 
@@ -63,12 +64,28 @@ export function Card({
         {aside ? <span className="ml-auto text-small text-muted tabular-nums">{aside}</span> : null}
       </div>
       {children}
-      {error ? (
-        <p role="alert" className="m-0 rounded-[8px] border border-err px-3 py-2 text-small">
-          {errorText(error)}
-        </p>
-      ) : null}
+      {error ? <ErrorText error={error} /> : null}
     </article>
+  );
+}
+
+/** An error in Thai, with the list app sent along (`error.details`), such as why a plan does not pass. */
+export function ErrorText({ error, prefix = '' }: { error: unknown; prefix?: string }) {
+  const details = error instanceof ApiRequestError ? error.details : [];
+  return (
+    <div role="alert" className="m-0 rounded-[8px] border border-err px-3 py-2 text-small">
+      <p className="m-0">
+        {prefix}
+        {errorText(error)}
+      </p>
+      {details.length > 0 ? (
+        <ul className="mt-1 mb-0 pl-5 font-mono [overflow-wrap:anywhere]">
+          {details.map((d, i) => (
+            <li key={i}>{d}</li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 

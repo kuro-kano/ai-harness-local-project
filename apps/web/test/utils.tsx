@@ -36,8 +36,8 @@ export function mockApi(routes: Record<string, Route>): FakeRequest[] {
   return calls;
 }
 
-export const errorResponse = (status: number, code = 'error', message = 'error') =>
-  Response.json({ error: { code, message } }, { status });
+export const errorResponse = (status: number, code = 'error', message = 'error', details?: unknown) =>
+  Response.json({ error: { code, message, ...(details === undefined ? {} : { details }) } }, { status });
 
 export const me = { authenticated: true as const, expiresAt: Date.now() + 86_400_000 };
 

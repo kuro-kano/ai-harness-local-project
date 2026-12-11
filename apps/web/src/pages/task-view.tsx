@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button.tsx';
 import { ApiRequestError } from '@/lib/api.ts';
 import { errorText } from '@/lib/error-text.ts';
 import { formatUsd, sessionName } from '@/lib/format.ts';
+import { usePlanEdits } from '@/lib/plan-edits.ts';
 import { useTask, useTaskAction, useUsage } from '@/lib/queries.ts';
 import { useTranscript } from '@/stores/transcripts.ts';
 import { useUi } from '@/stores/ui.ts';
@@ -53,6 +54,8 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
   const action = useTaskAction(detail.task.id);
   const active = detail.sessions.some((s) => ACTIVE_STATUSES.includes(s.status));
   const planning = detail.task.status === 'planning';
+  // The card's edits of the plan that waits; the composer waits for them too before a revise.
+  const edits = usePlanEdits(detail.task.id, detail.plans.find((p) => p.status === 'proposed'));
   // Stop task also stops a draft. Closing needs the planning to be over (DESIGN.md "หัวงาน").
   const stoppable = active || detail.planner.state === 'drafting';
   const closable = !planning && detail.task.status !== 'done' && detail.task.status !== 'cancelled';
@@ -92,7 +95,7 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
         {session ? (
           <TranscriptView open={open} session={session} name={sessionName(session)} waitingCalls={waitingCalls} />
         ) : (
-          <PlannerPanel detail={detail} onApproved={(sessionId) => selectSession(detail.task.id, sessionId)} />
+          <PlannerPanel detail={detail} edits={edits} onApproved={(sessionId) => selectSession(detail.task.id, sessionId)} />
         )}
         <div className="sticky bottom-0 mt-auto flex flex-col gap-3 bg-surface pt-3 pb-6">
           {liveConnected === false ? (
@@ -115,7 +118,7 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
             <div className="flex flex-col">
               <PlannerStrip detail={detail} />
               {/* While planning the composer talks to the Planner. Its text survives a new plan. */}
-              {planning ? <PlannerComposer key={PLANNER_NODE} detail={detail} /> : null}
+              {planning ? <PlannerComposer key={PLANNER_NODE} detail={detail} edits={edits} /> : null}
             </div>
           ) : null}
         </div>

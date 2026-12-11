@@ -5,6 +5,8 @@ import type { FormEvent, KeyboardEvent } from 'react';
 import type { SessionDto, TaskDetail } from '@harness/shared';
 import { errorText } from '@/lib/error-text.ts';
 import { sessionName } from '@/lib/format.ts';
+import { answerOf, usePlanEditsState } from '@/lib/plan-edits.ts';
+import type { PlanEdits } from '@/lib/plan-edits.ts';
 import { usePlannerMessage, useSendMessage } from '@/lib/queries.ts';
 
 const HINT: Partial<Record<SessionDto['status'], string>> = {
@@ -23,21 +25,27 @@ export function Composer({ session }: { session: SessionDto }) {
 /** The id of the Planner's composer, which "แก้แผน" focuses. */
 export const plannerComposerId = (taskId: string) => `planner-composer-${taskId}`;
 
+/** "แก้แผน": the composer below talks to the Planner while planning. */
+export const focusPlannerComposer = (taskId: string) => document.getElementById(plannerComposerId(taskId))?.focus();
+
 /**
  * While planning the composer talks to the Planner (DESIGN.md "ช่องพิมพ์"): a revision of the
  * proposed plan, or without one a message that asks for a plan. Nothing goes while a draft runs.
+ * A revision waits for the card's edits to be saved and takes the answers picked in the card along.
  * When app answers that a plan has just arrived (409 `plan_proposed`) or a newer one has
  * (`plan_superseded`), the task is read again and the text stays, to send to that plan.
  */
-export function PlannerComposer({ detail }: { detail: TaskDetail }) {
-  const proposed = detail.plans.find((p) => p.status === 'proposed') ?? null;
-  const send = usePlannerMessage(detail.task.id, proposed?.id ?? null);
+export function PlannerComposer({ detail, edits }: { detail: TaskDetail; edits: PlanEdits | null }) {
+  const send = usePlannerMessage(detail.task.id, edits);
+  const answers = usePlanEditsState(edits)?.answers ?? {};
+  const withAnswers = Object.values(answers).some((a) => answerOf(a).length > 0);
   const drafting = detail.planner.state === 'drafting';
   return (
     <MessageBox
       id={plannerComposerId(detail.task.id)}
       to="Planner"
-      label={proposed ? 'ข้อความในช่องนี้ส่งถึง Planner เพื่อแก้แผน' : 'ข้อความในช่องนี้ส่งถึง Planner เพื่อขอแผน'}
+      label={edits ? 'ข้อความในช่องนี้ส่งถึง Planner เพื่อแก้แผน' : 'ข้อความในช่องนี้ส่งถึง Planner เพื่อขอแผน'}
+      note={withAnswers ? 'คำตอบที่เลือกในการ์ดจะส่งไปกับข้อความนี้' : undefined}
       placeholder={drafting ? 'รอ Planner ร่างเสร็จ หรือกด Stop ก่อนแล้วจึงส่ง' : 'เช่น ไม่ต้องใช้ researcher ให้ coder หาข้อมูลเอง'}
       blocked={drafting}
       send={send}
@@ -49,6 +57,7 @@ function MessageBox({
   id: givenId,
   to,
   label,
+  note,
   placeholder,
   blocked = false,
   send,
@@ -57,6 +66,8 @@ function MessageBox({
   /** Who gets the text, for the send button. */
   to: string;
   label: string;
+  /** What else goes with the text. */
+  note?: string;
   placeholder: string;
   /** Text can be typed but not sent. */
   blocked?: boolean;
@@ -88,9 +99,15 @@ function MessageBox({
       <label htmlFor={id} className="mb-1.5 block text-small text-muted">
         {label} (Enter ส่ง, Shift+Enter ขึ้นบรรทัดใหม่)
       </label>
+      {note ? (
+        <p id={`${id}-note`} className="mt-0 mb-1.5 text-small text-muted">
+          {note}
+        </p>
+      ) : null}
       <div className="flex items-end gap-2 rounded-[12px] border border-line py-1.5 pr-1.5 pl-3.5 focus-within:border-accent">
         <textarea
           id={id}
+          aria-describedby={note ? `${id}-note` : undefined}
           rows={2}
           value={text}
           onChange={(e) => setText(e.target.value)}

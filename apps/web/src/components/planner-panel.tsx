@@ -1,29 +1,26 @@
 import { Square } from 'lucide-react';
 import { Link } from 'react-router';
-import type { PlanVersionDto, TaskDetail } from '@harness/shared';
+import type { TaskDetail } from '@harness/shared';
 import { errorText, plannerErrorText } from '@/lib/error-text.ts';
-import { formatClock, formatReset, formatUsd } from '@/lib/format.ts';
-import { useApprovePlan, useTaskAction } from '@/lib/queries.ts';
+import { formatClock, formatReset } from '@/lib/format.ts';
+import type { PlanEdits } from '@/lib/plan-edits.ts';
+import { useTaskAction } from '@/lib/queries.ts';
 import { useNow } from '@/lib/use-now.ts';
 import { Card, CardButtons, CardHint, CardText } from './cards/card.tsx';
-import { plannerComposerId } from './composer.tsx';
+import { focusPlannerComposer } from './composer.tsx';
 import { EmptyState } from './empty-state.tsx';
 import { Lamp } from './lamp.tsx';
+import { PlanCard } from './plan-card.tsx';
 import { Button } from './ui/button.tsx';
-
-/** "แก้แผน": the composer below talks to the Planner while planning. */
-const focusComposer = (taskId: string) => document.getElementById(plannerComposerId(taskId))?.focus();
-
-/** Every session's budget in the plan. */
-const planBudget = ({ plan }: PlanVersionDto) => plan.main.budget_usd + plan.workers.reduce((sum, w) => sum + w.budget_usd, 0);
 
 /**
  * What the page shows with the Planner selected (DESIGN.md "Plan card"): the draft at work, the
- * plan that waits, a first draft that stopped or failed, or how planning ended.
+ * plan that waits, a first draft that stopped or failed, or how planning ended. `edits` belong to
+ * the proposed plan; null without one.
  */
-export function PlannerPanel({ detail, onApproved }: { detail: TaskDetail; onApproved: (sessionId: string) => void }) {
+export function PlannerPanel({ detail, edits, onApproved }: { detail: TaskDetail; edits: PlanEdits | null; onApproved: (sessionId: string) => void }) {
   const { planner, plans } = detail;
-  const proposed = plans.find((p) => p.status === 'proposed');
+  const proposed = edits ? plans.find((p) => p.id === edits.planId) : undefined;
   let body;
   switch (planner.state) {
     case 'skipped':
@@ -47,7 +44,7 @@ export function PlannerPanel({ detail, onApproved }: { detail: TaskDetail; onApp
       body = (
         <>
           {planner.state === 'drafting' ? <DraftingLine detail={detail} /> : null}
-          {proposed ? <PlanCard key={proposed.id} detail={detail} version={proposed} onApproved={onApproved} /> : null}
+          {proposed && edits ? <PlanCard key={proposed.id} detail={detail} version={proposed} edits={edits} onApproved={onApproved} /> : null}
         </>
       );
       break;
@@ -126,51 +123,10 @@ function NoPlanCard({ detail }: { detail: TaskDetail }) {
         <Button variant="accent" disabled={action.isPending} onClick={retry}>
           ลองใหม่
         </Button>
-        <Button variant="outline" onClick={() => focusComposer(task.id)}>
+        <Button variant="outline" onClick={() => focusPlannerComposer(task.id)}>
           แก้แผน
         </Button>
         <Button variant="ghost" disabled={action.isPending} onClick={() => action.mutate('cancel')}>
-          ยกเลิก
-        </Button>
-      </CardButtons>
-    </Card>
-  );
-}
-
-/**
- * The plan that waits for you. A first version: step 7 adds the sessions table, the prompt, the
- * questions, assumptions, warnings and the inline edits. While a new draft runs, only Cancel works.
- */
-function PlanCard({ detail, version, onApproved }: { detail: TaskDetail; version: PlanVersionDto; onApproved: (sessionId: string) => void }) {
-  const drafting = detail.planner.state === 'drafting';
-  const approve = useApprovePlan(version.id);
-  const cancel = useTaskAction(detail.task.id);
-  const confirm = () => approve.mutate(undefined, { onSuccess: ({ sessionId }) => onApproved(sessionId) });
-  return (
-    <Card
-      lamp="need"
-      title="แผนรอยืนยัน"
-      aside={
-        <>
-          v{version.version} · budget รวม <strong className="text-ink">{formatUsd(planBudget(version))}</strong>
-        </>
-      }
-      first={!drafting}
-      onPrimary={drafting ? null : confirm}
-      error={approve.error ?? cancel.error}
-    >
-      <p className="m-0 font-condensed text-card leading-[1.3] font-semibold">{version.plan.title}</p>
-      {version.plan.summary_th ? <CardText>{version.plan.summary_th}</CardText> : null}
-      {drafting ? <CardHint>Planner กำลังร่าง version ใหม่ หยุดร่างก่อนจึงยืนยันหรือแก้แผนนี้ได้</CardHint> : null}
-      <CardButtons>
-        <Button variant="accent" disabled={drafting || approve.isPending} onClick={confirm}>
-          ยืนยันแผน
-          <kbd className="rounded-[4px] bg-[color-mix(in_srgb,currentColor_22%,transparent)] px-1.5 font-sans text-small font-medium">Ctrl+Enter</kbd>
-        </Button>
-        <Button variant="outline" disabled={drafting} onClick={() => focusComposer(detail.task.id)}>
-          แก้แผน
-        </Button>
-        <Button variant="ghost" disabled={cancel.isPending} onClick={() => cancel.mutate('cancel')}>
           ยกเลิก
         </Button>
       </CardButtons>

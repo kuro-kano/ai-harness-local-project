@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { PendingApproval, UserQuestion } from '@harness/shared';
 import { formatTime } from '@/lib/format.ts';
 import { useDecide } from '@/lib/queries.ts';
@@ -8,7 +9,7 @@ import { Input } from '../ui/input.tsx';
 import { Card, CardButtons } from './card.tsx';
 
 type QuestionApproval = Extract<PendingApproval, { kind: 'question' }>;
-type Draft = { chosen: string[]; typed: string };
+export type Draft = { chosen: string[]; typed: string };
 
 const EMPTY: Draft = { chosen: [], typed: '' };
 const answerOf = ({ chosen, typed }: Draft) => (typed.trim() ? [...chosen, typed.trim()] : chosen);
@@ -45,7 +46,25 @@ export function QuestionCard({ card, who, first }: { card: QuestionApproval; who
   );
 }
 
-function Question({ question: q, draft, disabled, onChange }: { question: UserQuestion; draft: Draft; disabled: boolean; onChange: (draft: Draft) => void }) {
+/**
+ * Option chips, several when the question allows that, and free text. The Plan card uses it for
+ * the Planner's questions too (DESIGN.md "Plan card"), with a lead before the question and a line under it.
+ */
+export function Question({
+  question: q,
+  draft,
+  disabled,
+  onChange,
+  lead,
+  children,
+}: {
+  question: Pick<UserQuestion, 'question' | 'multiSelect' | 'options'>;
+  draft: Draft;
+  disabled: boolean;
+  onChange: (draft: Draft) => void;
+  lead?: string;
+  children?: ReactNode;
+}) {
   const id = useId();
   const pick = (label: string) => {
     if (draft.chosen.includes(label)) onChange({ ...draft, chosen: draft.chosen.filter((c) => c !== label) });
@@ -56,6 +75,7 @@ function Question({ question: q, draft, disabled, onChange }: { question: UserQu
   return (
     <div role="group" aria-labelledby={id} className="flex flex-col gap-2">
       <p id={id} className="m-0 text-body leading-[1.65]">
+        {lead}
         {q.question}
         {q.multiSelect ? <span className="text-small text-muted"> (เลือกได้หลายข้อ)</span> : null}
       </p>
@@ -92,6 +112,7 @@ function Question({ question: q, draft, disabled, onChange }: { question: UserQu
         disabled={disabled}
         onChange={(e) => onChange({ chosen: q.multiSelect || !e.target.value ? draft.chosen : [], typed: e.target.value })}
       />
+      {children}
     </div>
   );
 }

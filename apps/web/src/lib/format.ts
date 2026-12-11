@@ -75,3 +75,17 @@ export function parseUsd(text: string): number | null {
   const value = Number(text);
   return value > 0 && value <= 1000 ? value : null;
 }
+
+/**
+ * Roughly how many tokens an English text is: about 4 characters each. Only for the card's
+ * "ประมาณ N tokens"; the real count is in the usage of the session that reads it.
+ */
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+/** A budget as an input shows it: "1.50", or every digit when there are more than two. */
+export function usdInputText(value: number): string {
+  const cents = value.toFixed(2);
+  return Number(cents) === value ? cents : String(value);
+}

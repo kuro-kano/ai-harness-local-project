@@ -17,8 +17,9 @@ import {
   WorkspaceDto,
   WorkspaceScanResponse,
 } from '@harness/shared';
-import type { ApprovalDecision, CreateTaskRequest, SettingsPatch } from '@harness/shared';
+import type { ApprovalDecision, CreateTaskRequest, PlanAnswers, SettingsPatch } from '@harness/shared';
 import { ApiRequestError, api } from './api.ts';
+import type { PlanEdits } from './plan-edits.ts';
 
 export const queryKeys = {
   me: ['me'] as const,
@@ -103,18 +104,37 @@ export const useTaskAction = (taskId: string) =>
   useTaskMutation((action: 'stop' | 'done' | 'cancel' | 'planner/retry') => post(`/tasks/${encodeURIComponent(taskId)}/${action}`));
 
 /**
+ * Revise of the proposed plan (DESIGN.md "Plan card"). App reads the card's edits from what it
+ * stored, so the save that waits goes first. The answers picked in the card go along and are
+ * cleared once app has them.
+ */
+async function revisePlan(edits: PlanEdits, feedback?: string): Promise<unknown> {
+  await edits.flush();
+  const answers: PlanAnswers | undefined = edits.answersToSend();
+  const body = { ...(feedback === undefined ? {} : { feedback }), ...(answers ? { answers } : {}) };
+  const answer = await post(`/plans/${encodeURIComponent(edits.planId)}/revise`, body);
+  edits.clearAnswers();
+  return answer;
+}
+
+/**
  * A message to the Planner: a revision of the proposed plan, or without one (a first draft that
  * stopped or failed) a message to the Planner itself. Both answer 202; the new plan comes as `plan.updated`.
  */
-export const usePlannerMessage = (taskId: string, proposedPlanId: string | null) =>
+export const usePlannerMessage = (taskId: string, edits: PlanEdits | null) =>
   useTaskMutation((feedback: string) =>
-    proposedPlanId === null
-      ? post(`/tasks/${encodeURIComponent(taskId)}/planner/revise`, { feedback })
-      : post(`/plans/${encodeURIComponent(proposedPlanId)}/revise`, { feedback }),
+    edits === null ? post(`/tasks/${encodeURIComponent(taskId)}/planner/revise`, { feedback }) : revisePlan(edits, feedback),
   );
 
-export const useApprovePlan = (planId: string) =>
-  useTaskMutation(() => api(`/plans/${encodeURIComponent(planId)}/approve`, { method: 'POST', body: {}, schema: ApprovePlanResponse }));
+/** "ส่งคำตอบให้ Planner": a revision with the answers picked in the card. */
+export const useAnswerPlanner = (edits: PlanEdits) => useTaskMutation(() => revisePlan(edits));
+
+/** Confirm approves the stored edits, so the save that waits goes first. */
+export const useApprovePlan = (edits: PlanEdits) =>
+  useTaskMutation(async () => {
+    await edits.flush();
+    return api(`/plans/${encodeURIComponent(edits.planId)}/approve`, { method: 'POST', body: {}, schema: ApprovePlanResponse });
+  });
 
 export const useSessionAction = (sessionId: string) =>
   useTaskMutation((action: 'interrupt' | 'resume') => post(`/sessions/${encodeURIComponent(sessionId)}/${action}`));

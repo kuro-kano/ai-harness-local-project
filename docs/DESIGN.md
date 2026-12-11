@@ -219,7 +219,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
    - file tree และคำขออยู่ใน data block ที่มีป้ายชัด `<workspace_files>` และ `<task_request>` ซึ่ง system prompt บอกให้ถือเป็นเนื้อหา ไม่ใช่คำสั่งถึง Planner (ตัดสินใจ 2026-12-11) tag ของ data block ที่อยู่ในเนื้อหาถูก escape (`<` เป็น `&lt;`) จึงปิด block ก่อนเวลาไม่ได้ และ control character ใน path เขียนเป็น `\uXXXX` เพื่อให้หนึ่ง path เป็นหนึ่งบรรทัด
    - ทุกอย่างก่อน task เรียงแบบตายตัว: agent ตามชื่อ, model ตาม `models.yaml`, path ตามรหัสตัวอักษร (UTF-16) ไม่ใช่ตาม locale และตัวเลขเขียนโดยไม่ใช้ locale
 4. **Plan card**: ระหว่างรอขึ้น "กำลังร่างแผน… mm:ss" กับปุ่ม Stop ได้แผนแล้วแสดงสรุปไทย, prompt, ตาราง session และคำถาม (ดู "Plan card") ชื่องานเป็นบรรทัดแรกของคำขอ ตัดที่ 80 ตัวอักษร (นับเป็น code point แต่ไม่แยกสระหรือวรรณยุกต์ออกจากตัวอักษรของมัน จึงอาจสั้นกว่า 80 เล็กน้อย) จนกว่าแผนแรกจะมา แล้วตาม `title` ของแผนล่าสุดระหว่างวางแผน ตอน Confirm ชื่องานมาจากแผนที่อนุมัติ รวม title ที่แก้ในการ์ด
-5. **ปรับเล็ก**: แก้ prompt/brief inline, เปลี่ยน model/effort/budget, สลับ auto/manual ทำได้ในการ์ดเลยโดยไม่เรียก Planner การแก้อยู่ใน browser จนกว่าจะส่งไปกับ Confirm หรือ revise
+5. **ปรับเล็ก**: แก้ชื่องาน, prompt/brief inline, เปลี่ยน model/effort/budget, สลับ auto/manual ทำได้ในการ์ดเลยโดยไม่เรียก Planner การแก้เก็บที่ app ใน `plans.edited_json` ระหว่างแก้ แล้ว Confirm หรือ revise อ่านจากที่เก็บ (ดู "Plan card")
 6. **Revise**: กด แก้แผน แล้วพิมพ์ หรือเลือกคำตอบแล้วกด ส่งคำตอบให้ Planner ข้อความจะต่อท้าย planner conversation (resume session เดิม prefix เดิม cache hit) ได้ version ใหม่ อันเก่าเป็น superseded
    - ข้อความ revise หนึ่งข้อความมี feedback, คำตอบ ("question → answer") และการแก้ในการ์ดที่ทำก่อน revise ("The user changed the plan in the card … Keep these changes: main.model from … to …" ส่วน prompt หรือ brief ที่แก้ส่งข้อความเต็มใน `<edited_text field="…">`) ส่วน error ของการตรวจที่ harness ส่งกลับ 1 ครั้งเป็นข้อความของ harness แยกต่างหาก
    - ทุกข้อความที่ส่งถึง Planner และทุกแผนที่ได้กลับเป็นแถวใน `planner_turns`
@@ -574,9 +574,21 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 - การ์ดส่งแผนทั้งก้อนตามที่การ์ดแสดงด้วย `PUT /api/plans/:id/edits` แบบ debounce ระหว่างพิมพ์ app เก็บค่าว่างเมื่อเท่ากับแผนของ Planner (หรือเมื่อส่ง `null`) และตอบการแก้ที่เก็บพร้อมคำเตือนของแผนที่ Confirm จะอนุมัติ
 - แก้ได้เฉพาะแผน `proposed` ปัจจุบันเมื่อไม่ได้กำลังร่าง: ตอบ 409 `plan_superseded` หรือ `planner_busy` แบบเดียวกับ revise และรอคิวต่อ task เดียวกับ Confirm
 - ไม่ broadcast `plan.updated`: tab ที่แก้มีค่าอยู่แล้ว และการ refetch ทุกครั้งที่บันทึกจะทับช่องที่กำลังพิมพ์ tab อื่นเห็นการแก้เมื่อโหลดรายละเอียดครั้งถัดไป
+- `PUT` รับแผนทั้งก้อน ไม่จำกัดเฉพาะ field ที่การ์ดแก้ได้ (ตัดสินใจ 2026-12-11 ตามที่ user ขอ): การตรวจแผนทั้งก้อนตอน Confirm (`validatePlan()` ของ `edited_json ?? json`) พอแล้ว
 - ก่อนกด ยืนยันแผน หรือส่ง revise การ์ดต้องส่งการแก้ที่ค้าง debounce ให้เสร็จก่อน เพราะทั้งสองอ่านจาก `edited_json` ไม่รับการแก้ใน body
 - ยืนยันแผน อนุมัติ `edited_json ?? json` revise บอก Planner ว่าแก้อะไรไปและให้คงไว้ (`diffPlans(json, edited_json)`) `edited_json` ของ version ที่ถูกแทนจึงเป็นการแก้ที่ส่งไปกับ revise และของแผนที่ `approved` คือสิ่งที่อนุมัติ
 - คำเตือนของแผน `proposed` คิดจาก `edited_json ?? json` เพราะเป็นแผนที่ Confirm ตรวจ
+
+การ์ดทำแบบนี้ (ตัดสินใจตอนทำ P2 step 7):
+
+- **การบันทึก**: บันทึกเมื่อหยุดแก้ 600 ms ทีละ request เท่านั้น ถ้าแก้ต่อระหว่างที่ request ก่อนหน้ายังไม่ตอบ request ถัดไปรอจนตอบแล้วส่งแผนล่าสุดทั้งก้อน app จึงเก็บตามลำดับที่แก้ ค่าที่ app ตอบและการโหลดรายละเอียดใหม่ไม่ถูกเอากลับเข้าช่องในการ์ด การ์ดถือการแก้ของตัวเองตั้งแต่สร้างจนกว่าจะมีแผน `proposed` ใหม่ ย้ายไปงานอื่นระหว่างรอ 600 ms ส่งการแก้ที่รอทันที การบันทึกที่ไม่สำเร็จขึ้น "บันทึกการแก้ไม่ได้" ใต้การแก้ และไม่ลองซ้ำเองจนกว่าจะแก้อีกหรือกดยืนยันหรือ revise ถ้าได้ 409 การ์ดโหลดรายละเอียดใหม่ (version ใหม่, กำลังร่าง หรือวางแผนจบแล้ว)
+- ใต้ตารางบอก "แก้ในการ์ด N จุด" (จาก `diffPlans(json, การแก้)`) กับสถานะการบันทึก และปุ่ม "ใช้แผนของ Planner" ที่คืนการ์ดเป็นแผนของ Planner (app เก็บค่าว่าง)
+- **คำเตือน** คิดใน browser ทุกครั้งที่แก้ ด้วย `validatePlan()` กับตัวเลขที่ `GET /api/tasks/:id` ส่งมา (`planValidation`) ซึ่งเป็นการตรวจเดียวกับของ app ปุ่ม ยืนยันแผน ไม่ปิดเมื่อมีคำเตือน app ตอบ 400 `plan_invalid` พร้อมรายการใน `error.details` และการ์ดแสดงรายการนั้น (error ของ API ที่มี `details` แสดงรายการทุกที่)
+- **ชื่องาน**: ตัดที่ 60 ตัวอักษรขณะพิมพ์ด้วยกติกาเดียวกับ `clipText()` (นับ code point ไม่แยกสระหรือวรรณยุกต์) มีตัวนับ "N/60" ชื่อที่ว่างกลับเป็นชื่อของ Planner เมื่อออกจากช่อง
+- **ตาราง**: Agent แก้ไม่ได้ Model เลือกจาก `models.yaml` (model ของแผนที่ไม่มีใน `models.yaml` ยังอยู่ในรายการพร้อม "(ไม่มีใน models.yaml)" และคำเตือนบอกว่ารันไม่ได้) Effort ว่างเมื่อ model เป็น `ollama:*` แต่แผนยังเก็บค่าเดิม Budget รับจำนวนที่มากกว่า 0 ไม่เกิน 1,000 จำนวนที่อ่านไม่ได้ขึ้นกรอบแดงและกลับเป็นค่าเดิมเมื่อออกจากช่อง เริ่มของ main เป็น "ทันที" ของ worker เป็น เริ่มเอง หรือ รอฉันกด และ `depends_on` เป็น "หลัง w1 ส่ง report"
+- **prompt และ brief**: "ประมาณ N tokens" คือจำนวนตัวอักษร ÷ 4 (ภาษาอังกฤษ) เป็นค่าประมาณคร่าวๆ
+- **คำถาม**: ไม่แสดง `header` เหมือน question card ปุ่ม "ส่งคำตอบให้ Planner" ขึ้นใต้คำถามทั้งหมดเมื่อตอบอย่างน้อยหนึ่งข้อ คำถามที่ไม่ตอบใช้ตามแผนนี้ คำตอบไม่ถูกเก็บที่ app: อยู่ในการ์ดจนกว่าจะส่ง และส่งไปกับ revise จากช่องพิมพ์ด้วย (ช่องพิมพ์บอก "คำตอบที่เลือกในการ์ดจะส่งไปกับข้อความนี้") เมื่อ app รับแล้วการ์ดล้างคำตอบ
+- **revise ที่หยุดหรือล้มขณะแผนรออยู่**: หมายเหตุบนการ์ด "ร่าง vN+1 ไม่สำเร็จ: …" (ข้อความตาม `code` และ `reason` ด้านบน) หรือ "หยุดร่าง vN+1 แล้ว" พร้อมเวลาที่จบจาก `finishedAt` เวลา reset ของ `limited` ลิงก์ Settings ของ `daily_cap` และ `message` เป็นรายละเอียด ปุ่ม ลองใหม่ และบอกว่าแผน vN ยังยืนยันหรือแก้ต่อได้
 
 ถ้าต้องคิดแผนใหม่ ให้กด แก้แผน แล้วพิมพ์ในช่องพิมพ์ซึ่งระหว่างนี้ส่งถึง Planner หรือเลือกคำตอบแล้วกด "ส่งคำตอบให้ Planner" ทั้งสองทางได้ version ใหม่
 
@@ -638,7 +650,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `POST /api/tasks/:id/cancel` | ยกเลิก task ที่ยัง `planning` รวมระหว่างร่าง (ดู "Planner") ตอบ 409 `not_planning` เมื่อ task ไม่ได้วางแผนแล้ว |
 | `POST /api/tasks/:id/planner/retry` | ร่างใหม่หลังร่างที่ถูกหยุดหรือล้ม (รวม revise) โดยส่งข้อความที่ยังไม่ได้คำตอบซ้ำ (ดู "ลองใหม่" ใน "Planner") ตอบ 202 ตอบ 409 `planner_busy` ระหว่างร่าง, `nothing_to_retry` เมื่อร่างล่าสุดไม่ได้หยุดหรือล้ม และ `not_planning` หลัง Confirm หรือ Cancel |
 | `POST /api/tasks/:id/planner/revise` | body `{ feedback }` ส่งข้อความถึง Planner เมื่อยังไม่มีแผนรออยู่ (ร่างแรกถูกหยุดหรือล้ม) ตอบ 202 ตอบ 409 `planner_busy` ระหว่างร่าง และ 409 `plan_proposed` เมื่อมีแผนรออยู่ |
-| `PUT /api/plans/:id/edits` | body `{ edited }` แผนทั้งก้อนตามที่การ์ดแสดง หรือ `null` เก็บลง `edited_json` (ว่างเมื่อเท่ากับแผน) ตอบ `{ edited, warnings }` ตอบ 409 `plan_superseded` และ `planner_busy` แบบเดียวกับ revise ไม่ broadcast (ดู "Plan card") |
+| `PUT /api/plans/:id/edits` | body `{ edited }` แผนทั้งก้อนตามที่การ์ดแสดง (ไม่จำกัด field: Confirm ตรวจทั้งก้อน) หรือ `null` เก็บลง `edited_json` (ว่างเมื่อเท่ากับแผน) ตอบ `{ edited, warnings }` ตอบ 409 `plan_superseded` และ `planner_busy` แบบเดียวกับ revise ไม่ broadcast (ดู "Plan card") |
 | `POST /api/plans/:id/revise` | body `{ feedback?, answers? }` ต้องมี feedback หรือ answers การแก้ในการ์ดมาจาก `edited_json` ตอบ 202 แล้ว version ใหม่มาทาง `plan.updated` ตอบ 409 `plan_superseded` เมื่อไม่ใช่แผน `proposed` ปัจจุบัน และ 409 `planner_busy` ระหว่างร่าง |
 | `POST /api/plans/:id/approve` | body ว่าง อนุมัติ `edited_json` หรือแผนเมื่อไม่มีการแก้ ตอบ `{ sessionId }` ของ main ตอบ 409 สองแบบเดียวกับ revise และ 400 `plan_invalid` พร้อมรายการ error ใน `error.details` |
 | `POST /api/sessions/:id/messages` | ส่งข้อความเข้า session |
