@@ -680,7 +680,9 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     await startSession(id, config);
     await turn(id, 'hi');
     const { tools } = messages(id).find((m) => m.subtype === 'init') as unknown as { tools: string[] };
-    expect(tools).toEqual(expect.arrayContaining(['Bash', 'Read', 'Edit', 'AskUserQuestion']));
+    // Every tool its AGENT.md names, the todo list too, and no other.
+    expect([...tools].sort()).toEqual([...snapshot.tools].sort());
+    expect(tools).toEqual(expect.arrayContaining(['TaskCreate', 'TaskUpdate', 'TaskList']));
     expect(unexpectedTools(snapshot, tools)).toEqual([]);
     expect(unexpectedTools(snapshot, preset)).toEqual(expect.arrayContaining(alwaysDenied));
   });
@@ -945,7 +947,7 @@ describe('what a session is doing', { timeout: 3 * SLOW }, () => {
     const tools = (session: string) => (messages(session).find((m) => m.subtype === 'init') as unknown as { tools: string[] }).tools;
     expect(tools(id)).toEqual(expect.arrayContaining(['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']));
 
-    // The agents with claude_code do not name them.
+    // `tools: claude_code` does not include them.
     await startSession('todos-preset');
     await turn('todos-preset', 'Say hello.');
     expect(tools('todos-preset').filter((t) => isTodoTool(t))).toEqual([]);

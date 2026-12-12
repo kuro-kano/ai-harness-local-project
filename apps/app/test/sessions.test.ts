@@ -247,6 +247,16 @@ describe('a turn', () => {
     expect(page.hasMore).toBe(false);
   });
 
+  it('neither stores nor sends the counts of thinking tokens, and keeps the other system messages', async () => {
+    const thinking = (tokens: number) => ({ type: 'system', subtype: 'thinking_tokens', estimated_tokens: tokens, estimated_tokens_delta: 50, session_id: 'sdk-1' });
+    const compact = { type: 'system', subtype: 'compact_boundary', session_id: 'sdk-1' };
+    await play(ids.sessionId, INIT, thinking(50), thinking(100), compact, SUCCESS);
+    expect(stored(ids.sessionId).map((e) => [e.seq, e.type])).toEqual([[1, 'harness.message'], [2, 'system'], [3, 'system'], [4, 'result']]);
+    expect(ofType(ids.sessionId, 'system')).toEqual([INIT, compact]);
+    expect(sent.filter((e) => e.type === 'session.event' && e.eventType === 'system')).toHaveLength(2);
+    expect(row(ids.sessionId).status).toBe('idle');
+  });
+
   it('sends the next message to the open session, also in the middle of a turn', async () => {
     await play(ids.sessionId, INIT);
     expect((await post(`/sessions/${ids.sessionId}/messages`, { text: 'Also this' })).status).toBe(200);

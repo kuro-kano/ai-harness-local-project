@@ -114,7 +114,10 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] Thinking: `thinking: { type: 'adaptive', display: 'summarized' }` for Claude sessions (not the Planner, not Ollama); a folded, muted row in the transcript
   - [x] Contract test with the real CLI: the request's tools, system and messages do not change; the shapes of thinking and todo events
   - [x] Tests, break-checks, DESIGN.md, this file, commit
-- [ ] Before step 8: part B, auto-accept for Claude sessions (waits for the user's go-ahead after part A)
+- [x] Before part B, the user's answers on part A, 2026-12-12 (its own commit)
+  - [x] `TaskCreate`, `TaskUpdate` and `TaskList` for the one agent that uses the standard Claude Code tools, `coder`: in the seeded agent and in the user's `agents/coder/AGENT.md` (edited, not committed)
+  - [x] `system/thinking_tokens` events are not stored or sent to the browser any more; old rows stay
+- [ ] Before step 8: part B, auto-accept for Claude sessions (the user's go-ahead: 2026-12-12)
 - [ ] Step 8. UI: plan history and diff
   - [ ] "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate; the actual rate in a tooltip is optional
 - [ ] Step 9. Final check
@@ -127,13 +130,12 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 7, the user's checks before step 5 and before step 6, the user's decisions on step 6, the Docker folders fix before step 8, the user's browser check of step 7 (all fine), and part A before step 8 (what a session is doing).
-- In progress: none.
-- Next: part B before step 8 (auto-accept for Claude sessions), only after the user's go-ahead. Then step 8.
+- Done: steps 0 to 7, the user's checks before step 5 and before step 6, the user's decisions on step 6, the Docker folders fix before step 8, the user's browser check of step 7 (all fine), part A before step 8 (what a session is doing), and the user's answers on part A (todo tools for `coder`, no stored `thinking_tokens`).
+- In progress: part B before step 8 (auto-accept for Claude sessions).
+- Next: step 8, in its own session.
 - Decisions not in DESIGN.md: none. Part A's are in DESIGN.md "Session กำลังทำอะไร" and "ความต่างของ SDK" rows 23 and 24.
 - Open:
-  - Part A has not been looked at in a browser (no Chromium here; step 9 has the headless look), and the real API's summaries of the thinking have not been seen: the tests use a fake API.
-  - No agent has the todo tools today, so the checklist shows only for an agent whose AGENT.md names them in `tools`. Turning them on for `claude_code` agents changes the cached tool list: the user's decision.
+  - Real summaries of the thinking have been seen only in the user's browser check, not in tests: the tests use a fake API.
   - Another open tab sees saved plan edits only on its next read (no broadcast), as decided.
 
 ## Stop points
@@ -358,3 +360,9 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - In an MCP tool a `description` is content, so its row stays as it was.
 - Found, fixed here: the status strip and the composer had the same React key, so changing between two sessions left the old strip on screen. It needs two sessions in a task, so nobody could meet it before P3.
 - Found, not changed: `system/thinking_tokens` progress messages are stored in `events` (878 of 1,157 rows in the real database) although nothing reads them.
+
+### After part A: the user's answers
+- Asked by the user 2026-12-12: the todo tools for the agents that use the standard Claude Code tools, and no more stored `system/thinking_tokens`. The line for fixes from the user's browser check was left as a template, so there was nothing to fix.
+- Files: `apps/app/assets/agents/coder/AGENT.md` (the tools written out as a list, with the three todo tools), `apps/app/src/sessions/manager.ts` (`event()` drops `thinking_tokens` before it is stored or broadcast); tests `apps/app/test/config-builder.test.ts`, `apps/app/test/sessions.test.ts`, `apps/runner/test/contract.test.ts`; `docs/DESIGN.md` (the agent table, "Todo list", SDK row 24, the `events` row), this file. Not committed: `agents/coder/AGENT.md`, the same edit.
+- Tests: typecheck and lint pass; 970 tests pass in 54 files. Each of 4 breaks made a test fail. With the real CLI `coder` gets exactly the tools on its list, in `plan` and in `gateway`.
+- Decisions made on the way (in DESIGN.md row 24): `coder` writes the list out, as DESIGN.md already said, instead of `CLAUDE_CODE_TOOLS` getting the todo tools, so `tools: claude_code` stays equal to the SDK's preset. An SDK upgrade that changes `CLAUDE_CODE_TOOLS` fails a test until `coder`'s list follows.

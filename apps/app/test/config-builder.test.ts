@@ -32,11 +32,13 @@ const promptOf = (input: Partial<SnapshotInput>, agent = seeded('writer')) => sn
 describe('the seeded agents as SDK options', () => {
   const ASK = 'AskUserQuestion';
   const preset = { type: 'preset', preset: 'claude_code' };
+  // Its AGENT.md writes the list out to add the todo tools, so a tool that an SDK upgrade adds to CLAUDE_CODE_TOOLS fails here.
+  const coder = [...CLAUDE_CODE_TOOLS.filter((t) => !['WebSearch', 'WebFetch'].includes(t)), 'TaskCreate', 'TaskUpdate', 'TaskList'];
   const cases: [name: string, role: SessionRole, tools: unknown, allow: string[], deny: string[]][] = [
     ['orchestrator', 'main', ['Read', 'Glob', 'Grep', ASK], [], []],
     ['assistant', 'main', ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', ASK], ['WebSearch'], []],
-    ['coder', 'main', CLAUDE_CODE_TOOLS.filter((t) => !['WebSearch', 'WebFetch'].includes(t)), [], ['WebSearch', 'WebFetch']],
-    ['coder', 'worker', CLAUDE_CODE_TOOLS.filter((t) => !['WebSearch', 'WebFetch', ASK].includes(t)), [], ['WebSearch', 'WebFetch', ASK]],
+    ['coder', 'main', coder, [], ['WebSearch', 'WebFetch']],
+    ['coder', 'worker', coder.filter((t) => t !== ASK), [], ['WebSearch', 'WebFetch', ASK]],
     ['researcher', 'worker', ['WebSearch', 'WebFetch', 'Read', 'Write', 'Glob', 'Grep'], ['WebSearch', 'WebFetch', 'Edit(./**)'], [ASK]],
     ['reviewer', 'worker', ['Read', 'Glob', 'Grep', 'Bash'], ['Bash(git diff *)'], [ASK]],
     ['writer', 'main', ['Read', 'Write', 'Edit', 'Glob', 'Grep', ASK], [], []],

@@ -5,7 +5,9 @@ role: both
 model: claude-sonnet-5-5
 effort: high
 system_prompt: claude_code
-tools: claude_code           # every built-in tool, minus the ones in deny
+# The built-in tools that claude_code stands for, less the two in deny, plus the todo list
+# (TaskCreate, TaskUpdate, TaskList), which the 5.5 models get only when an agent names it.
+tools: [AskUserQuestion, Bash, Edit, EnterPlanMode, EnterWorktree, ExitPlanMode, ExitWorktree, Monitor, NotebookEdit, Read, ReportFindings, Skill, TaskStop, ToolSearch, Write, TaskCreate, TaskUpdate, TaskList]
 allow: []
 deny: [WebSearch, WebFetch]
 permission_mode: acceptEdits # edits are free; Bash that is not read-only asks

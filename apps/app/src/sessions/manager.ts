@@ -401,6 +401,8 @@ export class SessionManager implements SessionTraffic {
       if (live.auth === 'plan') this.#meter(id, live, message);
       return;
     }
+    // Progress for a spinner, several a second while the model thinks. Nothing reads it.
+    if (message.type === 'system' && message.subtype === 'thinking_tokens') return;
     this.#deps.events.add(id, message.type, storedMessage(message));
     if (message.type === 'system' && message.subtype === 'init') this.#turnStarted(id, live, message);
     else if (message.type === 'assistant' && message.error === 'authentication_failed') live.authFailed = true;
