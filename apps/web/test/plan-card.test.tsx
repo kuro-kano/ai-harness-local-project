@@ -1,11 +1,12 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { Plan, PlanVersionDto, SavePlanEditsRequest, TaskDetail } from '@harness/shared';
+import { AUTO_ACCEPT_COOLDOWN_MS } from '@/components/auto-accept-switch.tsx';
 import { formatReset, formatTime } from '@/lib/format.ts';
 import { EDIT_SAVE_DELAY_MS } from '@/lib/plan-edits.ts';
 import { taskDetail } from './events.ts';
 import { composer, openTask, planning, setUpPlanning, version } from './planning.ts';
-import { errorResponse } from './utils.tsx';
+import { errorResponse, stopTheClock } from './utils.tsx';
 import type { FakeRequest } from './utils.tsx';
 
 /** The Plan card (DESIGN.md "Plan card"): its parts, and the edits it stores on app as they are made. */
@@ -310,6 +311,83 @@ describe('the edits, stored on app', () => {
       { method: 'PUT', path: '/plans/p1/edits', body: { edited: asked(), autoAccept: [] } },
       { method: 'POST', path: '/plans/p1/approve', body: {} },
     ]);
+  });
+
+  describe('auto-accept: a click that the mouse registers twice', () => {
+    const plan = (): Plan => ({
+      ...asked(),
+      mode: 'orchestrated',
+      workers: [{ key: 'w1', agent: 'writer', model: 'claude-sonnet-5-5', effort: 'medium', budget_usd: 0.2, brief: 'Check the links.', depends_on: [], run: 'auto' }],
+    });
+    const open = async (extra: Record<string, unknown> = {}) => {
+      const { writes } = openTask(waiting(plan()), extra);
+      const c = await card();
+      const toggle = (key: string) => c.getByRole('switch', { name: `อนุมัติอัตโนมัติของ ${key}` });
+      return { ...stopTheClock(), c, toggle, saved: () => writes().map((w) => (w.body as SavePlanEditsRequest).autoAccept) };
+    };
+
+    it('changes it once: for 500 ms after a change, clicks and keys on that switch do nothing', async () => {
+      const { user, pass, toggle, saved } = await open();
+      await user.dblClick(toggle('main'));
+      expect(toggle('main')).toBeChecked();
+      await pass(AUTO_ACCEPT_COOLDOWN_MS - 1);
+      await user.click(toggle('main'));
+      toggle('main').focus();
+      await user.keyboard('{Enter}');
+      expect(toggle('main')).toBeChecked();
+      expect(toggle('main')).toBeEnabled();
+      // Each switch has its own.
+      await user.click(toggle('w1'));
+      expect(toggle('w1')).toBeChecked();
+      await pass(EDIT_SAVE_DELAY_MS);
+      expect(saved()).toEqual([['main', 'w1']]);
+
+      await user.click(toggle('main'));
+      expect(toggle('main')).not.toBeChecked();
+      await pass(EDIT_SAVE_DELAY_MS);
+      expect(saved()).toEqual([['main', 'w1'], ['w1']]);
+    });
+
+    it('nor while the save with its change waits for app; the save of anything else does not hold it', async () => {
+      const answers: (() => void)[] = [];
+      const { user, pass, c, toggle, saved } = await open({
+        'PUT /plans/p1/edits': ({ body }: FakeRequest) => new Promise((resolve) => answers.push(() => resolve({ ...(body as SavePlanEditsRequest), warnings: [] }))),
+      });
+      await user.selectOptions(c.getByRole('combobox', { name: 'Effort ของ main' }), 'high');
+      await pass(EDIT_SAVE_DELAY_MS);
+      expect(saved()).toEqual([[]]);
+      await user.click(toggle('main'));
+      expect(toggle('main')).toBeChecked();
+      answers[0]!();
+      await pass(EDIT_SAVE_DELAY_MS);
+      expect(saved()).toEqual([[], ['main']]);
+
+      const atRest = toggle('w1').className;
+      await pass(10 * AUTO_ACCEPT_COOLDOWN_MS);
+      await user.click(toggle('main'));
+      expect(toggle('main')).toBeChecked();
+      expect(toggle('main')).toBeEnabled();
+      expect(toggle('main').className).toBe(atRest);
+      await user.click(toggle('w1'));
+      expect(toggle('w1')).toBeChecked();
+
+      answers[1]!();
+      await pass(0);
+      await user.click(toggle('main'));
+      expect(toggle('main')).not.toBeChecked();
+      await pass(EDIT_SAVE_DELAY_MS);
+      expect(saved()).toEqual([[], ['main'], ['w1']]);
+    });
+
+    it('a save that fails lets it go again', async () => {
+      const { user, pass, toggle, saved } = await open({ 'PUT /plans/p1/edits': () => errorResponse(500, 'internal', 'disk full') });
+      await user.click(toggle('main'));
+      await pass(EDIT_SAVE_DELAY_MS);
+      await user.click(toggle('main'));
+      expect(toggle('main')).not.toBeChecked();
+      await pass(EDIT_SAVE_DELAY_MS);
+      expect(saved()).toEqual([['main'], []]);
+    });
   });
 
   it('Confirm sends the save that waits first, then approves', async () => {

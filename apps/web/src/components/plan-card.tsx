@@ -10,6 +10,7 @@ import { answerOf, usePlanEditsState } from '@/lib/plan-edits.ts';
 import type { AnswerDraft, PlanEdits } from '@/lib/plan-edits.ts';
 import { useAnswerPlanner, useApprovePlan, useTaskAction } from '@/lib/queries.ts';
 import { cn } from '@/lib/utils.ts';
+import { AutoAcceptSwitch } from './auto-accept-switch.tsx';
 import { Card, CardButtons, CardHint, CardText, ErrorText } from './cards/card.tsx';
 import { Question } from './cards/question-card.tsx';
 import { focusPlannerComposer } from './composer.tsx';
@@ -17,7 +18,6 @@ import { Lamp } from './lamp.tsx';
 import { Button } from './ui/button.tsx';
 import { Input } from './ui/input.tsx';
 import { NativeSelect } from './ui/native-select.tsx';
-import { Switch } from './ui/switch.tsx';
 import { Textarea } from './ui/textarea.tsx';
 
 /** Every session's budget in the plan. */
@@ -42,7 +42,7 @@ export function PlanCard({
   edits: PlanEdits;
   onApproved: (sessionId: string) => void;
 }) {
-  const { draft, autoAccept, answers, saving, error: saveError } = usePlanEditsState(edits);
+  const { draft, autoAccept, savingAutoAccept, answers, saving, error: saveError } = usePlanEditsState(edits);
   const drafting = detail.planner.state === 'drafting';
   const approve = useApprovePlan(edits);
   const answer = useAnswerPlanner(edits);
@@ -74,7 +74,7 @@ export function PlanCard({
       {lastDraft && lastDraft.outcome !== 'plan' ? <RevisionNote taskId={detail.task.id} lastDraft={lastDraft} version={version.version} /> : null}
       <TitleField edits={edits} title={draft.title} disabled={busy} />
       {draft.summary_th ? <CardText>{draft.summary_th}</CardText> : null}
-      <SessionsTable plan={draft} autoAccept={autoAccept} modelIds={detail.planValidation.modelIds} disabled={busy} edits={edits} />
+      <SessionsTable plan={draft} autoAccept={autoAccept} savingAutoAccept={savingAutoAccept} modelIds={detail.planValidation.modelIds} disabled={busy} edits={edits} />
       <TextSection
         label="prompt ของ main"
         text={draft.main.prompt}
@@ -215,17 +215,26 @@ function TitleField({ edits, title, disabled }: { edits: PlanEdits; title: strin
 function SessionsTable({
   plan,
   autoAccept,
+  savingAutoAccept,
   modelIds,
   disabled,
   edits,
 }: {
   plan: Plan;
   autoAccept: readonly string[];
+  savingAutoAccept: readonly string[];
   modelIds: string[];
   disabled: boolean;
   edits: PlanEdits;
 }) {
-  const row = (key: string) => ({ name: key, modelIds, disabled, autoAccept: autoAccept.includes(key), onAutoAccept: (on: boolean) => edits.setAutoAccept(key, on) });
+  const row = (key: string) => ({
+    name: key,
+    modelIds,
+    disabled,
+    autoAccept: autoAccept.includes(key),
+    autoAcceptWaiting: savingAutoAccept.includes(key),
+    onAutoAccept: (on: boolean) => edits.setAutoAccept(key, on),
+  });
   const setMain = (patch: Partial<PlanMain>) => edits.edit((d) => ({ ...d, main: { ...d.main, ...patch } }));
   const setWorker = (key: string, patch: Partial<PlanWorker>) =>
     edits.edit((d) => ({ ...d, workers: d.workers.map((w) => (w.key === key ? { ...w, ...patch } : w)) }));
@@ -272,6 +281,7 @@ function SessionRow({
   modelIds,
   disabled,
   autoAccept,
+  autoAcceptWaiting,
   onAutoAccept,
   onChange,
   children,
@@ -281,6 +291,7 @@ function SessionRow({
   modelIds: string[];
   disabled: boolean;
   autoAccept: boolean;
+  autoAcceptWaiting: boolean;
   onAutoAccept: (on: boolean) => void;
   onChange: (patch: Partial<Pick<PlanMain, 'model' | 'effort' | 'budget_usd'>>) => void;
   /** The เริ่ม cell. */
@@ -328,7 +339,18 @@ function SessionRow({
         <BudgetInput label={`Budget ของ ${name}`} value={session.budget_usd} disabled={disabled} onChange={(budget_usd) => onChange({ budget_usd })} />
       </td>
       <td className="py-1.5 pr-3">
-        {local ? notOnOllama : <Switch aria-label={`อนุมัติอัตโนมัติของ ${name}`} checked={autoAccept} disabled={disabled} onCheckedChange={onAutoAccept} className="align-middle" />}
+        {local ? (
+          notOnOllama
+        ) : (
+          <AutoAcceptSwitch
+            aria-label={`อนุมัติอัตโนมัติของ ${name}`}
+            checked={autoAccept}
+            disabled={disabled}
+            waiting={autoAcceptWaiting}
+            onChange={onAutoAccept}
+            className="align-middle"
+          />
+        )}
       </td>
       <td className="py-1.5">{children}</td>
     </tr>

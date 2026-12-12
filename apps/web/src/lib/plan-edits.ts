@@ -17,6 +17,8 @@ export type PlanEditsState = {
   draft: Plan;
   /** Keys of the sessions that start with auto-accept on. The user's own and no part of the plan, so it is no edit. */
   autoAccept: readonly string[];
+  /** Keys whose toggle is changed by the save that is on its way to app. */
+  savingAutoAccept: readonly string[];
   /** By question text. Not stored: they go with the next revise. */
   answers: Readonly<Record<string, AnswerDraft>>;
   /** Changes wait for the delay, or are on their way to app. */
@@ -59,7 +61,7 @@ export class PlanEdits {
     this.plan = version.plan;
     this.#deps = deps;
     this.#saved = { draft: version.edited ?? version.plan, autoAccept: version.autoAccept };
-    this.#state = { ...this.#saved, answers: {}, saving: false, error: null };
+    this.#state = { ...this.#saved, savingAutoAccept: [], answers: {}, saving: false, error: null };
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -156,16 +158,18 @@ export class PlanEdits {
     if (this.#inFlight) return this.#inFlight;
     const { draft, autoAccept } = this.#state;
     const sending = { draft, autoAccept };
+    const before = this.#saved.autoAccept;
+    this.#set({ savingAutoAccept: [...new Set([...before, ...autoAccept])].filter((key) => before.includes(key) !== autoAccept.includes(key)) });
     this.#inFlight = this.#deps
       .put(sending)
       .then(
         (answer) => {
           this.#saved = sending;
           this.#deps.saved(answer);
-          this.#set({ saving: this.#unsaved(), error: null });
+          this.#set({ savingAutoAccept: [], saving: this.#unsaved(), error: null });
         },
         (error: unknown) => {
-          this.#set({ saving: false, error });
+          this.#set({ savingAutoAccept: [], saving: false, error });
           this.#deps.failed(error);
           throw error;
         },

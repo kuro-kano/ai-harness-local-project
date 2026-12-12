@@ -1,9 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionEventDto, WsEvent } from '@harness/shared';
+import { AUTO_ACCEPT_COOLDOWN_MS } from '@/components/auto-accept-switch.tsx';
 import { useUi } from '@/stores/ui.ts';
 import { assistant, calls as answered, created, event, session, taskDetail, textBlock, thinkingBlock, toolBlock, toolResult, updated } from './events.ts';
-import { errorResponse, renderApp, signedInApi } from './utils.tsx';
+import { errorResponse, renderApp, signedInApi, stopTheClock } from './utils.tsx';
 
 /** WS /ws, played by the test. */
 class FakeSocket {
@@ -340,6 +341,7 @@ describe('status strip', () => {
 });
 
 describe('auto-accept', () => {
+  afterEach(() => vi.useRealTimers());
   const mainNode = () => screen.getByRole('button', { name: /^main coder/ });
   const init = (seq: number, permissionMode: string) => event(seq, 'system', { type: 'system', subtype: 'init', cwd: '/w', permissionMode, tools: ['Read'] });
   const toggle = () => screen.getByRole('switch', { name: 'อนุมัติอัตโนมัติ' });
@@ -360,18 +362,77 @@ describe('auto-accept', () => {
     expect(toggle()).not.toBeChecked();
     expect(toggle()).toHaveAccessibleDescription(/คำถามจาก agent และ budget ยังรอคุณ/);
 
-    await user.click(toggle());
-    await waitFor(() => expect(toggle()).toBeChecked());
+    const clock = stopTheClock();
+    await clock.user.click(toggle());
+    expect(toggle()).toBeChecked();
+    await clock.pass(AUTO_ACCEPT_COOLDOWN_MS);
     // What the turn reported when it began is out of date.
     expect(details.getByText('auto')).toBeInTheDocument();
     expect(details.queryByText('acceptEdits')).not.toBeInTheDocument();
     expect(mainNode()).toHaveTextContent('อนุมัติอัตโนมัติ');
 
-    await user.click(toggle());
-    await waitFor(() => expect(details.getByText('acceptEdits')).toBeInTheDocument());
+    await clock.user.click(toggle());
+    await clock.pass(0);
+    expect(details.getByText('acceptEdits')).toBeInTheDocument();
     expect(toggle()).not.toBeChecked();
     expect(mainNode()).not.toHaveTextContent('อนุมัติอัตโนมัติ');
     expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ enabled: true }, { enabled: false }]);
+  });
+
+  /** The task with its details open and the clock stopped; `answer` is what a change gets. */
+  const openToggle = async (answer: () => unknown = () => ({ ok: true })) => {
+    const detail = { current: taskDetail() };
+    const { user, calls } = await openTask([], {
+      'GET /tasks/t1': () => detail.current,
+      'PUT /sessions/s1/auto-accept': async ({ body }: { body: unknown }) => {
+        const out = await answer();
+        detail.current = taskDetail({ autoAccept: (body as { enabled: boolean }).enabled });
+        return out;
+      },
+    });
+    await openDetails(user);
+    return { ...stopTheClock(), sent: () => calls.filter((c) => c.method === 'PUT').map((c) => c.body) };
+  };
+
+  it('a click that the mouse registers twice changes it once: for 500 ms after a change, clicks and keys do nothing', async () => {
+    const { user, pass, sent } = await openToggle();
+    await user.dblClick(toggle());
+    expect(toggle()).toBeChecked();
+    // The answer is in, so only the time holds it now.
+    await pass(AUTO_ACCEPT_COOLDOWN_MS - 1);
+    expect(sent()).toEqual([{ enabled: true }]);
+    await user.click(toggle());
+    toggle().focus();
+    await user.keyboard('{Enter}');
+    await user.keyboard(' ');
+    expect(toggle()).toBeChecked();
+    expect(sent()).toEqual([{ enabled: true }]);
+
+    await pass(1);
+    await user.click(toggle());
+    // At once, and not after a delay.
+    expect(toggle()).not.toBeChecked();
+    await pass(0);
+    expect(sent()).toEqual([{ enabled: true }, { enabled: false }]);
+  });
+
+  it('while its request waits for app, clicks do nothing and the switch looks as it does at rest', async () => {
+    let release!: () => void;
+    const { user, pass, sent } = await openToggle(() => new Promise((resolve) => (release = () => resolve({ ok: true }))));
+    const atRest = toggle().className;
+    await user.click(toggle());
+    await pass(10 * AUTO_ACCEPT_COOLDOWN_MS);
+    await user.click(toggle());
+    expect(toggle()).toBeChecked();
+    expect(toggle()).toBeEnabled();
+    expect(toggle().className).toBe(atRest);
+    expect(sent()).toEqual([{ enabled: true }]);
+
+    release();
+    await pass(0);
+    await user.click(toggle());
+    await pass(0);
+    expect(sent()).toEqual([{ enabled: true }, { enabled: false }]);
   });
 
   it('a refusal says why, and the switch stays off', async () => {

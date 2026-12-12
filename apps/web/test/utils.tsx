@@ -122,6 +122,19 @@ export function renderApp(path: string) {
   return { ...view, router, user, refresh };
 }
 
+/**
+ * From here on time stands still and moves only by `pass`, which also lets requests answer. The
+ * user acts without taking time. For after the first render; give real timers back after the test.
+ */
+export function stopTheClock() {
+  vi.useFakeTimers();
+  // Testing Library waits for a timer after each action, and moves the clock itself only for Jest.
+  vi.stubGlobal('jest', { advanceTimersByTime: (ms: number) => void vi.advanceTimersByTime(ms) });
+  const user = userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) });
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  return { user, pass };
+}
+
 export function renderWithClient(ui: ReactElement) {
   return render(<QueryClientProvider client={testQueryClient()}>{ui}</QueryClientProvider>);
 }

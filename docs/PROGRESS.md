@@ -129,11 +129,11 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] `autoMode.environment` through the SDK's `settings`: `$defaults` and a Host containment entry
   - [x] The session's own files (plan files, long results, background output, skill files) and `.harness/uploads` still open
   - [x] Tests, break-checks, DESIGN.md (the Security table, what stays open until P5), this file, commit
-- [ ] Before step 8: part D, a cooldown on the auto-accept toggle (asked by the user 2026-12-13; its own commit)
-  - [ ] 500 ms after a change, and while its request waits; in the details panel and the Plan card; no visual flash
-  - [ ] The request sends the target state
-  - [ ] Report only: which other one-click controls a double click can fire twice
-  - [ ] Tests with fake timers, break-checks, DESIGN.md, this file, commit
+- [x] Before step 8: part D, a cooldown on the auto-accept toggle (asked by the user 2026-12-13; its own commit)
+  - [x] 500 ms after a change, and while its request waits; in the details panel and the Plan card; no visual flash
+  - [x] The request sends the target state (it did already, in both places)
+  - [x] Report only: which other one-click controls a double click can fire twice
+  - [x] Tests with fake timers, break-checks, DESIGN.md, this file, commit
 - [ ] Step 8. UI: plan history and diff
   - [ ] The version list in the Planner's ⋯ popover: time, cost, "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate (the rate in a tooltip is optional), and the first sentence of the summary or the message sent
   - [ ] An older version, read-only, with a diff against the current one: changed fields from `diffPlans`, line diffs of the prompt and briefs drawn like file diffs
@@ -148,13 +148,14 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 7, the fixes and parts A and B before step 8, the user's browser check of part B (2026-12-13: all 8 checks passed, with the real token), and part C before step 8 (file tools stay in the workspace).
+- Done: steps 0 to 7, the fixes and parts A and B before step 8, the user's browser check of part B (2026-12-13: all 8 checks passed, with the real token), and parts C (file tools stay in the workspace) and D (the cooldown of the auto-accept switch) before step 8.
 - In progress: none.
-- Next: part D before step 8 (the cooldown), then step 8, in this session.
+- Next: step 8, in this session.
 - Decisions not in DESIGN.md: none.
 - Open:
   - Auto-accept works with the user's real token on ordinary commands; nobody has seen the classifier block a real command yet, nor how much weight it gives the Host containment entry.
   - Until P5, Bash in a session with auto-accept on can read other workspaces and the container's files when the classifier lets it, and Bash and `WebFetch` can send data out (DESIGN.md, under the Security table). File tools cannot leave the workspace any more.
+  - A double click on other controls (part D's report, not changed, for the user to decide): the second click can land on what takes the button's place once app has answered: the next approval card's button, ปิดงาน after หยุดงาน, ทำต่อ after หยุด session นี้.
   - Real summaries of the thinking have been seen only in the user's browser check, not in tests: the tests use a fake API.
   - Another open tab sees saved plan edits only on its next read (no broadcast), as decided.
 
@@ -423,3 +424,15 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The rule holds in every mode, not only in `auto`: a Claude session with the switch off gets no card for a file outside its workspace any more, it is refused.
   - Sessions on Ollama keep their cards, as the user named Claude sessions. P5 decides about them (its prompt says so).
   - The Host containment entry names the session's own `/sessions/<session id>` as its own; everything else there is a neighbour.
+
+### Before step 8, part D: the cooldown of the auto-accept switch
+- Asked by the user 2026-12-13: their mouse sometimes registers one click as two, which turned the switch on and straight off.
+- Files, web: `src/components/auto-accept-switch.tsx` (new: `AutoAcceptSwitch`, `AUTO_ACCEPT_COOLDOWN_MS`), `src/components/session-strip.tsx`, `src/components/plan-card.tsx`, `src/lib/plan-edits.ts` (`savingAutoAccept`: the toggles that the save on its way changes); tests `test/live.test.tsx`, `test/plan-card.test.tsx`, `test/utils.tsx` (`stopTheClock()`).
+- Files, docs: `docs/DESIGN.md` ("อนุมัติอัตโนมัติ"), this file.
+- Tests: typecheck and lint pass; 1,027 tests pass in 55 files (1,022 before). Each of 13 breaks made a test fail, then the file was restored.
+- Found: the switch in the details was `disabled` while its request waited, which dimmed it for a moment on every click. It ignores clicks now without changing its look.
+- Decisions made on the way (in DESIGN.md): each switch has its own cooldown; in the Plan card a save of other fields does not hold the switches; a change that fails lets the switch go again once the 500 ms are over.
+- Report, measured with a throwaway test (two clicks on each control; app answering at once, or not at all), nothing changed:
+  - Confirm, Approve, Deny, Send and both Stop buttons are disabled a moment after the first click (TanStack Query tells React on a zero timer), so a second click 20 ms later does nothing. Only two clicks in the same instant send twice, which a mouse hardly does; app then answers the second with 409, except Send, which would send the message twice.
+  - The second click can act when app has answered in between and something else has taken the place of the button: the next approval card's Approve or Deny (with two cards waiting: the second call answered unread), ปิดงาน in the place of หยุดงาน, ทำต่อ in the place of หยุด session นี้.
+  - auto/manual in the Plan card is a select: a second click closes its list. It sends the chosen value, never "the other one".

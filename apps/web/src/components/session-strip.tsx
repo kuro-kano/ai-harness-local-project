@@ -11,6 +11,7 @@ import type { Todo, TodoStatus } from '@/lib/todos.ts';
 import { changedFiles } from '@/lib/tools.ts';
 import type { Transcript } from '@/lib/transcript.ts';
 import { cn } from '@/lib/utils.ts';
+import { AutoAcceptSwitch } from './auto-accept-switch.tsx';
 import { ChangeView, changeCount } from './change-view.tsx';
 import { Lamp } from './lamp.tsx';
 import { Meter } from './meter.tsx';
@@ -18,7 +19,6 @@ import { SESSION_STATUS_TEXT } from './session-line.tsx';
 import { Button } from './ui/button.tsx';
 import { Label } from './ui/label.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.tsx';
-import { Switch } from './ui/switch.tsx';
 
 /** The budget shows once this much of it is used. */
 const BUDGET_SHOWN_FROM = 0.8;
@@ -101,12 +101,12 @@ function AutoAccept({ session }: { session: SessionDto }) {
     <div className="flex flex-col gap-1">
       <div className="flex items-center justify-between gap-4">
         <Label htmlFor={id}>อนุมัติอัตโนมัติ</Label>
-        <Switch
+        <AutoAcceptSwitch
           id={id}
           aria-describedby={`${id}-hint`}
           checked={change.isPending ? change.variables : session.autoAccept}
-          disabled={change.isPending}
-          onCheckedChange={(enabled) => change.mutate(enabled)}
+          waiting={change.isPending}
+          onChange={(enabled) => change.mutate(enabled)}
         />
       </div>
       <p id={`${id}-hint`} className="m-0 text-muted">
