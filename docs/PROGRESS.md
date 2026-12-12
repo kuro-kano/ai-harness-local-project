@@ -150,7 +150,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 - Done: steps 0 to 7, the fixes and parts A and B before step 8, the user's browser check of part B (2026-12-13: all 8 checks passed, with the real token), and parts C (file tools stay in the workspace) and D (the cooldown of the auto-accept switch) before step 8.
 - In progress: none.
-- Next: step 8, in this session.
+- Next: step 8, in its own session. Nothing of it is written; what was read for it is under "Notes for step 8".
 - Decisions not in DESIGN.md: none.
 - Open:
   - Auto-accept works with the user's real token on ordinary commands; nobody has seen the classifier block a real command yet, nor how much weight it gives the Host containment entry.
@@ -158,6 +158,13 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - A double click on other controls (part D's report, not changed, for the user to decide): the second click can land on what takes the button's place once app has answered: the next approval card's button, ปิดงาน after หยุดงาน, ทำต่อ after หยุด session นี้.
   - Real summaries of the thinking have been seen only in the user's browser check, not in tests: the tests use a fake API.
   - Another open tab sees saved plan edits only on its next read (no broadcast), as decided.
+
+## Notes for step 8
+
+- `docs/ui/Main.dc.html` lines 149 to 152 draw the list: v2 is plain text ("14:35, $0.07 ส่วนใหญ่อ่านจาก cache"), v1 is a button ("14:33, $0.17, กดเพื่อเทียบ diff กับ v2").
+- A version's `message` is what the Planner was sent, not only what the user typed. A revise starts with "Revise the plan.", then "Feedback from the user:", answers and card edits (`buildRevisionMessage` in `apps/app/src/planner/input.ts`), and a message without a waiting plan starts with "There is no plan yet:" (`buildRedraftMessage`). Its first sentence is that fixed English, so it needs stripping if the message is shown.
+- `Intl.Segmenter('th', { granularity: 'sentence' })` in Node: Thai without punctuation stays one sentence, a newline and "? " end one, "v1.5" and "README.md" do not, but "1. " of a numbered list and "e.g. " count as a sentence.
+- `ChangeView` (`apps/web/src/components/change-view.tsx`) draws the lines of `diffLines` as they are: `LineDiff` has the same type names.
 
 ## Stop points
 
@@ -432,7 +439,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - Tests: typecheck and lint pass; 1,027 tests pass in 55 files (1,022 before). Each of 13 breaks made a test fail, then the file was restored.
 - Found: the switch in the details was `disabled` while its request waited, which dimmed it for a moment on every click. It ignores clicks now without changing its look.
 - Decisions made on the way (in DESIGN.md): each switch has its own cooldown; in the Plan card a save of other fields does not hold the switches; a change that fails lets the switch go again once the 500 ms are over.
-- Report, measured with a throwaway test (two clicks on each control; app answering at once, or not at all), nothing changed:
-  - Confirm, Approve, Deny, Send and both Stop buttons are disabled a moment after the first click (TanStack Query tells React on a zero timer), so a second click 20 ms later does nothing. Only two clicks in the same instant send twice, which a mouse hardly does; app then answers the second with 409, except Send, which would send the message twice.
+- Report, nothing changed. The clicks were measured with a throwaway test (two on each control; app answering at once, or not at all); what app does with a repeated request, and the select, are from reading the code. หยุดร่าง was not measured: it is disabled while its request waits, like the others.
+  - Confirm, Approve, Deny, Send and both Stop buttons are disabled a moment after the first click (TanStack Query tells React on a zero timer), so a second click 20 ms later does nothing. Only two clicks in the same instant send twice, which a mouse hardly does. App then refuses the second one, or ignores it (หยุดงาน), except Send: the message would be sent twice.
   - The second click can act when app has answered in between and something else has taken the place of the button: the next approval card's Approve or Deny (with two cards waiting: the second call answered unread), ปิดงาน in the place of หยุดงาน, ทำต่อ in the place of หยุด session นี้.
   - auto/manual in the Plan card is a select: a second click closes its list. It sends the chosen value, never "the other one".
