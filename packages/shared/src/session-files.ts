@@ -33,17 +33,20 @@ export function inOtherSession(toolName: string, p: string, id: string, sessions
   return (within(p, root) && !within(p, path.posix.join(root, id))) || (SEARCHES.includes(toolName) && within(root, p));
 }
 
-const within = (p: string, dir: string) => p === dir || p.startsWith(dir.endsWith('/') ? dir : `${dir}/`);
+/** Whether an absolute path is a folder or something in it. */
+export const within = (p: string, dir: string) => p === dir || p.startsWith(dir.endsWith('/') ? dir : `${dir}/`);
 
 /**
  * The absolute paths a file tool's input names; none for other tools. Read as Claude Code reads them:
- * without the spaces around a path, and with `~` as `home` where that is known.
+ * without the spaces around a path, with `~` as `home` where that is known, and a search without a
+ * path in the current folder.
  */
 export function namedPaths(toolName: string, input: Record<string, unknown>, cwd: string, home?: string): string[] {
   if (!FILE_TOOLS.includes(toolName)) return [];
   const text = (value: unknown) => (typeof value === 'string' && value.trim() ? [value.trim()] : []);
   const expand = (p: string) => (home !== undefined && (p === '~' || p.startsWith('~/')) ? path.posix.join(home, p.slice(1)) : p);
   const named = [input.file_path, input.notebook_path, input.path].flatMap(text).map((p) => path.posix.resolve(cwd, expand(p)));
+  if (SEARCHES.includes(toolName) && named.length === 0) named.push(path.posix.resolve(cwd));
   if (toolName !== 'Glob') return named;
   // The folder a pattern starts in: `/sessions/**/*.jsonl` searches /sessions.
   const folders = text(input.pattern).map((pattern) => expand(pattern).replace(/[*?[{].*$/s, '').replace(/[^/]*$/, ''));

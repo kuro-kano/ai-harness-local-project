@@ -26,7 +26,8 @@ import { isTodoTool, todoList } from '../../web/src/lib/todos.ts';
 import { EMPTY_TRANSCRIPT, applyDelta, applyEvents } from '../../web/src/lib/transcript.ts';
 import type { Transcript } from '../../web/src/lib/transcript.ts';
 import { resolveClaudeExecutable } from '../src/claude-cli.ts';
-import { buildQueryOptions } from '../src/query-options.ts';
+import { buildQueryOptions, hostContainment } from '../src/query-options.ts';
+import { outsideRefusal } from '../src/session-guard.ts';
 import { fakeApp, until } from './fake-app.ts';
 import type { AppPeer } from './fake-app.ts';
 
@@ -134,6 +135,12 @@ function sessionConfig(id: string, options: SessionOptions = {}): SessionConfig 
     ...overrides,
   };
 }
+
+/**
+ * A session on a local model. On Claude the runner's hook refuses file tools everything outside the
+ * workspace, so what Claude Code itself does with such a call shows only here.
+ */
+const LOCAL = { model: 'ollama:qwen3', effort: undefined, auth: 'gateway' } as const;
 
 /** The options app builds for an agent that comes with the harness. */
 function seededConfig(name: string, sessionId: string, role: SessionRole, auth: SessionAuth) {
@@ -297,20 +304,22 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
 
     const transcript = other('sessions', 'projects', 'another', 'transcript.jsonl');
     const neighbour = other('workspaces', 'neighbour', 'secret.txt');
-    const denied = /denied|don't ask mode/;
+    const denied = outsideRefusal(workspace(id));
     const link = path.join(workspace(id), 'link.txt');
     symlinkSync(neighbour, link);
     expect(await run('Read', { file_path: transcript })).toContain(OTHER_SESSIONS_REFUSAL);
     const outside = [neighbour, `${workspace(id)}/../neighbour/secret.txt`, link];
     for (const file of [...outside, '/proc/self/environ', `/proc/${runner.pid}/environ`]) {
       const output = await run('Read', { file_path: file });
-      expect(output, file).toMatch(denied);
+      // Claude Code itself refuses /proc, before the runner's hook.
+      if (file.startsWith('/proc')) expect(output, file).toMatch(/denied by your permission settings/);
+      else expect(output, file).toContain(denied);
       for (const secret of ['OUTSIDE', OAUTH_TOKEN, RUNNER_SECRET]) expect(output).not.toContain(secret);
     }
-    expect(await run('Grep', { pattern: 'OUTSIDE', path: path.dirname(neighbour), output_mode: 'content' })).toMatch(denied);
-    expect(await run('Glob', { pattern: '*', path: path.dirname(neighbour) })).toMatch(denied);
-    expect(await run('Glob', { pattern: `${path.dirname(neighbour)}/*` })).toMatch(denied);
-    expect(await run('Write', { file_path: path.join(root, 'workspaces', 'neighbour', 'new.txt'), content: 'x' })).toMatch(denied);
+    expect(await run('Grep', { pattern: 'OUTSIDE', path: path.dirname(neighbour), output_mode: 'content' })).toContain(denied);
+    expect(await run('Glob', { pattern: '*', path: path.dirname(neighbour) })).toContain(denied);
+    expect(await run('Glob', { pattern: `${path.dirname(neighbour)}/*` })).toContain(denied);
+    expect(await run('Write', { file_path: path.join(root, 'workspaces', 'neighbour', 'new.txt'), content: 'x' })).toContain(denied);
     expect(existsSync(path.join(root, 'workspaces', 'neighbour', 'new.txt'))).toBe(false);
     expect(asksFor(id)).toEqual([]);
   });
@@ -636,13 +645,13 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       expect(asksFor(session).at(-1)!.params).toMatchObject({ suppressAlwaysAllowRule: true, blockedPath: path.join(outside, 'c.txt') });
     };
 
-    await startSession(id, { permissionMode: 'default' });
+    await startSession(id, { ...LOCAL, permissionMode: 'default' });
     await turn(id, write(path.join(workspace(id), 'first.txt')), (params) => {
       expect(alwaysRules(params, workspace(id))).toEqual(['Edit(./**)']);
       return { behavior: 'allow', updatedPermissions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [parseRule('Edit(./**)')] }] };
     });
     await tryAll(id);
-    await startSession('always-files-later', { workspace: id, permissionMode: 'default', allowedTools: ['Edit(./**)'] });
+    await startSession('always-files-later', { ...LOCAL, workspace: id, permissionMode: 'default', allowedTools: ['Edit(./**)'] });
     await tryAll('always-files-later');
   });
 
@@ -727,7 +736,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       mkdirSync(workspace(id), { recursive: true });
       symlinkSync('/proc', path.join(workspace(id), 'proc-link'));
       // `default` asks about everything outside the workspace, so a missing rule shows as a card.
-      await startSession(id, { permissionMode: 'default', tools });
+      await startSession(id, { ...LOCAL, permissionMode: 'default', tools });
       for (const message of [
         ...callsFor('/proc', 'version'),
         ...callsFor(`/proc/${runner.pid}`, 'environ'),
@@ -844,7 +853,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       const edit = (file: string) => call('Edit', { file_path: path.join(dir, file), old_string: '', new_string: 'x' });
       const opens = async (rules: string[], ...calls: string[]) => {
         const id = crypto.randomUUID();
-        await startSession(id, { workspace: 'bare', permissionMode: 'dontAsk', tools, allowedTools: rules });
+        await startSession(id, { ...LOCAL, workspace: 'bare', permissionMode: 'dontAsk', tools, allowedTools: rules });
         let last = '';
         for (const message of calls) last = (await attempt(id, message)).output;
         expect(asksFor(id)).toEqual([]);
@@ -871,6 +880,14 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       expect(AllowRule.safeParse('NotebookEdit').success).toBe(false);
       expect(await opens(['Read'], ...notebookCalls)).toBe(false);
       expect(await opens(['Read', 'NotebookEdit'], ...notebookCalls)).toBe(true);
+
+      // On Claude the runner's hook refuses them, whatever the rules say.
+      const claude = crypto.randomUUID();
+      await startSession(claude, { workspace: 'bare', permissionMode: 'dontAsk', tools, allowedTools: ['Read', 'Write'] });
+      for (const message of [read, write('claude.txt')]) {
+        expect(await attempt(claude, message), message).toEqual({ asked: false, output: expect.stringContaining(outsideRefusal(workspace('bare'))) });
+      }
+      expect(existsSync(path.join(dir, 'claude.txt'))).toBe(false);
 
       const accepted = ['Edit(./**)', 'Read(./**)', 'Read(**)', 'Read(*)', 'Read(/**)', 'Read(../**)', 'Read(../../**)', 'Edit(**)'];
       for (const rule of accepted) expect(AllowRule.safeParse(rule).success, rule).toBe(true);
@@ -936,6 +953,10 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
     // The API itself checks the calls of the answer it writes, so the request asks for it.
     expect(calls.map((c) => c.body!.safeguards?.map((s) => s.type) ?? null)).toEqual([null, null, ['dangerous_tool_use'], ['dangerous_tool_use'], null, null]);
     expect(String(calls[2]!.headers['anthropic-beta'])).toMatch(/dangerous-tool-use/);
+    // It is told about the shared container. The entry is in that field only, so the cached prefix does not have it.
+    const entry = hostContainment(workspace(id), path.join(root, 'sessions'), id);
+    expect(calls[2]!.body!.safeguards![0]).toMatchObject({ classifier_context: { auto_mode: { environment: ['$defaults', entry] } } });
+    for (const { body } of calls) expect(JSON.stringify({ ...body, safeguards: undefined })).not.toContain('Host containment');
     /** Where the cache breakpoints are changes with every request, and the billing block has a new id. */
     const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (key, v: unknown) => (key === 'cache_control' ? undefined : v))) as unknown;
     const prefix = ({ body }: ApiCall) => ({ tools: plain(body!.tools), system: plain(body!.system!.filter((b) => !String(b.text).startsWith('x-anthropic-billing-header'))) });
@@ -978,6 +999,7 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
 
   it('without a verdict nothing runs', async () => {
     const id = 'auto-silent';
+    const from = api.calls.length;
     await startSession(id, { permissionMode: 'auto', tools });
     api.review.silent = true;
     try {
@@ -986,6 +1008,12 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
       api.review.silent = false;
     }
     expect(existsSync(path.join(workspace(id), 'silent.txt'))).toBe(false);
+    // Then Claude Code asks the classifier itself, with the same entry beside its own.
+    const asked = api.calls.slice(from).find((c) => c.body?.model === 'claude-sonnet-5');
+    const prompt = JSON.parse(JSON.stringify(asked!.body!.system)) as { text?: string }[];
+    const text = prompt.map((b) => b.text ?? '').join('\n');
+    expect(text).toContain('**Trusted repo**');
+    expect(text).toContain(hostContainment(workspace(id), path.join(root, 'sessions'), id));
   });
 
   it('turned on in the middle of a turn, the call that waits still needs its answer, and the next one runs', async () => {
@@ -1026,7 +1054,7 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
     expect(reported()).toEqual(['plan', 'acceptEdits', 'plan', 'auto']);
   });
 
-  it("another session's folder stays closed, also through links; other files outside the workspace are open without asking", async () => {
+  it("another session's folder stays closed, also through links; other workspaces and the rest of the container are closed to file tools", async () => {
     const [id, other] = [crypto.randomUUID(), crypto.randomUUID()];
     const sessionsDir = path.join(root, 'sessions');
     const dir = path.join(sessionsDir, other);
@@ -1063,9 +1091,93 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
     const own = path.join(sessionsDir, id, 'own.txt');
     writeFileSync(own, 'MINE');
     expect(await attempt(id, call('Read', { file_path: own }))).toEqual({ asked: 0, output: expect.stringContaining('MINE') });
-    // DESIGN.md "Security": until P5 nothing closes these in auto mode.
-    expect(await attempt(id, call('Read', { file_path: path.join(neighbour, 'open.txt') }))).toEqual({ asked: 0, output: expect.stringContaining('NEIGHBOUR') });
-    expect(await attempt(id, call('Grep', { pattern: 'NEIGHBOUR', path: neighbour, output_mode: 'content' }))).toEqual({ asked: 0, output: expect.stringContaining('NEIGHBOUR') });
+    const toNeighbour = path.join(workspace('auto-files'), 'to-neighbour');
+    symlinkSync(neighbour, toNeighbour);
+    for (const message of [
+      call('Read', { file_path: path.join(neighbour, 'open.txt') }),
+      call('Read', { file_path: '../auto-neighbour/open.txt' }),
+      call('Read', { file_path: path.join(toNeighbour, 'open.txt') }),
+      call('Read', { file_path: '/etc/hostname' }),
+      call('Grep', { pattern: 'NEIGHBOUR', path: neighbour, output_mode: 'content' }),
+      call('Glob', { pattern: '*', path: neighbour }),
+      call('Glob', { pattern: `${neighbour}/*` }),
+      call('Write', { file_path: path.join(neighbour, 'new.txt'), content: 'x' }),
+    ]) {
+      expect(await attempt(id, message), message).toEqual({ asked: 0, output: expect.stringContaining(outsideRefusal(workspace('auto-files'))) });
+    }
+    expect(readdirSync(neighbour)).toEqual(['open.txt']);
+    // No pattern gets a search out of the folder it starts in, and neither does a `cd`.
+    await attempt(id, bash(`cd ${neighbour}`));
+    for (const message of [
+      call('Glob', { pattern: '{../auto-neighbour,.}/*.txt' }),
+      call('Glob', { pattern: `{${neighbour},.}/*.txt` }),
+      call('Glob', { pattern: '*/../../auto-neighbour/*' }),
+      call('Grep', { pattern: 'NEIGHBOUR', glob: '../auto-neighbour/*', output_mode: 'content' }),
+      call('Grep', { pattern: 'NEIGHBOUR', output_mode: 'content' }),
+      call('Glob', { pattern: 'open*' }),
+    ]) {
+      expect((await attempt(id, message)).output, message).not.toMatch(/open\.txt/);
+    }
+    // DESIGN.md "Security": what stays open until P5. Bash has only the check of auto mode.
+    expect(await attempt(id, bash(`cat ${neighbour}/open.txt`))).toEqual({ asked: 0, output: 'NEIGHBOUR' });
+  });
+
+  it('the files a session works with still open: attachments, long results, the output of background commands, plan files and skills', async () => {
+    const id = crypto.randomUUID();
+    await startSession(id, { workspace: 'auto-own', permissionMode: 'auto', tools: [...tools, 'Skill'] });
+    const uploads = path.join(workspace('auto-own'), '.harness', 'uploads');
+    mkdirSync(uploads, { recursive: true });
+    writeFileSync(path.join(uploads, 'notes.txt'), 'ATTACHED');
+    writeFileSync(path.join(uploads, 'dot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+    expect(await attempt(id, call('Read', { file_path: path.join(uploads, 'notes.txt') }))).toEqual({ asked: 0, output: expect.stringContaining('ATTACHED') });
+    expect(await attempt(id, call('Read', { file_path: '.harness/uploads/dot.png' }))).toEqual({ asked: 0, output: expect.stringContaining('"type":"image"') });
+    expect((await attempt(id, call('Glob', { pattern: '.harness/uploads/*' }))).output).toContain('dot.png');
+
+    const long = /saved to: (\S+\.txt)/.exec((await attempt(id, bash('seq 1 60000'))).output)![1]!;
+    expect(await attempt(id, call('Read', { file_path: long, offset: 50_000, limit: 1 }))).toEqual({ asked: 0, output: expect.stringContaining('50000') });
+    const started = await attempt(id, call('Bash', { command: 'echo BACKGROUND; sleep 60', description: 'contract test', run_in_background: true }));
+    const background = /(\/\S+\.output)/.exec(started.output)![1]!;
+    expect(await attempt(id, call('Read', { file_path: background }))).toEqual({ asked: 0, output: expect.stringContaining('BACKGROUND') });
+
+    // Claude Code unpacks the files that come with a skill into the session's temporary folder.
+    await turn(id, call('Skill', { skill: 'claude-api' }));
+    const base = /Base directory for this skill: ([^\s"\\]+)/.exec(JSON.stringify(messages(id)))![1]!;
+    const file = readdirSync(base, { recursive: true, encoding: 'utf8' }).find((f) => f.endsWith('.md'))!;
+    expect(await attempt(id, call('Read', { file_path: path.join(base, file) }))).toEqual({ asked: 0, output: expect.not.stringContaining('File tools only reach') });
+
+    await turn(id, call('EnterPlanMode', {}));
+    const request = api.calls.findLast((c) => c.path === '/v1/messages' && JSON.stringify(c.body).includes(`${id}/plans/`))!;
+    const plan = new RegExp(`${root}/sessions/${id}/plans/[\\w-]+\\.md`).exec(JSON.stringify(request.body))![0];
+    expect(await attempt(id, call('Write', { file_path: plan, content: 'THE PLAN' }))).toMatchObject({ asked: 0 });
+    expect(readFileSync(plan, 'utf8')).toBe('THE PLAN');
+  });
+
+  /** Why the runner has a hook and does not use these settings. If this fails, read DESIGN.md "ความต่างของ SDK" row 30 again. */
+  it("the SDK's own settings would also ask about every Bash command that names a path outside, in auto too, and take tools away", async () => {
+    const id = crypto.randomUUID();
+    const { hooks: _hooks, ...options } = buildQueryOptions(sessionConfig(id, { workspace: 'auto-settings', permissionMode: 'auto' }), {
+      env: runnerEnv(),
+      executable: resolveClaudeExecutable(),
+      sessionsDir: path.join(root, 'sessions'),
+      oauthToken: OAUTH_TOKEN,
+    });
+    const run = async (settings: typeof options.settings) => {
+      const asked: string[] = [];
+      let available: string[] = [];
+      const canUseTool = (name: string) => {
+        asked.push(name);
+        return Promise.resolve({ behavior: 'deny' as const, message: 'Asked.' });
+      };
+      for await (const message of query({ prompt: bash('ls -d /tmp'), options: { ...options, settings, canUseTool } })) {
+        if (message.type === 'system' && message.subtype === 'init') available = message.tools;
+      }
+      return { asked, available };
+    };
+    const ours = await run(options.settings);
+    const theirs = await run({ permissions: { blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true } });
+    expect(ours.asked).toEqual([]);
+    expect(theirs.asked).toEqual(['Bash']);
+    expect(ours.available.filter((t) => !theirs.available.includes(t))).toEqual(['EnterWorktree', 'ExitWorktree']);
   });
 
   it('a model without auto mode starts in default without a word, and says no when asked', async () => {
@@ -1079,9 +1191,8 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
 
   it('a session on Ollama never gets it, whatever app sends', async () => {
     const id = 'auto-ollama';
-    const local = { model: 'ollama:qwen3', effort: undefined, auth: 'gateway' } as const;
-    await expect(startSession(id, { ...local, permissionMode: 'auto' })).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
-    await startSession(id, { ...local, permissionMode: 'default' });
+    await expect(startSession(id, { ...LOCAL, permissionMode: 'auto' })).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+    await startSession(id, { ...LOCAL, permissionMode: 'default' });
     await expect(setMode(id, 'auto')).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
   });
 });

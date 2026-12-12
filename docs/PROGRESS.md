@@ -123,8 +123,21 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] App: `sessions.auto_accept` and `plans.auto_accept_json` (migration 0005), `PUT /api/sessions/:id/auto-accept`, the toggles in `PUT /api/plans/:id/edits`, Confirm starts main with its toggle, 409 for Ollama
   - [x] Web: the switch in the ⋯ details and per row of the Plan card, the mark in the session line, the mode in the details, rows in the transcript
   - [x] Tests, break-checks, DESIGN.md (the permission table, "อนุมัติอัตโนมัติ", the Security table), this file, commit
+- [x] Before step 8: part C, close part of the "open until P5" gap (asked by the user 2026-12-13; its own commit)
+  - [x] Measured with the real CLI: the SDK's `blockReads…`/`blockWrites…` settings against the runner's hook; picked the hook
+  - [x] File tools in Claude sessions reach only the session's own workspace and its own `/sessions/<session id>`, in every mode
+  - [x] `autoMode.environment` through the SDK's `settings`: `$defaults` and a Host containment entry
+  - [x] The session's own files (plan files, long results, background output, skill files) and `.harness/uploads` still open
+  - [x] Tests, break-checks, DESIGN.md (the Security table, what stays open until P5), this file, commit
+- [ ] Before step 8: part D, a cooldown on the auto-accept toggle (asked by the user 2026-12-13; its own commit)
+  - [ ] 500 ms after a change, and while its request waits; in the details panel and the Plan card; no visual flash
+  - [ ] The request sends the target state
+  - [ ] Report only: which other one-click controls a double click can fire twice
+  - [ ] Tests with fake timers, break-checks, DESIGN.md, this file, commit
 - [ ] Step 8. UI: plan history and diff
-  - [ ] "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate; the actual rate in a tooltip is optional
+  - [ ] The version list in the Planner's ⋯ popover: time, cost, "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate (the rate in a tooltip is optional), and the first sentence of the summary or the message sent
+  - [ ] An older version, read-only, with a diff against the current one: changed fields from `diffPlans`, line diffs of the prompt and briefs drawn like file diffs
+  - [ ] Tests, break-checks, this file, commit
 - [ ] Step 9. Final check
   - [ ] All checks and `docker compose build`
   - [ ] Headless Chromium on the production build with the fake API and the CSP
@@ -135,13 +148,13 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 7, the user's checks before step 5 and before step 6, the user's decisions on step 6, the Docker folders fix before step 8, the user's browser check of step 7 (all fine), part A before step 8 (what a session is doing), the user's answers on part A (todo tools for `coder`, no stored `thinking_tokens`), and part B before step 8 (auto-accept for Claude sessions).
+- Done: steps 0 to 7, the fixes and parts A and B before step 8, the user's browser check of part B (2026-12-13: all 8 checks passed, with the real token), and part C before step 8 (file tools stay in the workspace).
 - In progress: none.
-- Next: step 8, in its own session.
-- Decisions not in DESIGN.md: none. Part A's are in DESIGN.md "Session กำลังทำอะไร" and "ความต่างของ SDK" rows 23 and 24, part B's in "อนุมัติอัตโนมัติ", "โฟลเดอร์ของ session", under the Security table, and rows 25 to 29.
+- Next: part D before step 8 (the cooldown), then step 8, in this session.
+- Decisions not in DESIGN.md: none.
 - Open:
-  - Auto-accept has been tested only with a fake API: not with a real plan token (`claude setup-token`), nor how Anthropic's classifier judges real commands. If the account cannot use `auto`, the switch turns itself off and says why.
-  - Until P5, a session with auto-accept on reads other workspaces and the container's files without any check, and can send them out (DESIGN.md, under the Security table).
+  - Auto-accept works with the user's real token on ordinary commands; nobody has seen the classifier block a real command yet, nor how much weight it gives the Host containment entry.
+  - Until P5, Bash in a session with auto-accept on can read other workspaces and the container's files when the classifier lets it, and Bash and `WebFetch` can send data out (DESIGN.md, under the Security table). File tools cannot leave the workspace any more.
   - Real summaries of the thinking have been seen only in the user's browser check, not in tests: the tests use a fake API.
   - Another open tab sees saved plan edits only on its next read (no broadcast), as decided.
 
@@ -395,3 +408,18 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The toggles are not part of the plan: stored beside it, off in a new version, not sent to the Planner, not counted in "แก้ในการ์ด N จุด". A row moved to Ollama loses its toggle.
   - `acceptEdits` and `dontAsk` agents get `auto` too. For `dontAsk` this widens what they can do: calls refused before are now checked by the classifier instead.
 - Not looked at in a browser: no Chromium here. Not tried with a real token.
+
+### Before step 8, part C: file tools stay in the workspace
+- Asked by the user 2026-12-13: close part of what part B left open until P5. Either the SDK's `permissions.blockReadsOutsideWorkingDirectories` or the runner's hook, and tell the auto mode check about the shared container.
+- Measured first, with the real CLI and the fake API, in `auto` (DESIGN.md "ความต่างของ SDK" rows 30 and 31):
+  - `blockReadsOutsideWorkingDirectories` also binds Bash: `ls -d /tmp` and `cat /etc/hostname` raise a card. `blockWritesOutsideWorkingDirectories` takes `EnterWorktree` and `ExitWorktree` off the tool list. The hook does neither, so the hook it is.
+  - `autoMode.environment` arrives with `settingSources: []`, in the request's `safeguards` only, and in the prompt of the classifier that Claude Code asks itself when no verdict comes. "Host containment" is one of Claude Code's own entry names, not filled in by default. No settings file is written to the session's folder.
+  - Claude Code expands no `$HOME` and no `file://` in a path, and no `Glob` pattern or `Grep` glob leaves the folder it starts in.
+- Files, shared: `src/session-files.ts` (`within` exported; a search without a path names the current folder).
+- Files, runner: `src/session-guard.ts` (`sessionGuard()`, was `otherSessionsGuard()`; `outsideRefusal()`), `src/query-options.ts` (the workspace for the hook, `hostContainment()`, `settings`); tests `test/session-guard.test.ts`, `test/query-options.test.ts`, `test/contract.test.ts` (two new tests; the tests about cards and rules outside the workspace run on an Ollama session now, because on Claude the hook answers first).
+- Files, docs: `docs/DESIGN.md`, this file.
+- Tests: typecheck and lint pass; 1,022 tests pass in 55 files (1,015 before). Each of 17 breaks made a test fail, then the file was restored.
+- Decisions made on the way (all in DESIGN.md "โฟลเดอร์ของ session" and "อนุมัติอัตโนมัติ"):
+  - The rule holds in every mode, not only in `auto`: a Claude session with the switch off gets no card for a file outside its workspace any more, it is refused.
+  - Sessions on Ollama keep their cards, as the user named Claude sessions. P5 decides about them (its prompt says so).
+  - The Host containment entry names the session's own `/sessions/<session id>` as its own; everything else there is a neighbour.

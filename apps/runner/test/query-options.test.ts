@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ALWAYS_DENIED } from '@harness/shared';
 import type { SessionConfig } from '@harness/shared';
-import { buildQueryOptions } from '../src/query-options.ts';
+import { buildQueryOptions, hostContainment } from '../src/query-options.ts';
 import { sessionConfig } from './fake-query.ts';
 
 /** Everything a runner could hold, wanted or not. */
@@ -66,15 +66,43 @@ describe('buildQueryOptions', () => {
     expect(disallowedTools).toContain('Read(//proc/**)');
   });
 
+  const verdict = async (config: Partial<SessionConfig>, file_path: string) => {
+    const input = { hook_event_name: 'PreToolUse', session_id: 's', transcript_path: 't', cwd: '/workspaces/demo', tool_name: 'Read', tool_input: { file_path }, tool_use_id: 'u' } as const;
+    return build(config).hooks!.PreToolUse![0]!.hooks[0]!(input, 'u', { signal: new AbortController().signal });
+  };
+  const DENIED = { hookSpecificOutput: { permissionDecision: 'deny' } };
+
   it("every session has the hook that closes other sessions' folders, the Planner too", async () => {
     for (const config of [{}, { sessionId: 'planner-t1', tools: [] }, { permissionMode: 'auto' } as const]) {
       const hooks = build(config).hooks?.PreToolUse;
       expect(hooks).toHaveLength(1);
       // No matcher: it sees the calls of every tool.
       expect(hooks![0]).toEqual({ hooks: [expect.any(Function)] });
-      const input = { hook_event_name: 'PreToolUse', session_id: 's', transcript_path: 't', cwd: '/workspaces/demo', tool_name: 'Read', tool_input: { file_path: '/sessions/other/a' }, tool_use_id: 'u' } as const;
-      expect(await hooks![0]!.hooks[0]!(input, 'u', { signal: new AbortController().signal })).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      expect(await verdict(config, '/sessions/other/a')).toMatchObject(DENIED);
     }
+  });
+
+  it('a session on Claude reaches only its own workspace with file tools, in every mode; one on Ollama still asks', async () => {
+    const local = { auth: 'gateway', model: 'ollama:m', env: GATEWAY } as const;
+    for (const permissionMode of ['default', 'acceptEdits', 'dontAsk', 'auto'] as const) {
+      expect(await verdict({ permissionMode }, '/workspaces/other/a'), permissionMode).toMatchObject(DENIED);
+      expect(await verdict({ permissionMode }, '/workspaces/demo/a'), permissionMode).toEqual({});
+      expect(await verdict({ permissionMode }, '/sessions/s1/plans/p.md'), permissionMode).toEqual({});
+    }
+    expect(await verdict(local, '/workspaces/other/a')).toEqual({});
+    expect(await verdict(local, '/sessions/other/a')).toMatchObject(DENIED);
+  });
+
+  it("tells the check of auto mode about the shared container, next to Claude Code's own entries and nothing else", () => {
+    for (const permissionMode of ['default', 'auto'] as const) {
+      const { settings } = build({ permissionMode });
+      expect(settings).toEqual({ autoMode: { environment: ['$defaults', hostContainment('/workspaces/demo', '/sessions', 's1')] } });
+    }
+    const entry = hostContainment('/workspaces/demo', '/sessions', 's1');
+    expect(entry).toMatch(/^\*\*Host containment\*\*: .*one Docker container/);
+    for (const folder of ['/workspaces/demo,', '/sessions/s1.', 'under /workspaces ', 'under /sessions ']) expect(entry).toContain(folder);
+    // No auto mode there.
+    expect(build({ auth: 'gateway', model: 'ollama:m', env: GATEWAY })).not.toHaveProperty('settings');
   });
 
   it('plan: the environment has no token and nothing that would replace it', () => {

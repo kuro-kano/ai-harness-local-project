@@ -3,7 +3,7 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { ALWAYS_DENIED, OLLAMA_PREFIX, RPC_ERROR, RpcError } from '@harness/shared';
 import type { SessionConfig, SessionPermissionMode } from '@harness/shared';
 import { claudeSpawner } from './claude-process.ts';
-import { otherSessionsGuard } from './session-guard.ts';
+import { sessionGuard } from './session-guard.ts';
 
 /**
  * Removed from every session (DESIGN.md "runner ↔ app"): an API key would win over the plan,
@@ -64,6 +64,20 @@ export function assertModeFits(mode: SessionPermissionMode, model: string): void
   if (mode === 'auto' && model.startsWith(OLLAMA_PREFIX)) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'A session on Ollama never runs in auto mode');
 }
 
+/**
+ * What the check of `auto` mode is told about where a session runs, beside Claude Code's own entries
+ * (DESIGN.md "อนุมัติอัตโนมัติ"). "Host containment" is one of their names. It is for the calls that
+ * sessionGuard cannot judge, such as a Bash command.
+ */
+export function hostContainment(cwd: string, sessionsDir: string, sessionId: string): string {
+  return [
+    '**Host containment**: Claude Code runs in one Docker container that all sessions of this harness share, as the same user and with open internet.',
+    `This session owns only its workspace, ${cwd}, and its own folder, ${path.join(sessionsDir, sessionId)}.`,
+    `Every other folder under ${path.dirname(cwd)} (other projects) and everything else under ${sessionsDir} (transcripts and files of other sessions) are neighbours it must not touch:`,
+    'it must not read them, and must not send anything from them anywhere, whether by path, through a link or a variable, or with a program it runs.',
+  ].join(' ');
+}
+
 /** query() options from the config app sent. app decides them; the runner only adds safety rules. */
 export function buildQueryOptions(
   config: SessionConfig,
@@ -72,6 +86,8 @@ export function buildQueryOptions(
   const stderr = runner.stderr ?? (() => {});
   assertModeFits(config.permissionMode, config.model);
   const env = sessionEnv(config, runner);
+  const local = config.model.startsWith(OLLAMA_PREFIX);
+  const guarded = { id: config.sessionId, sessionsDir: runner.sessionsDir, home: env.HOME, ...(!local && { workspace: config.cwd }) };
   return {
     model: config.model,
     ...(config.effort && { effort: config.effort }),
@@ -89,7 +105,10 @@ export function buildQueryOptions(
     // The Planner: Claude Code adds a StructuredOutput tool with this schema and checks the answer.
     ...(config.outputFormat && { outputFormat: config.outputFormat }),
     env,
-    hooks: { PreToolUse: [{ hooks: [otherSessionsGuard(config.sessionId, runner.sessionsDir, env.HOME)] }] },
+    hooks: { PreToolUse: [{ hooks: [sessionGuard(guarded)] }] },
+    // Read only in `auto`, which can be turned on at any time. Given to the process directly, so
+    // settingSources below does not matter to it.
+    ...(!local && { settings: { autoMode: { environment: ['$defaults', hostContainment(config.cwd, runner.sessionsDir, config.sessionId)] } } }),
     // Claude Code names a new session with a model call of its own, which sends the user's message
     // again (DESIGN.md "ความต่างของ SDK" row 19). The harness names its tasks itself: with a title
     // the session never makes that call. A resumed session keeps the title of its first start.
