@@ -339,6 +339,77 @@ describe('status strip', () => {
   });
 });
 
+describe('auto-accept', () => {
+  const mainNode = () => screen.getByRole('button', { name: /^main coder/ });
+  const init = (seq: number, permissionMode: string) => event(seq, 'system', { type: 'system', subtype: 'init', cwd: '/w', permissionMode, tools: ['Read'] });
+  const toggle = () => screen.getByRole('switch', { name: 'อนุมัติอัตโนมัติ' });
+
+  it('is turned on and off in the details; the session line and the details show the mode', async () => {
+    const detail = { current: taskDetail() };
+    const { user, calls } = await openTask([init(1, 'acceptEdits')], {
+      'GET /tasks/t1': () => detail.current,
+      'PUT /sessions/s1/auto-accept': ({ body }: { body: unknown }) => {
+        const { enabled } = body as { enabled: boolean };
+        detail.current = taskDetail({ autoAccept: enabled, permissionMode: enabled ? 'auto' : 'acceptEdits' });
+        return { ok: true };
+      },
+    });
+    expect(mainNode()).not.toHaveTextContent('อนุมัติอัตโนมัติ');
+    const details = await openDetails(user);
+    expect(details.getByText('acceptEdits')).toBeInTheDocument();
+    expect(toggle()).not.toBeChecked();
+    expect(toggle()).toHaveAccessibleDescription(/คำถามจาก agent และ budget ยังรอคุณ/);
+
+    await user.click(toggle());
+    await waitFor(() => expect(toggle()).toBeChecked());
+    // What the turn reported when it began is out of date.
+    expect(details.getByText('auto')).toBeInTheDocument();
+    expect(details.queryByText('acceptEdits')).not.toBeInTheDocument();
+    expect(mainNode()).toHaveTextContent('อนุมัติอัตโนมัติ');
+
+    await user.click(toggle());
+    await waitFor(() => expect(details.getByText('acceptEdits')).toBeInTheDocument());
+    expect(toggle()).not.toBeChecked();
+    expect(mainNode()).not.toHaveTextContent('อนุมัติอัตโนมัติ');
+    expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ enabled: true }, { enabled: false }]);
+  });
+
+  it('a refusal says why, and the switch stays off', async () => {
+    const { user } = await openTask([], { 'PUT /sessions/s1/auto-accept': () => errorResponse(409, 'auto_accept_refused', 'auto mode unavailable for this model') });
+    const details = await openDetails(user);
+    await user.click(toggle());
+    expect(await details.findByRole('alert')).toHaveTextContent('เปิดอนุมัติอัตโนมัติให้ model นี้ไม่ได้');
+    expect(toggle()).not.toBeChecked();
+  });
+
+  it('a session on Ollama has no toggle, and shows its own mode', async () => {
+    const { user } = await openTask([], { 'GET /tasks/t1': taskDetail({ provider: 'ollama', model: 'ollama:qwen3:8b', effort: null, permissionMode: 'default' }) });
+    const details = await openDetails(user);
+    expect(details.getByText('default')).toBeInTheDocument();
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+  });
+
+  it('plan mode shows as plan while the agent is in it', async () => {
+    const status = (seq: number, permissionMode: string) => event(seq, 'system', { type: 'system', subtype: 'status', status: null, permissionMode });
+    const { user } = await openTask([init(1, 'auto'), status(2, 'plan')], { 'GET /tasks/t1': taskDetail({ autoAccept: true, permissionMode: 'auto' }) });
+    const details = await openDetails(user);
+    expect(details.getByText('plan')).toBeInTheDocument();
+    FakeSocket.last.event(status(3, 'auto'));
+    expect(await details.findByText('auto')).toBeInTheDocument();
+  });
+
+  it('the transcript says when it changed, and why the harness turned it off', async () => {
+    const { transcript } = await openTask([
+      event(1, 'harness.auto_accept', { enabled: true, refused: null }),
+      event(2, 'harness.auto_accept', { enabled: false, refused: null }),
+      event(3, 'harness.auto_accept', { enabled: false, refused: 'auto mode unavailable for this model' }),
+    ]);
+    expect(await transcript.findByText(/เปิดอนุมัติอัตโนมัติ$/)).toBeInTheDocument();
+    expect(transcript.getByText(/ ปิดอนุมัติอัตโนมัติ$/)).toBeInTheDocument();
+    expect(transcript.getByText(/ปิดอนุมัติอัตโนมัติแล้ว เพราะ Claude Code ใช้กับ model นี้ไม่ได้/)).toBeInTheDocument();
+  });
+});
+
 describe('composer and task actions', () => {
   it('sends with Enter, starts a new line with Shift+Enter, and waits for the input method', async () => {
     const { user, calls } = await openTask([], { 'POST /sessions/s1/messages': { ok: true } });

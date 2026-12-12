@@ -1,8 +1,9 @@
 import path from 'node:path';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
-import { ALWAYS_DENIED, RPC_ERROR, RpcError } from '@harness/shared';
-import type { SessionConfig } from '@harness/shared';
+import { ALWAYS_DENIED, OLLAMA_PREFIX, RPC_ERROR, RpcError } from '@harness/shared';
+import type { SessionConfig, SessionPermissionMode } from '@harness/shared';
 import { claudeSpawner } from './claude-process.ts';
+import { otherSessionsGuard } from './session-guard.ts';
 
 /**
  * Removed from every session (DESIGN.md "runner ↔ app"): an API key would win over the plan,
@@ -55,12 +56,22 @@ export function sessionEnv(config: Pick<SessionConfig, 'sessionId' | 'auth' | 'e
   return env;
 }
 
+/**
+ * `auto` sends every tool call to a check that only Claude models have (DESIGN.md "อนุมัติอัตโนมัติ").
+ * app never asks for it on a local model; this is the second lock.
+ */
+export function assertModeFits(mode: SessionPermissionMode, model: string): void {
+  if (mode === 'auto' && model.startsWith(OLLAMA_PREFIX)) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'A session on Ollama never runs in auto mode');
+}
+
 /** query() options from the config app sent. app decides them; the runner only adds safety rules. */
 export function buildQueryOptions(
   config: SessionConfig,
   runner: RunnerOptions,
 ): Options {
   const stderr = runner.stderr ?? (() => {});
+  assertModeFits(config.permissionMode, config.model);
+  const env = sessionEnv(config, runner);
   return {
     model: config.model,
     ...(config.effort && { effort: config.effort }),
@@ -77,7 +88,8 @@ export function buildQueryOptions(
     ...(config.resume && { resume: config.resume }),
     // The Planner: Claude Code adds a StructuredOutput tool with this schema and checks the answer.
     ...(config.outputFormat && { outputFormat: config.outputFormat }),
-    env: sessionEnv(config, runner),
+    env,
+    hooks: { PreToolUse: [{ hooks: [otherSessionsGuard(config.sessionId, runner.sessionsDir, env.HOME)] }] },
     // Claude Code names a new session with a model call of its own, which sends the user's message
     // again (DESIGN.md "ความต่างของ SDK" row 19). The harness names its tasks itself: with a title
     // the session never makes that call. A resumed session keeps the title of its first start.

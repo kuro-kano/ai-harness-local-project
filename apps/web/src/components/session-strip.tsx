@@ -1,10 +1,11 @@
 import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, Ellipsis } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { useId } from 'react';
 import { ACTIVE_STATUSES, RESUMABLE_STATUSES, sessionLamp } from '@harness/shared';
 import type { SessionDto } from '@harness/shared';
 import { errorText } from '@/lib/error-text.ts';
 import { formatUsd, modelLabel, sessionName } from '@/lib/format.ts';
-import { useSessionAction } from '@/lib/queries.ts';
+import { useAutoAccept, useSessionAction } from '@/lib/queries.ts';
 import { todoList } from '@/lib/todos.ts';
 import type { Todo, TodoStatus } from '@/lib/todos.ts';
 import { changedFiles } from '@/lib/tools.ts';
@@ -15,7 +16,9 @@ import { Lamp } from './lamp.tsx';
 import { Meter } from './meter.tsx';
 import { SESSION_STATUS_TEXT } from './session-line.tsx';
 import { Button } from './ui/button.tsx';
+import { Label } from './ui/label.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.tsx';
+import { Switch } from './ui/switch.tsx';
 
 /** The budget shows once this much of it is used. */
 const BUDGET_SHOWN_FROM = 0.8;
@@ -87,6 +90,37 @@ function Todos({ todos }: { todos: Todo[] }) {
   );
 }
 
+/**
+ * Auto-accept of this session (DESIGN.md "อนุมัติอัตโนมัติ"). Claude sessions only. A refusal leaves
+ * the switch where it was and says why.
+ */
+function AutoAccept({ session }: { session: SessionDto }) {
+  const id = useId();
+  const change = useAutoAccept(session.id);
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center justify-between gap-4">
+        <Label htmlFor={id}>อนุมัติอัตโนมัติ</Label>
+        <Switch
+          id={id}
+          aria-describedby={`${id}-hint`}
+          checked={change.isPending ? change.variables : session.autoAccept}
+          disabled={change.isPending}
+          onCheckedChange={(enabled) => change.mutate(enabled)}
+        />
+      </div>
+      <p id={`${id}-hint`} className="m-0 text-muted">
+        ให้ Claude ตรวจ tool call แทนการถามคุณ คำถามจาก agent และ budget ยังรอคุณ การ์ดที่รออยู่แล้วยังต้องตอบ
+      </p>
+      {change.isError ? (
+        <p role="alert" className="m-0 rounded-[8px] border border-err px-3 py-2">
+          {errorText(change.error)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function SessionDetails({ session, transcript, asks }: Props) {
   const action = useSessionAction(session.id);
   const { info } = transcript;
@@ -154,10 +188,12 @@ function SessionDetails({ session, transcript, asks }: Props) {
         </section>
       ) : null}
 
-      <section className="flex flex-col gap-1 text-small">
+      <section className="flex flex-col gap-2 text-small">
+        {session.provider === 'anthropic' ? <AutoAccept session={session} /> : null}
         <div className="flex justify-between gap-4">
           <span>Permission mode</span>
-          <span className="text-muted">{info?.permissionMode || '—'}</span>
+          {/* The stored mode: what a turn reported before a change is out of date. Only the agent itself enters plan mode. */}
+          <span className="text-muted">{info?.permissionMode === 'plan' ? 'plan' : (session.permissionMode ?? '—')}</span>
         </div>
         {tools.length > 0 ? (
           <details className="group">

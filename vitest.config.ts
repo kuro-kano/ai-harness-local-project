@@ -3,6 +3,7 @@ import { defineConfig } from 'vitest/config';
 
 const sharedSrc = fileURLToPath(new URL('./packages/shared/src/index.ts', import.meta.url));
 const sharedFolders = fileURLToPath(new URL('./packages/shared/src/folders.ts', import.meta.url));
+const sharedSessionFiles = fileURLToPath(new URL('./packages/shared/src/session-files.ts', import.meta.url));
 const setup = fileURLToPath(new URL('./vitest.setup.ts', import.meta.url));
 
 /** Node projects resolve @harness/shared from source, like `--conditions=@harness/source` in dev. */
@@ -11,6 +12,7 @@ const node = (name: string, dir: string) => ({
     alias: [
       { find: /^@harness\/shared$/, replacement: sharedSrc },
       { find: /^@harness\/shared\/folders$/, replacement: sharedFolders },
+      { find: /^@harness\/shared\/session-files$/, replacement: sharedSessionFiles },
     ],
   },
   test: {

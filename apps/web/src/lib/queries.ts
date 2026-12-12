@@ -139,6 +139,10 @@ export const useApprovePlan = (edits: PlanEdits) =>
 export const useSessionAction = (sessionId: string) =>
   useTaskMutation((action: 'interrupt' | 'resume') => post(`/sessions/${encodeURIComponent(sessionId)}/${action}`));
 
+/** Turns auto-accept of one session on or off. Pending until the task has been read again, so the switch does not jump back. */
+export const useAutoAccept = (sessionId: string) =>
+  useTaskMutation((enabled: boolean) => api(`/sessions/${encodeURIComponent(sessionId)}/auto-accept`, { method: 'PUT', body: { enabled } }));
+
 export const useSendMessage = (sessionId: string) =>
   useTaskMutation((text: string) => post(`/sessions/${encodeURIComponent(sessionId)}/messages`, { text }));
 

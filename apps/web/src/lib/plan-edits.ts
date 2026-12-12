@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { SavePlanEditsResponse } from '@harness/shared';
+import { OLLAMA_PREFIX, SavePlanEditsResponse } from '@harness/shared';
 import type { Plan, PlanAnswers, PlanVersionDto, TaskDetail } from '@harness/shared';
 import { ApiRequestError, api } from './api.ts';
 import { queryKeys } from './queries.ts';
@@ -15,6 +15,8 @@ export type AnswerDraft = { chosen: string[]; typed: string };
 export type PlanEditsState = {
   /** The plan as the card shows it: the stored edits (or the Planner's plan), plus every change since. */
   draft: Plan;
+  /** Keys of the sessions that start with auto-accept on. The user's own and no part of the plan, so it is no edit. */
+  autoAccept: readonly string[];
   /** By question text. Not stored: they go with the next revise. */
   answers: Readonly<Record<string, AnswerDraft>>;
   /** Changes wait for the delay, or are on their way to app. */
@@ -26,8 +28,10 @@ export type PlanEditsState = {
 /** The answer of one question as revise takes it: the chosen labels, then the typed text. */
 export const answerOf = ({ chosen, typed }: AnswerDraft): string[] => (typed.trim() ? [...chosen, typed.trim()] : chosen);
 
+type Saved = Pick<PlanEditsState, 'draft' | 'autoAccept'>;
+
 type Deps = {
-  put: (edited: Plan) => Promise<SavePlanEditsResponse>;
+  put: (sending: Saved) => Promise<SavePlanEditsResponse>;
   saved: (answer: SavePlanEditsResponse) => void;
   failed: (error: unknown) => void;
 };
@@ -44,18 +48,18 @@ export class PlanEdits {
   readonly plan: Plan;
   #deps: Deps;
   #state: PlanEditsState;
-  /** The draft app has. Unsaved changes are `draft !== saved`. */
-  #saved: Plan;
+  /** What app has. `#unsaved` compares with it. */
+  #saved: Saved;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #inFlight: Promise<void> | null = null;
   #listeners = new Set<() => void>();
 
-  constructor(version: Pick<PlanVersionDto, 'id' | 'plan' | 'edited'>, deps: Deps) {
+  constructor(version: Pick<PlanVersionDto, 'id' | 'plan' | 'edited' | 'autoAccept'>, deps: Deps) {
     this.planId = version.id;
     this.plan = version.plan;
     this.#deps = deps;
-    this.#saved = version.edited ?? version.plan;
-    this.#state = { draft: this.#saved, answers: {}, saving: false, error: null };
+    this.#saved = { draft: version.edited ?? version.plan, autoAccept: version.autoAccept };
+    this.#state = { ...this.#saved, answers: {}, saving: false, error: null };
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -65,11 +69,23 @@ export class PlanEdits {
 
   getSnapshot = (): PlanEditsState => this.#state;
 
-  /** One change to the draft, saved once the changes stop for EDIT_SAVE_DELAY_MS. */
+  /** One change to the draft, saved once the changes stop for EDIT_SAVE_DELAY_MS. A session that moves to Ollama loses auto-accept. */
   edit(change: (draft: Plan) => Plan): void {
     const draft = change(this.#state.draft);
     if (draft === this.#state.draft) return;
-    this.#set({ draft, saving: true, error: null });
+    const local = [{ key: 'main', ...draft.main }, ...draft.workers].filter((s) => s.model.startsWith(OLLAMA_PREFIX)).map((s) => s.key);
+    const { autoAccept } = this.#state;
+    this.#change({ draft, ...(autoAccept.some((key) => local.includes(key)) && { autoAccept: autoAccept.filter((key) => !local.includes(key)) }) });
+  }
+
+  /** Saved like an edit. */
+  setAutoAccept(key: string, on: boolean): void {
+    const others = this.#state.autoAccept.filter((k) => k !== key);
+    this.#change({ autoAccept: on ? [...others, key] : others });
+  }
+
+  #change(change: Partial<Saved>): void {
+    this.#set({ ...change, saving: true, error: null });
     if (this.#timer !== null) clearTimeout(this.#timer);
     this.#timer = setTimeout(() => {
       this.#timer = null;
@@ -77,7 +93,7 @@ export class PlanEdits {
     }, EDIT_SAVE_DELAY_MS);
   }
 
-  /** Back to the Planner's plan; app then stores no edits. */
+  /** Back to the Planner's plan; app then stores no edits. The auto-accept toggles stay. */
   reset(): void {
     this.edit(() => this.plan);
   }
@@ -108,7 +124,7 @@ export class PlanEdits {
       clearTimeout(this.#timer);
       this.#timer = null;
     }
-    while (this.#state.draft !== this.#saved) await this.#save();
+    while (this.#unsaved()) await this.#save();
   };
 
   /**
@@ -122,7 +138,7 @@ export class PlanEdits {
 
   /** Saves until the draft is stored, unless a newer change waits for its own delay or a save fails. */
   async #pump(): Promise<void> {
-    while (this.#state.draft !== this.#saved && this.#timer === null) {
+    while (this.#unsaved() && this.#timer === null) {
       try {
         await this.#save();
       } catch {
@@ -131,17 +147,22 @@ export class PlanEdits {
     }
   }
 
+  #unsaved(): boolean {
+    return this.#state.draft !== this.#saved.draft || this.#state.autoAccept !== this.#saved.autoAccept;
+  }
+
   /** One save of the draft as it is now; a save already on its way is waited for instead. */
   #save(): Promise<void> {
     if (this.#inFlight) return this.#inFlight;
-    const sending = this.#state.draft;
+    const { draft, autoAccept } = this.#state;
+    const sending = { draft, autoAccept };
     this.#inFlight = this.#deps
       .put(sending)
       .then(
         (answer) => {
           this.#saved = sending;
           this.#deps.saved(answer);
-          this.#set({ saving: this.#state.draft !== sending, error: null });
+          this.#set({ saving: this.#unsaved(), error: null });
         },
         (error: unknown) => {
           this.#set({ saving: false, error });
@@ -190,11 +211,11 @@ export function usePlanEditsState(edits: PlanEdits | null): PlanEditsState | nul
 
 function editsDeps(qc: QueryClient, taskId: string, planId: string): Deps {
   return {
-    put: (edited) => api(`/plans/${encodeURIComponent(planId)}/edits`, { method: 'PUT', body: { edited }, schema: SavePlanEditsResponse }),
+    put: ({ draft, autoAccept }) => api(`/plans/${encodeURIComponent(planId)}/edits`, { method: 'PUT', body: { edited: draft, autoAccept }, schema: SavePlanEditsResponse }),
     // Kept in the cache, so the task read from it later (another task and back) has the edits.
-    saved: ({ edited, warnings }) =>
+    saved: ({ edited, autoAccept, warnings }) =>
       qc.setQueryData<TaskDetail>(queryKeys.task(taskId), (detail) =>
-        detail ? { ...detail, plans: detail.plans.map((p) => (p.id === planId ? { ...p, edited, warnings } : p)) } : detail,
+        detail ? { ...detail, plans: detail.plans.map((p) => (p.id === planId ? { ...p, edited, autoAccept, warnings } : p)) } : detail,
       ),
     // A newer version, a draft or the end of planning: read the task again to show it.
     failed: (error) => {

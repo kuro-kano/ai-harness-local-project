@@ -26,6 +26,9 @@ const TEXT: Record<string, string> = {
   nothing_to_retry: 'ไม่มีร่างที่ต้องลองใหม่',
   not_planning: 'งานนี้ไม่ได้วางแผนอยู่แล้ว',
   planner_skipped: 'งานนี้ข้าม Planner',
+  auto_accept_unavailable: 'session ที่ใช้ Ollama เปิดอนุมัติอัตโนมัติไม่ได้ เพราะตัวตรวจคำสั่งมีเฉพาะ model ของ Claude',
+  auto_accept_refused: 'Claude Code เปิดอนุมัติอัตโนมัติให้ model นี้ไม่ได้ session ยังถามคุณเหมือนเดิม',
+  auto_accept_failed: 'เปลี่ยนไม่สำเร็จ ลองใหม่อีกครั้ง',
 };
 
 /** Thai for the errors a user can meet; the English message for the rest. */

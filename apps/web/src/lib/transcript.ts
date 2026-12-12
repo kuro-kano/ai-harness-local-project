@@ -1,4 +1,4 @@
-import { HARNESS_EVENT, HarnessMessageEvent, HarnessNotRunEvent, SessionError, SessionLimit } from '@harness/shared';
+import { HARNESS_EVENT, HarnessAutoAcceptEvent, HarnessMessageEvent, HarnessNotRunEvent, SessionError, SessionLimit } from '@harness/shared';
 import type { SessionEventDto } from '@harness/shared';
 
 /**
@@ -26,6 +26,7 @@ export type TranscriptItem =
   | (Base & { kind: 'thinking'; text: string })
   | (Base & { kind: 'error'; error: SessionError })
   | (Base & { kind: 'limited'; limit: SessionLimit })
+  | (Base & { kind: 'auto-accept' } & HarnessAutoAcceptEvent)
   | (Base & { kind: 'note'; note: 'stopped' | 'compacted' });
 
 /** A content block that is still being written. */
@@ -35,7 +36,7 @@ export type Transcript = {
   lastSeq: number;
   items: TranscriptItem[];
   partial: { messageId: string; blocks: PartialBlock[] } | null;
-  /** From the newest system/init. */
+  /** From the newest system/init. `permissionMode` also follows the changes during a turn. */
   info: { cwd: string; permissionMode: string; tools: string[] } | null;
   /** Claude Code is trying a failed API call again. */
   retry: { attempt: number; max: number } | null;
@@ -85,6 +86,11 @@ function addEvent(t: Transcript, { seq, type, payload, createdAt: at }: SessionE
       if (limit) t.items.push({ kind: 'limited', key, at, limit });
       return;
     }
+    case HARNESS_EVENT.autoAccept: {
+      const change = HarnessAutoAcceptEvent.safeParse(payload).data;
+      if (change) t.items.push({ kind: 'auto-accept', key, at, ...change });
+      return;
+    }
     case HARNESS_EVENT.notRun: {
       const call = HarnessNotRunEvent.safeParse(payload).data;
       if (call) updateTool(t, call.toolUseId, { notRun: true });
@@ -99,6 +105,8 @@ function addEvent(t: Transcript, { seq, type, payload, createdAt: at }: SessionE
       t.turnFrom = t.items.length;
       const tools = Array.isArray(payload.tools) ? payload.tools.filter((x) => typeof x === 'string') : [];
       t.info = { cwd: str(payload.cwd), permissionMode: str(payload.permissionMode), tools };
+    } else if (payload.subtype === 'status') {
+      if (t.info && str(payload.permissionMode)) t.info = { ...t.info, permissionMode: str(payload.permissionMode) };
     } else if (payload.subtype === 'compact_boundary') {
       t.items.push({ kind: 'note', key, at, note: 'compacted' });
     } else if (payload.subtype === 'api_retry') {

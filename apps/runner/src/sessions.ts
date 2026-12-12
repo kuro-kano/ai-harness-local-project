@@ -1,10 +1,10 @@
 import type { CanUseTool, Options, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Logger } from 'pino';
 import { RPC_ERROR, RpcError } from '@harness/shared';
-import type { SessionConfig, SessionEndReason } from '@harness/shared';
+import type { SessionConfig, SessionEndReason, SessionPermissionMode } from '@harness/shared';
 import type { AppChannel } from './app-channel.ts';
 import { AsyncQueue } from './async-queue.ts';
-import { buildQueryOptions } from './query-options.ts';
+import { assertModeFits, buildQueryOptions } from './query-options.ts';
 import { assertWorkspaceDir } from './workspace.ts';
 
 export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => Query;
@@ -27,6 +27,7 @@ export type SessionServiceDeps = {
 
 type LiveSession = {
   id: string;
+  model: string;
   idleTimeoutMs: number;
   input: AsyncQueue<SDKUserMessage>;
   query: Query;
@@ -103,6 +104,7 @@ export class SessionService {
     });
     const session: LiveSession = {
       id,
+      model: config.model,
       idleTimeoutMs: config.idleTimeoutMs,
       input,
       query,
@@ -128,6 +130,23 @@ export class SessionService {
 
   async interrupt(id: string): Promise<void> {
     await this.#live(id).query.interrupt();
+  }
+
+  /**
+   * Changes how the session asks, also in the middle of a turn; the next call already follows it. A
+   * call that waits for an answer keeps waiting. Resolves with the mode now in effect, which the SDK
+   * says is not always the one asked for.
+   */
+  async setPermissionMode(id: string, mode: SessionPermissionMode): Promise<string | null> {
+    const session = this.#live(id);
+    assertModeFits(mode, session.model);
+    try {
+      return (await session.query.setPermissionMode(mode))?.mode ?? null;
+    } catch (error) {
+      // The process may have ended meanwhile: then the next start takes the mode.
+      this.#live(id);
+      throw new RpcError(RPC_ERROR.MODE_REFUSED, error instanceof Error ? error.message : String(error));
+    }
   }
 
   /** Stops the session now, whatever it is doing. Its transcript stays for a resume. */

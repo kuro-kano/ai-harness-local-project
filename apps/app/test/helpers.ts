@@ -148,6 +148,8 @@ export type FakeRunnerOptions = {
   claudeMd?: string;
   /** Changes the result of workspace.scan; throw to refuse it. */
   workspaceScan?: (name: string) => Partial<WorkspaceScanResult>;
+  /** The mode Claude Code answers with; the one asked for without this. Throw to refuse it. */
+  permissionMode?: (wanted: string, id: string) => string | null;
   /** Runs before session.* requests are answered; throw to refuse one. */
   onSession?: (method: SessionCall['method'], id: string) => void | Promise<void>;
 };
@@ -155,6 +157,7 @@ export type FakeRunnerOptions = {
 export type SessionCall =
   | { method: 'session.start'; id: string; config: SessionConfig }
   | { method: 'session.send'; id: string; message: string }
+  | { method: 'session.setPermissionMode'; id: string; mode: string }
   | { method: 'session.interrupt' | 'session.close'; id: string };
 
 export type FakeRunner = {
@@ -220,6 +223,10 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
         });
         peer.handle('session.send', ({ id, message }) => take({ method: 'session.send', id, message }));
         peer.handle('session.interrupt', ({ id }) => take({ method: 'session.interrupt', id }));
+        peer.handle('session.setPermissionMode', async ({ id, mode }) => {
+          await take({ method: 'session.setPermissionMode', id, mode });
+          return { mode: options.permissionMode ? options.permissionMode(mode, id) : mode };
+        });
         peer.handle('session.close', async ({ id }) => {
           const ok = await take({ method: 'session.close', id });
           runner.live.delete(id);

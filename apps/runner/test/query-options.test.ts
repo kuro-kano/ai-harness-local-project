@@ -66,6 +66,17 @@ describe('buildQueryOptions', () => {
     expect(disallowedTools).toContain('Read(//proc/**)');
   });
 
+  it("every session has the hook that closes other sessions' folders, the Planner too", async () => {
+    for (const config of [{}, { sessionId: 'planner-t1', tools: [] }, { permissionMode: 'auto' } as const]) {
+      const hooks = build(config).hooks?.PreToolUse;
+      expect(hooks).toHaveLength(1);
+      // No matcher: it sees the calls of every tool.
+      expect(hooks![0]).toEqual({ hooks: [expect.any(Function)] });
+      const input = { hook_event_name: 'PreToolUse', session_id: 's', transcript_path: 't', cwd: '/workspaces/demo', tool_name: 'Read', tool_input: { file_path: '/sessions/other/a' }, tool_use_id: 'u' } as const;
+      expect(await hooks![0]!.hooks[0]!(input, 'u', { signal: new AbortController().signal })).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    }
+  });
+
   it('plan: the environment has no token and nothing that would replace it', () => {
     // Even when app sends gateway variables by mistake.
     const options = build({ auth: 'plan', env: GATEWAY });

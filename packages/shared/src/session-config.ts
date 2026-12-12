@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Effort, PermissionMode, SessionAuth } from './enums.ts';
+import { Effort, PermissionMode, SessionAuth, SessionPermissionMode } from './enums.ts';
 import { PermissionRule, ToolName } from './permission-rule.ts';
 
 /**
@@ -117,7 +117,7 @@ export const SessionConfig = z.strictObject({
   // Checked on both ends of the runner channel: a rule that would split apart never starts a session.
   allowedTools: z.array(PermissionRule),
   disallowedTools: z.array(PermissionRule),
-  permissionMode: PermissionMode,
+  permissionMode: SessionPermissionMode,
   maxTurns: z.number().int().positive().optional(),
   /** Absolute path, built from `workspacesDir` in runner.hello. */
   cwd: z.string().min(1),
@@ -142,9 +142,11 @@ export type SessionConfig = z.infer<typeof SessionConfig>;
  * after an AGENT.md edit. It never holds secrets: no env, and MCP servers by name only,
  * because their definitions in config/mcp.json can carry tokens. `auth` records the last
  * start; a resume always works it out again from the current setting. `thinking` is worked out
- * on every start too.
+ * on every start too. `permissionMode` is always
+ * the agent's: auto-accept is a column of its own, so turning it off goes back to this one.
  */
 export const SessionConfigSnapshot = SessionConfig.omit({ resume: true, env: true, mcpServers: true, thinking: true }).extend({
   mcp: z.array(z.string().min(1)),
+  permissionMode: PermissionMode,
 });
 export type SessionConfigSnapshot = z.infer<typeof SessionConfigSnapshot>;

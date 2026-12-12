@@ -61,8 +61,8 @@ async function post(url: string, payload: object = {}) {
   return { status: res.statusCode, body: res.json(), code: res.json().error?.code as string | undefined };
 }
 /** PUT /plans/:id/edits, as the card saves its edits. */
-async function saveEdits(planId: string, edited: Plan | null) {
-  const res = await h.publicServer.inject({ method: 'PUT', url: `/api/plans/${planId}/edits`, headers: { ...browser(), cookie }, payload: { edited } });
+async function saveEdits(planId: string, edited: Plan | null, autoAccept?: string[]) {
+  const res = await h.publicServer.inject({ method: 'PUT', url: `/api/plans/${planId}/edits`, headers: { ...browser(), cookie }, payload: { edited, autoAccept } });
   return { status: res.statusCode, body: res.json(), code: res.json().error?.code as string | undefined };
 }
 async function detail(taskId: string): Promise<TaskDetail> {
@@ -362,7 +362,7 @@ describe('revise, stop and retry', () => {
     await boot();
     const { taskId, v1 } = await ready();
     const edited = { ...PLAN, main: { ...PLAN.main, model: 'claude-haiku-5-5' } };
-    await h.ctx.planner.saveEdits(v1, { edited });
+    await h.ctx.planner.saveEdits(v1, { edited, autoAccept: [] });
     await h.ctx.planner.revise(v1, { feedback: 'Use pnpm, not npm.' });
     expect(starts()).toHaveLength(1);
     expect(messages()).toHaveLength(2);
@@ -734,6 +734,58 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     expect(versions(taskId)[0]!.editedJson).toBeNull();
   });
 
+  it('auto-accept toggles: stored with the plan but no edit, off in a new version, and Confirm starts main in auto', async () => {
+    await boot();
+    const { taskId, v1 } = await ready();
+    expect(await saveEdits(v1, PLAN, ['main'])).toMatchObject({ status: 200, body: { edited: null, autoAccept: ['main'], warnings: [] } });
+    // A reload has them.
+    expect((await detail(taskId)).plans[0]).toMatchObject({ edited: null, autoAccept: ['main'] });
+    // Left out, none is on.
+    expect((await saveEdits(v1, PLAN)).body.autoAccept).toEqual([]);
+    expect(versions(taskId)[0]!.autoAcceptJson).toBeNull();
+    expect((await saveEdits(v1, PLAN, ['main'])).status).toBe(200);
+
+    // The Planner never hears of it, and the plan it draws next starts with the toggles off.
+    expect((await post(`/plans/${v1}/revise`, { feedback: 'More.' })).status).toBe(202);
+    expect(messages().at(-1)).not.toMatch(/auto/i);
+    await play(taskId, INIT, answer({ ...PLAN, title: 'v2' }));
+    await settled(taskId);
+    const v2 = versions(taskId)[1]!.id;
+    expect((await detail(taskId)).plans.map((p) => [p.version, p.autoAccept])).toEqual([[2, []], [1, ['main']]]);
+
+    expect((await saveEdits(v2, null, ['main'])).status).toBe(200);
+    const { sessionId } = (await post(`/plans/${v2}/approve`)).body as { sessionId: string };
+    expect(starts().find((c) => c.sessionId === sessionId)!.permissionMode).toBe('auto');
+    expect(mainRows(taskId)).toMatchObject([{ id: sessionId, autoAccept: true, configJson: { permissionMode: 'acceptEdits' } }]);
+    expect((await detail(taskId)).sessions[0]).toMatchObject({ autoAccept: true, permissionMode: 'auto' });
+    // The approved prompt stays the first message.
+    expect(firstMessage(sessionId)).toMatchObject({ origin: 'plan' });
+    const changes = h.ctx.db.select().from(events).where(eq(events.sessionId, sessionId)).all().filter((e) => e.type === 'harness.auto_accept');
+    expect(changes.map((e) => e.payloadJson)).toEqual([{ enabled: true, refused: null }]);
+  });
+
+  it('auto-accept toggles of workers are kept; a session on Ollama and one the plan does not have are refused, and nothing is stored', async () => {
+    await boot();
+    h.ctx.models.addOllamaModels(['qwen3:4b']);
+    const { taskId, v1 } = await ready();
+    const worker = (key: string, model: string) => ({ key, agent: 'writer', model, effort: 'low' as const, budget_usd: 0.5, brief: 'Write.', depends_on: [], run: 'auto' as const });
+    const edited: Plan = { ...PLAN, mode: 'orchestrated', workers: [worker('w1', 'claude-haiku-5-5'), worker('w2', 'ollama:qwen3:4b')] };
+    // In the plan's order, once each.
+    expect((await saveEdits(v1, edited, ['w1', 'main', 'w1'])).body.autoAccept).toEqual(['main', 'w1']);
+    expect(await saveEdits(v1, { ...edited, title: 'x' }, ['main', 'w2'])).toMatchObject({ status: 409, code: 'auto_accept_unavailable' });
+    expect(await saveEdits(v1, { ...edited, title: 'x' }, ['w3'])).toMatchObject({ status: 400, code: 'invalid_request' });
+    const local: Plan = { ...PLAN, main: { ...PLAN.main, model: 'ollama:qwen3:4b' } };
+    expect(await saveEdits(v1, local, ['main'])).toMatchObject({ status: 409, code: 'auto_accept_unavailable' });
+    expect(versions(taskId)[0]).toMatchObject({ editedJson: edited, autoAcceptJson: ['main', 'w1'] });
+
+    expect((await saveEdits(v1, local, [])).status).toBe(200);
+    // Whatever is stored, a session on Ollama keeps its agent's mode.
+    h.ctx.db.update(plans).set({ autoAcceptJson: ['main'] }).where(eq(plans.id, v1)).run();
+    const { sessionId } = (await post(`/plans/${v1}/approve`)).body as { sessionId: string };
+    expect(starts().find((c) => c.sessionId === sessionId)).toMatchObject({ model: 'ollama:qwen3:4b', permissionMode: 'acceptEdits' });
+    expect(mainRows(taskId)).toMatchObject([{ provider: 'ollama', autoAccept: false }]);
+  });
+
   it('Confirm approves the edits saved before it; an edit that comes after it finds the plan approved', async () => {
     await boot();
     const { taskId, v1 } = await ready();
@@ -742,7 +794,7 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     const late = { ...PLAN, main: { ...PLAN.main, prompt: 'Too late.' } };
     // Asked for in this order: the edit waits for Confirm, which scans the workspace first.
     const approving = h.ctx.planner.approve(v1);
-    const after = h.ctx.planner.saveEdits(v1, { edited: late });
+    const after = h.ctx.planner.saveEdits(v1, { edited: late, autoAccept: [] });
     const { sessionId } = await approving;
     await expect(after).rejects.toMatchObject({ statusCode: 409, code: 'plan_superseded' });
     expect(versions(taskId)[0]).toMatchObject({ status: 'approved', editedJson: first });

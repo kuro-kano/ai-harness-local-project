@@ -85,7 +85,7 @@ function Node({
   );
 }
 
-/** A session's node: what it does while it works, else its status. */
+/** A session's node: what it does while it works, else its status. A mark says when it runs without asking. */
 function SessionNode({ session: s, name, selected, onSelect }: { session: SessionDto; name: string; selected: boolean; onSelect: (id: string) => void }) {
   // Also while it waits for an answer, so that its history is not read again after each card.
   const activity = useActivity(s.status === 'running' || s.status === 'waiting' ? s.id : undefined);
@@ -96,6 +96,7 @@ function SessionNode({ session: s, name, selected, onSelect }: { session: Sessio
       label={
         <>
           <strong>{name}</strong> {s.agent}
+          {s.autoAccept ? <span className="ml-2 rounded-[4px] border border-line-strong px-1.5 text-small text-muted">อนุมัติอัตโนมัติ</span> : null}
         </>
       }
       sub={doing || (s.status === 'queued' || s.status === 'running' ? model : SESSION_STATUS_TEXT[s.status])}

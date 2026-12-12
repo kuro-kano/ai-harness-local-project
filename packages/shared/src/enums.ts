@@ -79,6 +79,13 @@ export type AgentRole = z.infer<typeof AgentRole>;
 export const PermissionMode = z.enum(['default', 'acceptEdits', 'dontAsk']);
 export type PermissionMode = z.infer<typeof PermissionMode>;
 
+/**
+ * The mode a session runs in: its agent's, or the SDK's `auto` while the user has auto-accept on
+ * (DESIGN.md "อนุมัติอัตโนมัติ"). `auto` is never an agent's own, and `bypassPermissions` is nobody's.
+ */
+export const SessionPermissionMode = z.enum([...PermissionMode.options, 'auto']);
+export type SessionPermissionMode = z.infer<typeof SessionPermissionMode>;
+
 export const SystemPromptKind = z.enum(['custom', 'claude_code']);
 export type SystemPromptKind = z.infer<typeof SystemPromptKind>;
 

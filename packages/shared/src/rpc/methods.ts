@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Effort } from '../enums.ts';
+import { Effort, SessionPermissionMode } from '../enums.ts';
 import { SessionConfig } from '../session-config.ts';
 import { WorkspaceName } from '../workspace.ts';
 
@@ -64,6 +64,11 @@ export const runnerApi = {
     'session.send': { params: z.strictObject({ id: z.string().min(1), message: z.string() }), result: Ok },
     'session.interrupt': { params: SessionRef, result: Ok },
     'session.close': { params: SessionRef, result: Ok },
+    /** Also during a turn. The result is the mode now in effect, null when Claude Code does not name one. */
+    'session.setPermissionMode': {
+      params: z.strictObject({ id: z.string().min(1), mode: SessionPermissionMode }),
+      result: z.strictObject({ mode: z.string().nullable() }),
+    },
   },
   notifications: {},
 } as const satisfies Contract;

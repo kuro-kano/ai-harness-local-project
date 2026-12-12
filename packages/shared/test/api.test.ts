@@ -61,9 +61,10 @@ describe('plan requests', () => {
   });
 
   it('saves the whole plan as edited, or null', () => {
-    expect(SavePlanEditsRequest.parse({ edited: plan })).toEqual({ edited: plan });
-    expect(SavePlanEditsRequest.parse({ edited: null })).toEqual({ edited: null });
-    for (const body of [{}, { edited: { ...plan, extra: 1 } }, { edited: { ...plan, title: undefined } }, { edited: plan, feedback: 'x' }]) {
+    expect(SavePlanEditsRequest.parse({ edited: plan, autoAccept: ['main'] })).toEqual({ edited: plan, autoAccept: ['main'] });
+    // Left out, no session starts with auto-accept on.
+    expect(SavePlanEditsRequest.parse({ edited: null })).toEqual({ edited: null, autoAccept: [] });
+    for (const body of [{}, { edited: { ...plan, extra: 1 } }, { edited: { ...plan, title: undefined } }, { edited: plan, feedback: 'x' }, { edited: plan, autoAccept: true }]) {
       expect(SavePlanEditsRequest.safeParse(body).success).toBe(false);
     }
   });

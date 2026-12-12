@@ -13,6 +13,11 @@
       "@harness/source": "./src/folders.ts",
       "types": "./dist/folders.d.ts",
       "default": "./dist/folders.js"
+    },
+    "./session-files": {
+      "@harness/source": "./src/session-files.ts",
+      "types": "./dist/session-files.d.ts",
+      "default": "./dist/session-files.js"
     }
   },
   "files": [

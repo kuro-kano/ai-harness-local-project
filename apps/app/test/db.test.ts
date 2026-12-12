@@ -5,7 +5,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SETTINGS_DEFAULTS, SETTING_KEYS } from '@harness/shared';
 import { MIGRATIONS_DIR, openDatabase } from '../src/db/client.ts';
-import { sessions, tasks, usage } from '../src/db/schema.ts';
+import { plans, sessions, tasks, usage } from '../src/db/schema.ts';
 import { seedSettings } from '../src/db/seed.ts';
 import { DEFAULT_MODELS_FILE, ModelsService } from '../src/services/models.ts';
 import { SettingsService } from '../src/services/settings.ts';
@@ -14,7 +14,7 @@ import { silentLogger, tempDir } from './helpers.ts';
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** Entries in drizzle/meta/_journal.json. */
-const MIGRATIONS = 5;
+const MIGRATIONS = 6;
 
 const TABLES = [
   'approvals',
@@ -190,6 +190,29 @@ describe('database', () => {
       drafting: null,
       skipped: null,
     });
+  });
+
+  it('migrates a database of step 7: no session and no plan has auto-accept', () => {
+    const { dir, cleanup } = tempDir();
+    cleanups.push(cleanup);
+    const file = path.join(dir, 'harness.db');
+    const old = new Database(file);
+    const journal = JSON.parse(readFileSync(path.join(MIGRATIONS_DIR, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string; when: number }[] };
+    old.exec('create table __drizzle_migrations (id integer primary key, hash text not null, created_at numeric)');
+    for (const entry of journal.entries.slice(0, 5)) {
+      old.exec(readFileSync(path.join(MIGRATIONS_DIR, `${entry.tag}.sql`), 'utf8'));
+      old.prepare('insert into __drizzle_migrations (hash, created_at) values (?, ?)').run(entry.tag, entry.when);
+    }
+    old.exec("insert into workspaces (id, name) values ('w', 'shop')");
+    old.exec("insert into tasks (id, title, request, workspace_id, status, budget_cap_usd, planner_effort) values ('t1', 'Fix', 'Fix it', 'w', 'idle', 5, 'xhigh')");
+    old.exec("insert into sessions (id, task_id, role, key, agent, provider, model, status, budget_usd) values ('s1', 't1', 'main', 'main', 'coder', 'anthropic', 'claude-sonnet-5-5', 'idle', 1)");
+    old.exec("insert into plans (id, task_id, version, json, status) values ('p1', 't1', 1, '{}', 'approved')");
+    old.close();
+
+    const { db, sqlite } = openDatabase(file);
+    cleanups.push(() => sqlite.close());
+    expect(db.select().from(sessions).all()).toMatchObject([{ id: 's1', autoAccept: false }]);
+    expect(db.select().from(plans).all()).toMatchObject([{ id: 'p1', autoAcceptJson: null }]);
   });
 
   it('seeds every default setting once and never overwrites', () => {

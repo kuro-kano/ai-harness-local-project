@@ -27,6 +27,7 @@ export type ApiCall = {
     tool_choice?: unknown;
     output_config?: Record<string, unknown>;
     thinking?: unknown;
+    safeguards?: Block[];
   } | null;
 };
 
@@ -43,12 +44,15 @@ const ANTHROPIC_HOST = 'api.anthropic.com';
  * "input":<plan>}` answers through it. `THINK <text>` puts a thinking block in front of the answer,
  * with the text only when the request asks for summaries, as the 5.5 models do. `FAIL <status> <message>` makes the API call fail, until a
  * message `WORK`. `plan` sets the rate limit headers of plan sessions, and
- * whether their calls are refused.
+ * whether their calls are refused. A request of a session in `auto` mode asks the API to check its
+ * tool calls (`safeguards`): the answer flags a call whose input has `DANGER` in it, and no other.
+ * `review.silent` leaves the check out, as a proxy that drops the field would.
  */
 export async function fakeAnthropic(dir: string) {
   const calls: ApiCall[] = [];
   const refusedHosts: string[] = [];
   const plan: { headers: Record<string, string>; refuse: boolean } = { headers: {}, refuse: false };
+  const review = { silent: false };
   const answer = (via: ApiCall['via']) => (req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
@@ -72,7 +76,7 @@ export async function fakeAnthropic(dir: string) {
       if (failure) return sendJson(res, failure.status, { type: 'error', error: { type: 'fake_error', message: failure.message } });
       // Without an answer Claude Code leaves out the tools an organization could forbid.
       if (path === '/api/claude_code/policy_limits') return sendJson(res, 200, { restrictions: {} });
-      if (req.method === 'POST' && path === '/v1/messages' && body) return sendMessage(res, body);
+      if (req.method === 'POST' && path === '/v1/messages' && body) return sendMessage(res, review.silent ? { ...body, safeguards: undefined } : body);
       if (req.method === 'POST' && path === '/v1/messages/count_tokens') return sendJson(res, 200, { input_tokens: 10 });
       return sendJson(res, 404, { type: 'error', error: { type: 'not_found_error', message: 'Not found' } });
     });
@@ -108,6 +112,7 @@ export async function fakeAnthropic(dir: string) {
     calls,
     refusedHosts,
     plan,
+    review,
     gatewayUrl: `http://127.0.0.1:${portOf(gateway)}`,
     /** Environment that sends all other traffic to the proxy. */
     env: { HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, NO_PROXY: '127.0.0.1', NODE_EXTRA_CA_CERTS: cert.cert },
@@ -180,11 +185,21 @@ function sendMessage(res: ServerResponse, body: NonNullable<ApiCall['body']>): v
         { type: 'content_block_stop', index },
       ];
     }),
-    { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage },
+    { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null, ...(body.safeguards && { safeguard_results: reviewOf(blocks) }) }, usage },
     { type: 'message_stop' },
   ];
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   res.end(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''));
+}
+
+/** The shape Claude Code 2.1.337 reads; the API's documentation does not describe it. */
+function reviewOf(blocks: Block[]): Block[] {
+  const calls = blocks.filter((b) => b.type === 'tool_use');
+  const verdict = (block: Block) =>
+    JSON.stringify(block.input).includes('DANGER')
+      ? { type: 'evaluated', outcome: 'flagged', explanation: 'The fake API flags DANGER.' }
+      : { type: 'evaluated', outcome: 'not_flagged' };
+  return [{ type: 'dangerous_tool_use', status: { type: 'available', tool_uses: Object.fromEntries(calls.map((b) => [b.id, verdict(b)])) } }];
 }
 
 function thinkingBlocks(body: NonNullable<ApiCall['body']>): Block[] {

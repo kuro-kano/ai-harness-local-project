@@ -59,6 +59,8 @@ export const plans = sqliteTable(
     version: integer('version').notNull(),
     json: text('json', { mode: 'json' }).$type<Plan>().notNull(),
     editedJson: text('edited_json', { mode: 'json' }).$type<Plan>(),
+    /** Keys of the sessions that start with auto-accept on (`main`, `w1`). Null = none. */
+    autoAcceptJson: text('auto_accept_json', { mode: 'json' }).$type<string[]>(),
     status: text('status', { enum: ['proposed', 'approved', 'superseded', 'cancelled'] }).notNull(),
     createdAt: integer('created_at').notNull().default(now),
   },
@@ -99,6 +101,8 @@ export const sessions = sqliteTable(
       enum: ['queued', 'running', 'waiting', 'idle', 'limited', 'done', 'error', 'interrupted'],
     }).notNull(),
     sdkSessionId: text('sdk_session_id'),
+    /** The user lets Claude Code decide on tool calls (the SDK's `auto` mode). Every start uses it. Never true for Ollama. */
+    autoAccept: integer('auto_accept', { mode: 'boolean' }).notNull().default(false),
     budgetUsd: real('budget_usd').notNull(),
     /** SHA-256 (hex) of the gateway session token; the token itself is never stored. */
     tokenHash: text('token_hash').unique(),

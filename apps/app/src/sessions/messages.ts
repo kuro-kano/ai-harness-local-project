@@ -11,6 +11,8 @@ export type SdkMessage = {
   session_id?: string;
   /** On `system/init`. */
   tools?: unknown;
+  /** On `system/init` too: the mode the turn runs in. */
+  permissionMode?: unknown;
   /** On `assistant`: why the API call failed. */
   error?: unknown;
   /** On `stream_event`. */

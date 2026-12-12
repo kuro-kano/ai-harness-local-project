@@ -117,7 +117,12 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
 - [x] Before part B, the user's answers on part A, 2026-12-12 (its own commit)
   - [x] `TaskCreate`, `TaskUpdate` and `TaskList` for the one agent that uses the standard Claude Code tools, `coder`: in the seeded agent and in the user's `agents/coder/AGENT.md` (edited, not committed)
   - [x] `system/thinking_tokens` events are not stored or sent to the browser any more; old rows stay
-- [ ] Before step 8: part B, auto-accept for Claude sessions (the user's go-ahead: 2026-12-12)
+- [x] Before step 8: part B, auto-accept for Claude sessions (the user's go-ahead: 2026-12-12; its own commit)
+  - [x] Measured with the real CLI whether our sessions can use the SDK's `auto` mode: yes, in `plan` and `gateway`, so `auto` and not `bypassPermissions`
+  - [x] Runner: `session.setPermissionMode`; a `PreToolUse` hook that closes other sessions' folders, because in `auto` Read, Glob and Grep open any file without asking
+  - [x] App: `sessions.auto_accept` and `plans.auto_accept_json` (migration 0005), `PUT /api/sessions/:id/auto-accept`, the toggles in `PUT /api/plans/:id/edits`, Confirm starts main with its toggle, 409 for Ollama
+  - [x] Web: the switch in the ⋯ details and per row of the Plan card, the mark in the session line, the mode in the details, rows in the transcript
+  - [x] Tests, break-checks, DESIGN.md (the permission table, "อนุมัติอัตโนมัติ", the Security table), this file, commit
 - [ ] Step 8. UI: plan history and diff
   - [ ] "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate; the actual rate in a tooltip is optional
 - [ ] Step 9. Final check
@@ -130,11 +135,13 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 7, the user's checks before step 5 and before step 6, the user's decisions on step 6, the Docker folders fix before step 8, the user's browser check of step 7 (all fine), part A before step 8 (what a session is doing), and the user's answers on part A (todo tools for `coder`, no stored `thinking_tokens`).
-- In progress: part B before step 8 (auto-accept for Claude sessions).
+- Done: steps 0 to 7, the user's checks before step 5 and before step 6, the user's decisions on step 6, the Docker folders fix before step 8, the user's browser check of step 7 (all fine), part A before step 8 (what a session is doing), the user's answers on part A (todo tools for `coder`, no stored `thinking_tokens`), and part B before step 8 (auto-accept for Claude sessions).
+- In progress: none.
 - Next: step 8, in its own session.
-- Decisions not in DESIGN.md: none. Part A's are in DESIGN.md "Session กำลังทำอะไร" and "ความต่างของ SDK" rows 23 and 24.
+- Decisions not in DESIGN.md: none. Part A's are in DESIGN.md "Session กำลังทำอะไร" and "ความต่างของ SDK" rows 23 and 24, part B's in "อนุมัติอัตโนมัติ", "โฟลเดอร์ของ session", under the Security table, and rows 25 to 29.
 - Open:
+  - Auto-accept has been tested only with a fake API: not with a real plan token (`claude setup-token`), nor how Anthropic's classifier judges real commands. If the account cannot use `auto`, the switch turns itself off and says why.
+  - Until P5, a session with auto-accept on reads other workspaces and the container's files without any check, and can send them out (DESIGN.md, under the Security table).
   - Real summaries of the thinking have been seen only in the user's browser check, not in tests: the tests use a fake API.
   - Another open tab sees saved plan edits only on its next read (no broadcast), as decided.
 
@@ -366,3 +373,25 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - Files: `apps/app/assets/agents/coder/AGENT.md` (the tools written out as a list, with the three todo tools), `apps/app/src/sessions/manager.ts` (`event()` drops `thinking_tokens` before it is stored or broadcast); tests `apps/app/test/config-builder.test.ts`, `apps/app/test/sessions.test.ts`, `apps/runner/test/contract.test.ts`; `docs/DESIGN.md` (the agent table, "Todo list", SDK row 24, the `events` row), this file. Not committed: `agents/coder/AGENT.md`, the same edit.
 - Tests: typecheck and lint pass; 970 tests pass in 54 files. Each of 4 breaks made a test fail. With the real CLI `coder` gets exactly the tools on its list, in `plan` and in `gateway`.
 - Decisions made on the way (in DESIGN.md row 24): `coder` writes the list out, as DESIGN.md already said, instead of `CLAUDE_CODE_TOOLS` getting the todo tools, so `tools: claude_code` stays equal to the SDK's preset. An SDK upgrade that changes `CLAUDE_CODE_TOOLS` fails a test until `coder`'s list follows.
+
+### Before step 8, part B: auto-accept
+- Asked by the user 2026-12-12: a toggle "อนุมัติอัตโนมัติ" per Claude session, so that it goes on without approval cards.
+- Measured first, with the real CLI and the fake API, in `plan` and `gateway` (DESIGN.md "ความต่างของ SDK" rows 25 to 29):
+  - `auto` works in both, can be changed before the first message and during a turn, and blocks a call when no verdict comes. The check is part of the session's own request (`safeguards`), and the cached prefix does not change.
+  - The third blocked call in a row reaches `canUseTool`. Questions and leaving plan mode still ask; deny rules hold; a card that waits keeps waiting.
+  - A change during plan mode ends plan mode without asking about the plan. A start with `auto` on a model without it silently gives `default`.
+  - In `auto`, Read, Glob and Grep open any file without asking: also the transcripts of other sessions, which app refused before because those calls asked.
+- Files, shared: `src/enums.ts` (`SessionPermissionMode`), `src/session-config.ts` (the config may say `auto`, the snapshot may not), `src/rpc/methods.ts`, `src/rpc/jsonrpc.ts` (`MODE_REFUSED`), `src/api.ts` (the toggles, `harness.auto_accept`, `SessionDto.autoAccept` and `permissionMode`), `src/session-files.ts` (moved from app, now also for the runner; a subpath export in `package.json` and an alias in the root `vitest.config.ts`); tests `test/session-files.test.ts` (moved), `test/schemas.test.ts`, `test/api.test.ts`.
+- Files, runner: `src/session-guard.ts` (new: the hook), `src/query-options.ts` (the hook for every session; `auto` refused for `ollama:*`), `src/sessions.ts`, `src/handlers.ts`; tests `test/session-guard.test.ts` (new), `test/sessions.test.ts`, `test/query-options.test.ts`, `test/connection.test.ts`, `test/fake-query.ts`, `test/fake-anthropic.ts` (verdicts), `test/contract.test.ts` (new block "auto-accept: the auto mode"; four older tests follow the hook, which now refuses before Claude Code or app does).
+- Files, app: `drizzle/0005_auto_accept.sql` with its snapshot and journal, `src/db/schema.ts`, `src/sessions/manager.ts`, `src/sessions/config-builder.ts` (`sessionMode()`), `src/sessions/calls.ts`, `src/sessions/messages.ts`, `src/planner/service.ts`, `src/services/tasks.ts`, `src/routes/sessions.ts`; tests `test/sessions.test.ts`, `test/planner.test.ts`, `test/config-builder.test.ts`, `test/db.test.ts`, `test/helpers.ts`.
+- Files, web: `src/components/session-strip.tsx`, `src/components/session-line.tsx`, `src/components/plan-card.tsx`, `src/components/transcript.tsx`, `src/lib/plan-edits.ts`, `src/lib/transcript.ts`, `src/lib/queries.ts`, `src/lib/error-text.ts`; tests `test/live.test.tsx`, `test/plan-card.test.tsx`, `test/transcript.test.ts`, `test/events.ts`, `test/planning.ts`.
+- Files, docs: `docs/DESIGN.md`, this file.
+- Tests: typecheck and lint pass; 1,015 tests pass in 55 files (970 in 54 before); the build of all packages works. Each of 53 breaks, one or more for each new behaviour, made a test fail, then the file was restored.
+- Decisions made on the way (all in DESIGN.md):
+  - `auto`, not `bypassPermissions`, which checks nothing and would need `allowDangerouslySkipPermissions` on every Claude session from its start.
+  - The hook on other sessions' folders came forward from P5: without it auto-accept would have opened every transcript. It runs for every session and decides nothing else. The rest of P5's hook stays in P5.
+  - The snapshot keeps the mode of AGENT.md; the mode sent is worked out on each start from `sessions.auto_accept`. The database changes only after Claude Code took the mode, so the switch never shows what does not run.
+  - In plan mode the change waits until the agent leaves it. When Claude Code reports another mode than the stored one, app sets it again; when the model has no `auto`, app turns the switch off and the transcript says why.
+  - The toggles are not part of the plan: stored beside it, off in a new version, not sent to the Planner, not counted in "แก้ในการ์ด N จุด". A row moved to Ollama loses its toggle.
+  - `acceptEdits` and `dontAsk` agents get `auto` too. For `dontAsk` this widens what they can do: calls refused before are now checked by the classifier instead.
+- Not looked at in a browser: no Chromium here. Not tried with a real token.

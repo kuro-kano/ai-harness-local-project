@@ -248,16 +248,19 @@ export class PlannerService implements SessionTraffic {
    * card shows it, null when it equals the Planner's. Only the plan that waits, never while drafting.
    * In line with Confirm, so edits that arrive after it find the plan approved. No broadcast: the
    * tab that edits has them, and a refetch on every save would fight the typing.
+   * The auto-accept toggles come along but are no edit: the Planner never hears of them, and a new
+   * version starts without any.
    */
-  async saveEdits(planId: string, { edited }: SavePlanEditsRequest): Promise<SavePlanEditsResponse> {
+  async saveEdits(planId: string, { edited, autoAccept }: SavePlanEditsRequest): Promise<SavePlanEditsResponse> {
     const { db } = this.#deps;
     const { taskId } = this.#plan(planId);
     return this.#inOrder(taskId, async () => {
       const plan = this.#plan(planId);
       const task = this.#requireCurrent(plan);
       const stored = edited && !isDeepStrictEqual(edited, plan.json) ? edited : null;
-      db.update(plans).set({ editedJson: stored }).where(eq(plans.id, planId)).run();
-      return { edited: stored, warnings: validatePlan(stored ?? plan.json, this.#deps.tasks.planValidation(task.budgetCapUsd)) };
+      const keys = autoAcceptKeys(stored ?? plan.json, autoAccept);
+      db.update(plans).set({ editedJson: stored, autoAcceptJson: keys.length > 0 ? keys : null }).where(eq(plans.id, planId)).run();
+      return { edited: stored, autoAccept: keys, warnings: validatePlan(stored ?? plan.json, this.#deps.tasks.planValidation(task.budgetCapUsd)) };
     });
   }
 
@@ -286,6 +289,7 @@ export class PlannerService implements SessionTraffic {
         agent: this.#deps.agents.forSession(main.agent, 'main'),
         overrides: { model: main.model, effort: main.effort },
         budgetUsd: Math.min(main.budget_usd, task.budgetCapUsd),
+        autoAccept: plan.autoAcceptJson?.includes('main') ?? false,
         message: { origin: 'plan', text: main.prompt, planVersion: plan.version },
         write: () => {
           // Again inside the transaction: nothing may have changed while the workspace was scanned.
@@ -826,6 +830,19 @@ export class PlannerService implements SessionTraffic {
 }
 
 const providerOf = (model: string) => (model.startsWith(OLLAMA_PREFIX) ? 'ollama' : 'anthropic');
+
+/** The plan's sessions with auto-accept on, in the plan's order. Refuses a session on Ollama and one the plan does not have. */
+function autoAcceptKeys(plan: Plan, wanted: readonly string[]): string[] {
+  const models = new Map([['main', plan.main.model], ...plan.workers.map((w) => [w.key, w.model] as const)]);
+  for (const key of wanted) {
+    const model = models.get(key);
+    if (model === undefined) throw new HttpError(400, 'invalid_request', `The plan has no session "${key}".`);
+    if (providerOf(model) === 'ollama') {
+      throw new HttpError(409, 'auto_accept_unavailable', `${key} runs on Ollama, which always asks: only Claude models have the check that auto-accept needs.`);
+    }
+  }
+  return [...models.keys()].filter((key) => wanted.includes(key));
+}
 
 /** The cap a draft stopped at; the task's when both are reached, since only a new task gets past it. */
 function budgetReason(exceeded: readonly ExceededCap[]): BudgetReason | null {

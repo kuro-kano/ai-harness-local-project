@@ -6,6 +6,7 @@ import {
   PlanStatus,
   PlannerEffort,
   Provider,
+  SessionPermissionMode,
   SessionRole,
   SessionStatus,
   TaskStatus,
@@ -244,16 +245,22 @@ export type ApprovePlanRequest = z.infer<typeof ApprovePlanRequest>;
 /**
  * PUT /api/plans/:id/edits: the plan as the card shows it, the whole of it, sent debounced while
  * the user edits (DESIGN.md "Plan card"). Null, or a plan equal to the Planner's, clears the edits.
+ * `autoAccept` names the sessions (`main`, `w1`) that start with auto-accept on. It is the user's
+ * own and no part of the plan, so it is no edit; left out, none does.
  */
-export const SavePlanEditsRequest = z.strictObject({ edited: Plan.nullable() });
+export const SavePlanEditsRequest = z.strictObject({ edited: Plan.nullable(), autoAccept: z.array(z.string()).default([]) });
 export type SavePlanEditsRequest = z.infer<typeof SavePlanEditsRequest>;
 
 /** What is stored now (null: no edits) and the checks of the plan that Confirm would approve. */
-export const SavePlanEditsResponse = z.object({ edited: Plan.nullable(), warnings: z.array(z.string()) });
+export const SavePlanEditsResponse = z.object({ edited: Plan.nullable(), autoAccept: z.array(z.string()), warnings: z.array(z.string()) });
 export type SavePlanEditsResponse = z.infer<typeof SavePlanEditsResponse>;
 
 export const ApprovePlanResponse = z.object({ sessionId: z.string() });
 export type ApprovePlanResponse = z.infer<typeof ApprovePlanResponse>;
+
+/** PUT /api/sessions/:id/auto-accept. 409 for an Ollama session, and when Claude Code refuses. */
+export const SetAutoAcceptRequest = z.strictObject({ enabled: z.boolean() });
+export type SetAutoAcceptRequest = z.infer<typeof SetAutoAcceptRequest>;
 
 export const SendMessageRequest = z.strictObject({ text: MessageText });
 export type SendMessageRequest = z.infer<typeof SendMessageRequest>;
@@ -280,6 +287,8 @@ export const HARNESS_EVENT = {
   notRun: 'harness.not_run',
   /** The session went to `limited`. */
   limited: 'harness.limited',
+  /** Auto-accept was turned on or off. */
+  autoAccept: 'harness.auto_accept',
 } as const;
 /**
  * `plan`: the approved prompt of plan v`planVersion`, main's first message. It counts as the
@@ -293,6 +302,10 @@ export const HarnessMessageEvent = z.discriminatedUnion('origin', [
 export type HarnessMessageEvent = z.infer<typeof HarnessMessageEvent>;
 export const HarnessNotRunEvent = z.object({ toolUseId: z.string(), toolName: z.string() });
 export type HarnessNotRunEvent = z.infer<typeof HarnessNotRunEvent>;
+
+/** `refused`: why Claude Code would not run in `auto`, so the harness turned it off. Null when the user changed it. */
+export const HarnessAutoAcceptEvent = z.object({ enabled: z.boolean(), refused: z.string().nullable() });
+export type HarnessAutoAcceptEvent = z.infer<typeof HarnessAutoAcceptEvent>;
 
 /** The plan limit a session has hit; the payload of `harness.limited`. */
 export const SessionLimit = z.object({
@@ -355,6 +368,10 @@ export const SessionDto = z.object({
   model: z.string(),
   effort: z.string().nullable(),
   status: SessionStatus,
+  /** The user lets Claude Code decide on tool calls instead of being asked. Never for Ollama. */
+  autoAccept: z.boolean(),
+  /** What the session runs in: `auto` with auto-accept, else its agent's. Null before its first start. */
+  permissionMode: SessionPermissionMode.nullable(),
   budgetUsd: z.number(),
   costUsd: z.number(),
   createdAt: z.number(),
@@ -404,6 +421,8 @@ export const PlanVersionDto = z.object({
    * `plan`. Of an approved plan: what was approved. Of a superseded one: what went with its revise.
    */
   edited: Plan.nullable(),
+  /** Keys of the sessions that start with auto-accept on (`plans.auto_accept_json`). */
+  autoAccept: z.array(z.string()),
   /** validatePlan of `edited ?? plan` (what Confirm checks) against the agents, models and cap of now. Only for the proposed plan; empty for others. */
   warnings: z.array(z.string()),
   /** What was sent that led to this version: the request for the first draft, then the revise message. */

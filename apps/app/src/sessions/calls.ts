@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { HARNESS_EVENT, UserQuestion, parseRule } from '@harness/shared';
+import { OTHER_SESSIONS_REFUSAL, reachesOtherSessions } from '@harness/shared/session-files';
 import type { ApprovalDecision, HarnessNotRunEvent, PendingApproval, PermissionRequestParams, PermissionResult } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { HttpError } from '../http-error.ts';
@@ -7,7 +8,6 @@ import type { ApprovalsService } from '../services/approvals.ts';
 import type { PermissionRulesService } from '../services/permission-rules.ts';
 import type { SessionEventsService } from '../services/session-events.ts';
 import { alwaysRules } from './always-rules.ts';
-import { reachesOtherSessions } from './session-files.ts';
 
 export const ASK_USER_QUESTION = 'AskUserQuestion';
 
@@ -42,7 +42,7 @@ export class Calls {
    */
   request(params: PermissionRequestParams, cwd: string, sessionsDir: string): Promise<PermissionResult> {
     if (reachesOtherSessions(params, cwd, sessionsDir)) {
-      return Promise.resolve({ behavior: 'deny', message: 'The files of other sessions are off limits. Use a path that does not include them.' });
+      return Promise.resolve({ behavior: 'deny', message: OTHER_SESSIONS_REFUSAL });
     }
     const key = keyOf(params.id, params.toolUseId);
     const earlier = this.#answered.get(key);

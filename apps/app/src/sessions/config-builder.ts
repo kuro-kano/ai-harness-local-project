@@ -8,6 +8,7 @@ import type {
   SessionAuth,
   SessionConfig,
   SessionConfigSnapshot,
+  SessionPermissionMode,
   SessionRole,
 } from '@harness/shared';
 
@@ -126,6 +127,8 @@ export type CurrentValues = {
   autoCompactWindow: number;
   /** sdk_session_id, when reopening a session. */
   resume?: string;
+  /** `sessions.auto_accept`. Left out for the Planner, which asks nothing. */
+  autoAccept?: boolean;
 };
 
 export function buildSessionConfig(snapshot: SessionConfigSnapshot, current: CurrentValues): SessionConfig {
@@ -135,6 +138,7 @@ export function buildSessionConfig(snapshot: SessionConfigSnapshot, current: Cur
   return {
     ...options,
     auth,
+    permissionMode: sessionMode(snapshot, current.autoAccept === true),
     // For the transcript, so not for the Planner, whose messages are not stored. A request setting:
     // tools, system prompt and messages stay as they were, and with them the cached prefix.
     ...(!isOllama(snapshot.model) && !snapshot.outputFormat && { thinking: { type: 'adaptive', display: 'summarized' } as const }),
@@ -144,6 +148,11 @@ export function buildSessionConfig(snapshot: SessionConfigSnapshot, current: Cur
     env: sessionEnv(snapshot.model, auth, current),
     ...(current.resume && { resume: current.resume }),
   };
+}
+
+/** `auto` while the user has auto-accept on, else the agent's own mode. Never `auto` on Ollama, which has no check of its calls. */
+export function sessionMode(snapshot: Pick<SessionConfigSnapshot, 'model' | 'permissionMode'>, autoAccept: boolean): SessionPermissionMode {
+  return autoAccept && !isOllama(snapshot.model) ? 'auto' : snapshot.permissionMode;
 }
 
 /** What app adds to the runner's environment (DESIGN.md "runner ↔ app"). */

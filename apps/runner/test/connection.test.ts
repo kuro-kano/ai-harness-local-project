@@ -35,7 +35,7 @@ async function setup(options: Parameters<typeof fakeApp>[0] & { exec?: ExecFn; i
         claudeExecutable: () => '/fake/claude',
         env: {},
         checkLimits: vi.fn(),
-        sessions: { start: vi.fn(), send: vi.fn(), interrupt: vi.fn(), close: vi.fn() },
+        sessions: { start: vi.fn(), send: vi.fn(), interrupt: vi.fn(), close: vi.fn(), setPermissionMode: vi.fn() },
       }),
   });
   cleanup.push(app.close, () => connection.stop());

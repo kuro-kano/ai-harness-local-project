@@ -36,6 +36,13 @@
       "when": 1796934205257,
       "tag": "0004_planner_finished_at",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797091531576,
+      "tag": "0005_auto_accept",
+      "breakpoints": true
     }
   ]
 }

@@ -5,6 +5,7 @@ import type { AgentsService } from '../agents/service.ts';
 import type { Db } from '../db/client.ts';
 import { plannerTurns, plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
 import { isRetryMessage } from '../planner/input.ts';
+import { sessionMode } from '../sessions/config-builder.ts';
 import type { ApprovalsService } from './approvals.ts';
 import type { ModelsService } from './models.ts';
 import type { SessionEventsService } from './session-events.ts';
@@ -102,6 +103,8 @@ export class TasksService {
       model: s.model,
       effort: s.effort,
       status: s.status,
+      autoAccept: s.autoAccept,
+      permissionMode: s.configJson ? sessionMode(s.configJson, s.autoAccept) : null,
       budgetUsd: s.budgetUsd,
       costUsd,
       createdAt: s.createdAt,
@@ -127,6 +130,7 @@ export class TasksService {
         createdAt: p.createdAt,
         plan: p.json,
         edited: p.editedJson,
+        autoAccept: p.autoAcceptJson ?? [],
         // Worked out on every read, against the agents and models of now. Only a proposed plan can still change.
         warnings: p.status === 'proposed' ? validatePlan(p.editedJson ?? p.json, planValidation) : [],
         ...this.#draft(id, drafts.get(p.id)),

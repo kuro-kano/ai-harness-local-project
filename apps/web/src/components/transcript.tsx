@@ -126,6 +126,9 @@ const Entry = memo(function Entry({ item, name }: { item: Other; name: string })
       return <Note>{`${formatTime(item.at)} ${SESSION_ERROR_TEXT[item.error.code].title}`}</Note>;
     case 'limited':
       return <Note>{`${formatTime(item.at)} ชน limit ของ plan${item.limit.resetsAt ? ` รีเซ็ต ${formatReset(item.limit.resetsAt)}` : ''}`}</Note>;
+    case 'auto-accept':
+      if (item.refused !== null) return <Note>{`${formatTime(item.at)} ปิดอนุมัติอัตโนมัติแล้ว เพราะ Claude Code ใช้กับ model นี้ไม่ได้`}</Note>;
+      return <Note>{`${formatTime(item.at)} ${item.enabled ? 'เปิดอนุมัติอัตโนมัติ' : 'ปิดอนุมัติอัตโนมัติ'}`}</Note>;
     case 'note':
       return <Note>{`${formatTime(item.at)} ${item.note === 'stopped' ? 'หยุดกลาง turn' : 'สรุป context เพื่อให้สั้นลง (compact)'}`}</Note>;
   }

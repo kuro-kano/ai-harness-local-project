@@ -27,12 +27,14 @@ export type FakeQuery = {
   /** Ends the process: cleanly, or with an error. */
   exit: (error?: Error) => void;
   interrupts: number;
+  /** Asked for with setPermissionMode. */
+  modes: string[];
   closed: boolean;
   inputEnded: boolean;
 };
 
 /** A query() whose messages the test writes. Like the CLI, it exits when its input ends. */
-export function fakeQuery(behaviour: { ignoreInputEnd?: boolean } = {}) {
+export function fakeQuery(behaviour: { ignoreInputEnd?: boolean; setMode?: (mode: string, fake: FakeQuery) => { mode: string } | undefined } = {}) {
   const queries: FakeQuery[] = [];
   const query: QueryFn = ({ prompt, options }) => {
     const out = new AsyncQueue<SDKMessage>();
@@ -46,6 +48,7 @@ export function fakeQuery(behaviour: { ignoreInputEnd?: boolean } = {}) {
         out.end();
       },
       interrupts: 0,
+      modes: [],
       closed: false,
       inputEnded: false,
     };
@@ -61,6 +64,10 @@ export function fakeQuery(behaviour: { ignoreInputEnd?: boolean } = {}) {
     })();
     return Object.assign(messages, {
       interrupt: async () => void fake.interrupts++,
+      setPermissionMode: async (mode: string) => {
+        fake.modes.push(mode);
+        return behaviour.setMode ? behaviour.setMode(mode, fake) : { mode };
+      },
       close: () => {
         fake.closed = true;
         out.end();

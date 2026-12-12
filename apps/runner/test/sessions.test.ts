@@ -27,8 +27,8 @@ afterEach(() => {
 
 type Note = [method: string, params: Record<string, unknown>];
 
-function setup({ ignoreInputEnd, ...deps }: Parameters<typeof fakeQuery>[0] & Partial<SessionServiceDeps> = {}) {
-  const { query: fake, queries } = fakeQuery({ ignoreInputEnd });
+function setup({ ignoreInputEnd, setMode, ...deps }: Parameters<typeof fakeQuery>[0] & Partial<SessionServiceDeps> = {}) {
+  const { query: fake, queries } = fakeQuery({ ignoreInputEnd, setMode });
   const channel = new AppChannel({ log });
   const notes: Note[] = [];
   const asks: { params: PermissionRequestParams; answer: (r: PermissionResult) => void; fail: (e: Error) => void }[] = [];
@@ -108,6 +108,45 @@ describe('SessionService', () => {
     await sessions.interrupt('s1');
     expect(queries[0]!.interrupts).toBe(1);
     expect(sessions.liveIds).toEqual(['s1']);
+  });
+
+  it('changes the permission mode, and answers with the one now in effect', async () => {
+    const answers = [{ mode: 'auto' }, { mode: 'default' }, undefined];
+    const { sessions, queries, start } = setup({ setMode: () => answers.shift() });
+    await start();
+    expect(await sessions.setPermissionMode('s1', 'auto')).toBe('auto');
+    expect(await sessions.setPermissionMode('s1', 'acceptEdits')).toBe('default');
+    expect(await sessions.setPermissionMode('s1', 'dontAsk')).toBeNull();
+    expect(queries[0]!.modes).toEqual(['auto', 'acceptEdits', 'dontAsk']);
+    expect(sessions.liveIds).toEqual(['s1']);
+  });
+
+  it('a mode Claude Code refuses, one for a session that is not open or just ended, and auto on Ollama each have their own error', async () => {
+    const refuse = () => {
+      throw new Error('auto mode unavailable for this model');
+    };
+    const { sessions, start } = setup({ setMode: refuse });
+    await start();
+    await expect(sessions.setPermissionMode('s1', 'auto')).rejects.toMatchObject({ code: RPC_ERROR.MODE_REFUSED, message: 'auto mode unavailable for this model' });
+    await expect(sessions.setPermissionMode('other', 'auto')).rejects.toMatchObject(notLive);
+
+    const ending = setup({
+      setMode: (_mode, fake) => {
+        fake.exit();
+        void ending.sessions.close('s1');
+        throw new Error('Query closed before response received');
+      },
+    });
+    await ending.start();
+    await expect(ending.sessions.setPermissionMode('s1', 'auto')).rejects.toMatchObject(notLive);
+
+    const local = setup();
+    const ollama = { model: 'ollama:qwen3', auth: 'gateway', env: { ANTHROPIC_BASE_URL: 'http://app:3001', ANTHROPIC_AUTH_TOKEN: 'hst_1' } } as const;
+    await expect(local.start({ ...ollama, permissionMode: 'auto' })).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+    await local.start(ollama);
+    await expect(local.sessions.setPermissionMode('s1', 'auto')).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+    expect(local.queries.flatMap((q) => q.modes)).toEqual([]);
+    expect(await local.sessions.setPermissionMode('s1', 'default')).toBe('default');
   });
 
   it('closes on request, then allows a resume', async () => {

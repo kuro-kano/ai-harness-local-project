@@ -71,7 +71,7 @@ export function openTask(first: TaskDetail, extra: Record<string, unknown> = {})
     'POST /tasks/t1/planner/retry': ok,
     'POST /tasks/t1/planner/revise': ok,
     'POST /plans/p1/revise': ok,
-    'PUT /plans/p1/edits': ({ body }: FakeRequest) => ({ edited: (body as SavePlanEditsRequest).edited, warnings: [] }),
+    'PUT /plans/p1/edits': ({ body }: FakeRequest) => ({ ...(body as SavePlanEditsRequest), warnings: [] }),
     ...extra,
   });
   const view = renderApp('/tasks/t1');

@@ -122,6 +122,12 @@ describe('stored events', () => {
     );
     expect(t.info).toEqual({ cwd: '/w', permissionMode: 'acceptEdits', tools: ['Read'] });
     expect(t).toMatchObject({ items: [], lastSeq: 3 });
+    // A status names the mode only when it changed.
+    const after = applyEvents(t, [
+      event(4, 'system', { type: 'system', subtype: 'status', status: null, permissionMode: 'plan' }),
+      event(5, 'system', { type: 'system', subtype: 'status', status: 'compacting' }),
+    ]);
+    expect(after.info).toEqual({ cwd: '/w', permissionMode: 'plan', tools: ['Read'] });
   });
 });
 

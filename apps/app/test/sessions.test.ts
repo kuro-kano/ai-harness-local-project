@@ -1260,3 +1260,225 @@ describe('gateway tokens (DESIGN.md "อายุของ token")', () => {
     });
   });
 });
+
+describe('auto-accept', () => {
+  async function setAutoAccept(id: string, enabled: unknown) {
+    const res = await h.publicServer.inject({ method: 'PUT', url: `/api/sessions/${id}/auto-accept`, headers: { ...browser(), cookie }, payload: { enabled } });
+    await flush();
+    return { status: res.statusCode, code: res.json().error?.code as string | undefined, message: res.json().error?.message as string | undefined };
+  }
+  const modes = () => runner.calls.flatMap((c) => (c.method === 'session.setPermissionMode' ? [c.mode] : []));
+  const changes = (id: string) => ofType(id, 'harness.auto_accept');
+  const inMode = (permissionMode: string) => ({ ...INIT, permissionMode });
+  const inStatus = (permissionMode: string) => ({ type: 'system', subtype: 'status', status: null, permissionMode, session_id: 'sdk-1' });
+  const dto = async (taskId: string) => (await get<TaskDetail>(`/tasks/${taskId}`)).sessions[0]!;
+  const REFUSED = 'Cannot set permission mode to auto: auto mode unavailable for this model';
+  const refuseAuto = (mode: string) => {
+    if (mode === 'auto') throw new RpcError(RPC_ERROR.MODE_REFUSED, REFUSED);
+    return mode;
+  };
+
+  it('changes an open session at once, also in a turn; off goes back to the mode of its agent', async () => {
+    await boot();
+    const { taskId, sessionId } = await createTask();
+    await play(sessionId, inMode('acceptEdits'));
+    expect(await dto(taskId)).toMatchObject({ status: 'running', autoAccept: false, permissionMode: 'acceptEdits' });
+    const before = sent.length;
+    expect((await setAutoAccept(sessionId, true)).status).toBe(200);
+    expect(modes()).toEqual(['auto']);
+    expect(row(sessionId)).toMatchObject({ autoAccept: true, status: 'running', configJson: { permissionMode: 'acceptEdits' } });
+    expect(await dto(taskId)).toMatchObject({ autoAccept: true, permissionMode: 'auto' });
+    expect(sent.slice(before)).toContainEqual({ type: 'session.updated', taskId, sessionId });
+    // Twice the same is nothing new.
+    expect((await setAutoAccept(sessionId, true)).status).toBe(200);
+    // Claude Code reports the change: nothing to put right.
+    await play(sessionId, inStatus('auto'), SUCCESS, inMode('auto'), SUCCESS);
+    expect(modes()).toEqual(['auto']);
+
+    expect((await setAutoAccept(sessionId, false)).status).toBe(200);
+    expect(modes()).toEqual(['auto', 'acceptEdits']);
+    expect(await dto(taskId)).toMatchObject({ autoAccept: false, permissionMode: 'acceptEdits' });
+    expect(changes(sessionId)).toEqual([{ enabled: true, refused: null }, { enabled: false, refused: null }]);
+  });
+
+  it('Claude Code reports a change before it answers: that is the change on its way, not one to put right', async () => {
+    await boot({}, {
+      permissionMode: (mode, id) => {
+        runner.peer.notify('session.event', { id, message: inStatus(mode) });
+        return mode;
+      },
+    });
+    const { sessionId } = await createTask();
+    await play(sessionId, inMode('acceptEdits'));
+    await setAutoAccept(sessionId, true);
+    await setAutoAccept(sessionId, false);
+    await flush();
+    expect(modes()).toEqual(['auto', 'acceptEdits']);
+    expect(row(sessionId).autoAccept).toBe(false);
+  });
+
+  it('a closed session only stores it, and every later start uses it, also after a restart of app', async () => {
+    await boot();
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT, SUCCESS);
+    const close = () => {
+      runner.live.delete(sessionId);
+      runner.peer.notify('session.ended', { id: sessionId, subtype: 'success', reason: 'idle_timeout', error: null });
+      return flush();
+    };
+    await close();
+    expect((await setAutoAccept(sessionId, true)).status).toBe(200);
+    expect(modes()).toEqual([]);
+    await post(`/sessions/${sessionId}/messages`, { text: 'Next' });
+    expect(starts().at(-1)).toMatchObject({ resume: 'sdk-1', permissionMode: 'auto' });
+
+    await restart({ app: true });
+    expect(row(sessionId).status).toBe('interrupted');
+    expect((await post(`/sessions/${sessionId}/resume`)).status).toBe(200);
+    expect(starts().at(-1)).toMatchObject({ resume: 'sdk-1', permissionMode: 'auto' });
+    await play(sessionId, inMode('auto'), SUCCESS);
+    await close();
+    expect((await setAutoAccept(sessionId, false)).status).toBe(200);
+    await post(`/sessions/${sessionId}/messages`, { text: 'Last' });
+    expect(starts().at(-1)!.permissionMode).toBe('acceptEdits');
+  });
+
+  it('one that closed a moment ago counts as closed', async () => {
+    await boot();
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT, SUCCESS);
+    runner.live.delete(sessionId);
+    expect((await setAutoAccept(sessionId, true)).status).toBe(200);
+    expect(row(sessionId).autoAccept).toBe(true);
+  });
+
+  it('never for a session on Ollama: 409 with a code, and it keeps its mode', async () => {
+    await boot();
+    const { taskId, sessionId } = await createTask();
+    h.ctx.db.update(sessions).set({ provider: 'ollama' }).where(eq(sessions.id, sessionId)).run();
+    for (const enabled of [true, false]) expect(await setAutoAccept(sessionId, enabled)).toMatchObject({ status: 409, code: 'auto_accept_unavailable' });
+    expect(modes()).toEqual([]);
+    expect(await dto(taskId)).toMatchObject({ autoAccept: false, permissionMode: 'acceptEdits' });
+    expect(changes(sessionId)).toEqual([]);
+  });
+
+  it('Claude Code refuses, or runs in another mode: 409 with its reason, and nothing is stored', async () => {
+    let answer: (mode: string) => string = refuseAuto;
+    await boot({}, { permissionMode: (mode) => answer(mode) });
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT);
+    expect(await setAutoAccept(sessionId, true)).toEqual({ status: 409, code: 'auto_accept_refused', message: REFUSED });
+    answer = () => 'default';
+    expect(await setAutoAccept(sessionId, true)).toMatchObject({ status: 409, code: 'auto_accept_refused' });
+    expect(row(sessionId).autoAccept).toBe(false);
+    expect(changes(sessionId)).toEqual([]);
+  });
+
+  it('another failure: 502, nothing is stored, and the mode of the agent is set again in case the change still comes through', async () => {
+    let broken = true;
+    await boot({}, { permissionMode: (mode) => { if (broken) throw new Error('boom'); return mode; } });
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT);
+    expect(await setAutoAccept(sessionId, true)).toMatchObject({ status: 502, code: 'auto_accept_failed' });
+    expect(modes()).toEqual(['auto', 'acceptEdits']);
+    expect(row(sessionId).autoAccept).toBe(false);
+    broken = false;
+    expect((await setAutoAccept(sessionId, true)).status).toBe(200);
+    broken = true;
+    // It may still run in auto, so the switch stays on.
+    expect(await setAutoAccept(sessionId, false)).toMatchObject({ status: 502 });
+    expect(row(sessionId).autoAccept).toBe(true);
+  });
+
+  it('without a runner an open session is refused, so that the switch never claims what does not run', async () => {
+    await boot();
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT);
+    runner.socket.terminate();
+    await waitUntil(() => h.ctx.runner.hello === null);
+    const res = await h.publicServer.inject({ method: 'PUT', url: `/api/sessions/${sessionId}/auto-accept`, headers: { ...browser(), cookie }, payload: { enabled: true } });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('runner_offline');
+    expect(row(sessionId).autoAccept).toBe(false);
+  });
+
+  it('checks what it is sent', async () => {
+    await boot();
+    const { sessionId } = await createTask();
+    expect((await setAutoAccept(sessionId, 'yes')).status).toBe(400);
+    expect(await setAutoAccept('nope', true)).toMatchObject({ status: 404, code: 'session_not_found' });
+    cookie = '';
+    expect((await setAutoAccept(sessionId, true)).status).toBe(401);
+  });
+
+  it('a card that waits keeps waiting, and questions and budget cards still come', async () => {
+    await boot();
+    const { taskId, sessionId } = await createTask({ budgetUsd: 1 });
+    await play(sessionId, INIT);
+    const call = await ask(sessionId);
+    expect((await setAutoAccept(sessionId, true)).status).toBe(200);
+    expect(cards(sessionId)).toHaveLength(1);
+    expect(call.result).toBeNull();
+    expect(row(sessionId).status).toBe('waiting');
+    await answer(cards(sessionId)[0]!, tool('allow_once'));
+    expect(call.result).toMatchObject({ behavior: 'allow' });
+    const questions = [{ question: 'Which?', header: 'Pick', multiSelect: false, options: [{ label: 'A', description: '' }] }];
+    const question = await ask(sessionId, { toolName: 'AskUserQuestion', input: { questions } });
+    expect(cards(sessionId)).toMatchObject([{ kind: 'question' }]);
+    expect(question.result).toBeNull();
+    await answer(cards(sessionId)[0]!, { kind: 'question', answers: { 'Which?': ['A'] } });
+    insertUsage(h, { taskId, sessionId, costUsd: 1 });
+    await play(sessionId, { type: 'assistant', message: { id: 'm1', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 1, output_tokens: 1 } } });
+    expect(cards(sessionId)).toMatchObject([{ kind: 'budget' }]);
+  });
+
+  it('a turn that begins in another mode gets the stored one again', async () => {
+    await boot();
+    const { sessionId } = await createTask();
+    await play(sessionId, INIT, SUCCESS);
+    await setAutoAccept(sessionId, true);
+    await play(sessionId, inMode('default'));
+    expect(modes()).toEqual(['auto', 'auto']);
+    expect(row(sessionId).autoAccept).toBe(true);
+    await play(sessionId, SUCCESS);
+    await setAutoAccept(sessionId, false);
+    // As after a crash between Claude Code's answer and the database.
+    await play(sessionId, inMode('auto'));
+    expect(modes()).toEqual(['auto', 'auto', 'acceptEdits', 'acceptEdits']);
+    // The agent's own changes are its own.
+    await play(sessionId, inStatus('plan'), inStatus('default'));
+    expect(modes()).toHaveLength(4);
+  });
+
+  it('a model that turns out to have no auto mode: it is turned off, the transcript says why, and the agent has its own mode', async () => {
+    await boot({}, { permissionMode: refuseAuto });
+    const { taskId, sessionId } = await createTask();
+    h.ctx.db.update(sessions).set({ autoAccept: true }).where(eq(sessions.id, sessionId)).run();
+    const before = sent.length;
+    await play(sessionId, inMode('default'));
+    await waitUntil(() => modes().length === 2);
+    expect(modes()).toEqual(['auto', 'acceptEdits']);
+    expect(await dto(taskId)).toMatchObject({ autoAccept: false, permissionMode: 'acceptEdits' });
+    expect(changes(sessionId)).toEqual([{ enabled: false, refused: REFUSED }]);
+    expect(sent.slice(before)).toContainEqual({ type: 'session.updated', taskId, sessionId });
+  });
+
+  it('in plan mode it waits until the agent leaves it, so that the plan is still asked about', async () => {
+    await boot();
+    const { taskId, sessionId } = await createTask();
+    await play(sessionId, inMode('acceptEdits'), inStatus('plan'));
+    expect((await setAutoAccept(sessionId, true)).status).toBe(200);
+    expect(modes()).toEqual([]);
+    expect(await dto(taskId)).toMatchObject({ autoAccept: true });
+    await play(sessionId, SUCCESS, inMode('plan'));
+    expect(modes()).toEqual([]);
+    await play(sessionId, inStatus('acceptEdits'));
+    expect(modes()).toEqual(['auto']);
+    // And the other way: plan mode gives back the mode it came from.
+    await play(sessionId, inStatus('auto'), inStatus('plan'));
+    expect((await setAutoAccept(sessionId, false)).status).toBe(200);
+    expect(modes()).toEqual(['auto']);
+    await play(sessionId, inStatus('auto'));
+    expect(modes()).toEqual(['auto', 'acceptEdits']);
+  });
+});

@@ -17,6 +17,7 @@ import { Lamp } from './lamp.tsx';
 import { Button } from './ui/button.tsx';
 import { Input } from './ui/input.tsx';
 import { NativeSelect } from './ui/native-select.tsx';
+import { Switch } from './ui/switch.tsx';
 import { Textarea } from './ui/textarea.tsx';
 
 /** Every session's budget in the plan. */
@@ -41,7 +42,7 @@ export function PlanCard({
   edits: PlanEdits;
   onApproved: (sessionId: string) => void;
 }) {
-  const { draft, answers, saving, error: saveError } = usePlanEditsState(edits);
+  const { draft, autoAccept, answers, saving, error: saveError } = usePlanEditsState(edits);
   const drafting = detail.planner.state === 'drafting';
   const approve = useApprovePlan(edits);
   const answer = useAnswerPlanner(edits);
@@ -73,7 +74,7 @@ export function PlanCard({
       {lastDraft && lastDraft.outcome !== 'plan' ? <RevisionNote taskId={detail.task.id} lastDraft={lastDraft} version={version.version} /> : null}
       <TitleField edits={edits} title={draft.title} disabled={busy} />
       {draft.summary_th ? <CardText>{draft.summary_th}</CardText> : null}
-      <SessionsTable plan={draft} modelIds={detail.planValidation.modelIds} disabled={busy} edits={edits} />
+      <SessionsTable plan={draft} autoAccept={autoAccept} modelIds={detail.planValidation.modelIds} disabled={busy} edits={edits} />
       <TextSection
         label="prompt ของ main"
         text={draft.main.prompt}
@@ -210,8 +211,21 @@ function TitleField({ edits, title, disabled }: { edits: PlanEdits; title: strin
   );
 }
 
-/** Session, Agent, Model, Effort, Budget and เริ่ม of main and each worker. */
-function SessionsTable({ plan, modelIds, disabled, edits }: { plan: Plan; modelIds: string[]; disabled: boolean; edits: PlanEdits }) {
+/** Session, Agent, Model, Effort, Budget, อนุมัติอัตโนมัติ and เริ่ม of main and each worker. */
+function SessionsTable({
+  plan,
+  autoAccept,
+  modelIds,
+  disabled,
+  edits,
+}: {
+  plan: Plan;
+  autoAccept: readonly string[];
+  modelIds: string[];
+  disabled: boolean;
+  edits: PlanEdits;
+}) {
+  const row = (key: string) => ({ name: key, modelIds, disabled, autoAccept: autoAccept.includes(key), onAutoAccept: (on: boolean) => edits.setAutoAccept(key, on) });
   const setMain = (patch: Partial<PlanMain>) => edits.edit((d) => ({ ...d, main: { ...d.main, ...patch } }));
   const setWorker = (key: string, patch: Partial<PlanWorker>) =>
     edits.edit((d) => ({ ...d, workers: d.workers.map((w) => (w.key === key ? { ...w, ...patch } : w)) }));
@@ -221,7 +235,7 @@ function SessionsTable({ plan, modelIds, disabled, edits }: { plan: Plan; modelI
         <caption className="sr-only">Session ตามแผนนี้</caption>
         <thead>
           <tr className="text-left text-small text-muted">
-            {['Session', 'Agent', 'Model', 'Effort', 'Budget', 'เริ่ม'].map((name) => (
+            {['Session', 'Agent', 'Model', 'Effort', 'Budget', 'อนุมัติอัตโนมัติ', 'เริ่ม'].map((name) => (
               <th key={name} scope="col" className="pr-3 pb-1.5 font-medium last:pr-0">
                 {name}
               </th>
@@ -229,11 +243,11 @@ function SessionsTable({ plan, modelIds, disabled, edits }: { plan: Plan; modelI
           </tr>
         </thead>
         <tbody>
-          <SessionRow name="main" session={plan.main} modelIds={modelIds} disabled={disabled} onChange={setMain}>
+          <SessionRow {...row('main')} session={plan.main} onChange={setMain}>
             <span className="text-muted">ทันที</span>
           </SessionRow>
           {plan.workers.map((w) => (
-            <SessionRow key={w.key} name={w.key} session={w} modelIds={modelIds} disabled={disabled} onChange={(patch) => setWorker(w.key, patch)}>
+            <SessionRow key={w.key} {...row(w.key)} session={w} onChange={(patch) => setWorker(w.key, patch)}>
               <NativeSelect
                 aria-label={`การเริ่มของ ${w.key}`}
                 value={w.run}
@@ -257,6 +271,8 @@ function SessionRow({
   session,
   modelIds,
   disabled,
+  autoAccept,
+  onAutoAccept,
   onChange,
   children,
 }: {
@@ -264,12 +280,17 @@ function SessionRow({
   session: Pick<PlanMain, 'agent' | 'model' | 'effort' | 'budget_usd'>;
   modelIds: string[];
   disabled: boolean;
+  autoAccept: boolean;
+  onAutoAccept: (on: boolean) => void;
   onChange: (patch: Partial<Pick<PlanMain, 'model' | 'effort' | 'budget_usd'>>) => void;
   /** The เริ่ม cell. */
   children: ReactNode;
 }) {
   // A model the plan names but models.yaml does not stays in the list, so the select shows it; the checks say why it cannot run.
   const models = modelIds.includes(session.model) ? modelIds : [...modelIds, session.model];
+  // Ollama has no effort (DESIGN.md "AGENT.md") and always asks: both cells are empty. The plan keeps its effort.
+  const local = session.model.startsWith(OLLAMA_PREFIX);
+  const notOnOllama = <span className="sr-only">ไม่ใช้กับ Ollama</span>;
   return (
     <tr className="border-t border-hair">
       <th scope="row" className="py-1.5 pr-3 text-left font-semibold">
@@ -286,9 +307,8 @@ function SessionRow({
         </NativeSelect>
       </td>
       <td className="py-1.5 pr-3">
-        {/* Ollama has no effort (DESIGN.md "AGENT.md"): the cell is empty. The plan keeps its value. */}
-        {session.model.startsWith(OLLAMA_PREFIX) ? (
-          <span className="sr-only">ไม่ใช้กับ Ollama</span>
+        {local ? (
+          notOnOllama
         ) : (
           <NativeSelect
             aria-label={`Effort ของ ${name}`}
@@ -306,6 +326,9 @@ function SessionRow({
       </td>
       <td className="py-1.5 pr-3">
         <BudgetInput label={`Budget ของ ${name}`} value={session.budget_usd} disabled={disabled} onChange={(budget_usd) => onChange({ budget_usd })} />
+      </td>
+      <td className="py-1.5 pr-3">
+        {local ? notOnOllama : <Switch aria-label={`อนุมัติอัตโนมัติของ ${name}`} checked={autoAccept} disabled={disabled} onCheckedChange={onAutoAccept} className="align-middle" />}
       </td>
       <td className="py-1.5">{children}</td>
     </tr>

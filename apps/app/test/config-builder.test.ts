@@ -5,7 +5,7 @@ import { ALWAYS_DENIED, ALWAYS_DENIED_TOOLS, CLAUDE_CODE_TOOLS, SessionConfig, S
 import type { AgentDefinition, AuthMode, SessionRole } from '@harness/shared';
 import { parseAgent } from '../src/agents/parse.ts';
 import { DEFAULT_AGENTS_DIR } from '../src/agents/seed.ts';
-import { CLAUDE_MD_MAX_CHARS, HARNESS_PROMPT, buildSessionConfig, buildSnapshot, unexpectedTools } from '../src/sessions/config-builder.ts';
+import { CLAUDE_MD_MAX_CHARS, HARNESS_PROMPT, buildSessionConfig, buildSnapshot, sessionMode, unexpectedTools } from '../src/sessions/config-builder.ts';
 import type { CurrentValues, SnapshotInput } from '../src/sessions/config-builder.ts';
 
 const GATEWAY = { url: 'http://app:3001', token: 'hst_1' };
@@ -186,6 +186,27 @@ describe('option rules', () => {
     expect(start(snapshot).thinking).toEqual(SUMMARIES);
     expect(start(snapshotOf({ ...seeded('coder'), model: 'ollama:qwen3:4b' }, 'main'))).not.toHaveProperty('thinking');
     expect(start({ ...snapshot, outputFormat: { type: 'json_schema', schema: {} } })).not.toHaveProperty('thinking');
+  });
+});
+
+describe('auto-accept', () => {
+  it('runs a Claude session in auto, whoever the agent is, and changes nothing else; off, the agent has its own mode', () => {
+    for (const name of ['coder', 'researcher', 'reviewer']) {
+      const agent = seeded(name);
+      const snapshot = snapshotOf(agent, 'main');
+      expect(snapshot.permissionMode).toBe(agent.permission_mode);
+      for (const authMode of ['subscription', 'api_key'] as const) {
+        const off = start(snapshot, { authMode });
+        expect(off.permissionMode).toBe(agent.permission_mode);
+        expect(start(snapshot, { authMode, autoAccept: true })).toEqual({ ...off, permissionMode: 'auto' });
+      }
+    }
+  });
+
+  it('never on Ollama', () => {
+    const snapshot = snapshotOf(seeded('local-helper'), 'worker');
+    expect(start(snapshot, { autoAccept: true }).permissionMode).toBe('dontAsk');
+    expect(sessionMode(snapshot, true)).toBe('dontAsk');
   });
 });
 

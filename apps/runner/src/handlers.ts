@@ -13,7 +13,7 @@ export type HandlerDeps = {
   claudeExecutable: () => string;
   env: NodeJS.ProcessEnv;
   checkLimits: (request: Parameters<typeof checkLimits>[1]) => ReturnType<typeof checkLimits>;
-  sessions: Pick<SessionService, 'start' | 'send' | 'interrupt' | 'close'>;
+  sessions: Pick<SessionService, 'start' | 'send' | 'interrupt' | 'close' | 'setPermissionMode'>;
 };
 
 const OK = { ok: true } as const;
@@ -44,4 +44,5 @@ export function registerHandlers(peer: RunnerPeer, deps: HandlerDeps): void {
     await deps.sessions.close(id);
     return OK;
   });
+  peer.handle('session.setPermissionMode', async ({ id, mode }) => ({ mode: await deps.sessions.setPermissionMode(id, mode) }));
 }

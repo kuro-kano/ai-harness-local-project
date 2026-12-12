@@ -64,7 +64,7 @@ function held<T>() {
 }
 
 describe('what the card shows', () => {
-  it('the sessions table: agent, model, effort, budget and start of each session; Ollama has no effort; a worker waits for another', async () => {
+  it('the sessions table: agent, model, effort, budget and start of each session; Ollama has no effort and no auto-accept; a worker waits for another', async () => {
     const plan: Plan = {
       ...asked(),
       mode: 'orchestrated',
@@ -78,7 +78,7 @@ describe('what the card shows', () => {
     const c = await card();
     expect(c.getByText(/v1 · budget รวม/)).toHaveTextContent('v1 · budget รวม $2.50');
     const table = within(c.getByRole('table', { name: 'Session ตามแผนนี้' }));
-    expect(table.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Session', 'Agent', 'Model', 'Effort', 'Budget', 'เริ่ม']);
+    expect(table.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Session', 'Agent', 'Model', 'Effort', 'Budget', 'อนุมัติอัตโนมัติ', 'เริ่ม']);
 
     const [, main, w1, w2] = table.getAllByRole('row').map((r) => within(r));
     expect(main!.getByRole('rowheader')).toHaveTextContent('main');
@@ -92,7 +92,11 @@ describe('what the card shows', () => {
     expect(w1!.getByRole('combobox', { name: 'การเริ่มของ w1' })).toHaveDisplayValue('เริ่มเอง');
     expect(w2!.getByRole('combobox', { name: 'Model ของ w2' })).toHaveDisplayValue('qwen3:8b');
     expect(w2!.queryByRole('combobox', { name: 'Effort ของ w2' })).not.toBeInTheDocument();
-    expect(w2!.getByText('ไม่ใช้กับ Ollama')).toBeInTheDocument();
+    expect(main!.getByRole('switch', { name: 'อนุมัติอัตโนมัติของ main' })).not.toBeChecked();
+    expect(w1!.getByRole('switch', { name: 'อนุมัติอัตโนมัติของ w1' })).not.toBeChecked();
+    // Neither an effort nor auto-accept.
+    expect(w2!.queryByRole('switch')).not.toBeInTheDocument();
+    expect(w2!.getAllByText('ไม่ใช้กับ Ollama')).toHaveLength(2);
     expect(w2!.getByRole('combobox', { name: 'การเริ่มของ w2' })).toHaveDisplayValue('รอฉันกด');
     expect(w2!.getByText('หลัง w1 ส่ง report')).toBeInTheDocument();
     // P2 plans have no workers: the checks say so.
@@ -223,7 +227,7 @@ describe('the edits, stored on app', () => {
       'PUT /plans/p1/edits': ({ body }: FakeRequest) => {
         n += 1;
         const { edited } = body as SavePlanEditsRequest;
-        return n === 1 ? first.promise : { edited, warnings: [] };
+        return n === 1 ? first.promise : { edited, autoAccept: [], warnings: [] };
       },
     });
     const title = (await card()).getByRole('textbox', { name: 'ชื่องาน' });
@@ -235,7 +239,7 @@ describe('the edits, stored on app', () => {
     expect(saves(writes)).toHaveLength(1);
     const other = { ...asked(), title: 'ชื่อจาก app' };
     detail.current = waiting(asked(), { edited: other });
-    await act(async () => first.release(Response.json({ edited: other, warnings: [] })));
+    await act(async () => first.release(Response.json({ edited: other, autoAccept: [], warnings: [] })));
     await refresh();
     expect(title).toHaveValue('ปรับ README ให้อ่านง่าย abcd');
     await waitFor(() => expect(saves(writes)).toHaveLength(2));
@@ -267,6 +271,47 @@ describe('the edits, stored on app', () => {
     await waitFor(() => expect(saves(writes)).toEqual([asked()]));
   });
 
+  it('auto-accept: saved like an edit but counted as none, kept over "ใช้แผนของ Planner", dropped when the session moves to Ollama', async () => {
+    const models = { planValidation: { ...taskDetail().planValidation, modelIds: ['claude-sonnet-5-5', 'ollama:qwen3:8b'] } };
+    const { user, writes } = openTask(waiting(asked(), {}, models));
+    const bodies = () => writes().map((w) => w.body as SavePlanEditsRequest);
+    const c = await card();
+    const toggle = () => c.queryByRole('switch', { name: 'อนุมัติอัตโนมัติของ main' });
+    await user.click(toggle()!);
+    expect(toggle()).toBeChecked();
+    expect(c.getByText('กำลังบันทึก…')).toBeInTheDocument();
+    await waitFor(() => expect(bodies()).toEqual([{ edited: asked(), autoAccept: ['main'] }]));
+    expect(c.queryByText(/แก้ในการ์ด/)).not.toBeInTheDocument();
+
+    await user.selectOptions(c.getByRole('combobox', { name: 'Effort ของ main' }), 'high');
+    expect(c.getByText(/แก้ในการ์ด 1 จุด/)).toBeInTheDocument();
+    await user.click(c.getByRole('button', { name: 'ใช้แผนของ Planner' }));
+    expect(toggle()).toBeChecked();
+
+    const model = c.getByRole('combobox', { name: 'Model ของ main' });
+    await user.selectOptions(model, 'ollama:qwen3:8b');
+    expect(toggle()).not.toBeInTheDocument();
+    await waitFor(() => expect(bodies().at(-1)).toMatchObject({ edited: { main: { model: 'ollama:qwen3:8b' } }, autoAccept: [] }));
+    // Back on Claude it has to be turned on again.
+    await user.selectOptions(model, 'claude-sonnet-5-5');
+    expect(toggle()).not.toBeChecked();
+  });
+
+  it('auto-accept: a reload shows what is stored, and Confirm waits for the save of a toggle', async () => {
+    const { user, writes } = openTask(waiting(asked(), { autoAccept: ['main'] }), { 'POST /plans/p1/approve': { sessionId: 's1' } });
+    const c = await card();
+    const toggle = c.getByRole('switch', { name: 'อนุมัติอัตโนมัติของ main' });
+    expect(toggle).toBeChecked();
+    expect(writes()).toEqual([]);
+    await user.click(toggle);
+    await user.click(c.getByRole('button', { name: /ยืนยันแผน/ }));
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()).toEqual([
+      { method: 'PUT', path: '/plans/p1/edits', body: { edited: asked(), autoAccept: [] } },
+      { method: 'POST', path: '/plans/p1/approve', body: {} },
+    ]);
+  });
+
   it('Confirm sends the save that waits first, then approves', async () => {
     const { user, writes, detail } = openTask(waiting(), {
       'POST /plans/p1/approve': () => {
@@ -279,7 +324,7 @@ describe('the edits, stored on app', () => {
     await user.click(c.getByRole('button', { name: /ยืนยันแผน/ }));
     expect(await screen.findByRole('region', { name: 'Transcript' })).toBeInTheDocument();
     expect(writes()).toEqual([
-      { method: 'PUT', path: '/plans/p1/edits', body: { edited: { ...asked(), main: { ...asked().main, effort: 'high' } } } },
+      { method: 'PUT', path: '/plans/p1/edits', body: { edited: { ...asked(), main: { ...asked().main, effort: 'high' } }, autoAccept: [] } },
       { method: 'POST', path: '/plans/p1/approve', body: {} },
     ]);
   });
@@ -322,7 +367,7 @@ describe('the edits, stored on app', () => {
     await user.type(box, 'เพิ่มตัวอย่างการติดตั้ง{Enter}');
     await waitFor(() => expect(box).toHaveValue(''));
     expect(writes()).toEqual([
-      { method: 'PUT', path: '/plans/p1/edits', body: { edited: { ...asked(), main: { ...asked().main, budget_usd: 1.75 } } } },
+      { method: 'PUT', path: '/plans/p1/edits', body: { edited: { ...asked(), main: { ...asked().main, budget_usd: 1.75 } }, autoAccept: [] } },
       { method: 'POST', path: '/plans/p1/revise', body: { feedback: 'เพิ่มตัวอย่างการติดตั้ง', answers: { 'แก้ไฟล์ไหนบ้าง': ['README และ docs/'] } } },
     ]);
     // App has them: picked no more.

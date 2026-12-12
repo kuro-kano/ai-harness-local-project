@@ -21,6 +21,7 @@ import type {
   CreateTaskRequest,
   CreateTaskResponse,
   Effort,
+  HarnessAutoAcceptEvent,
   PermissionCancelledParams,
   PermissionRequestParams,
   PermissionResult,
@@ -57,7 +58,7 @@ import type { SettingsService } from '../services/settings.ts';
 import type { UsageService } from '../services/usage.ts';
 import type { WorkspacesService } from '../services/workspaces.ts';
 import type { Calls } from './calls.ts';
-import { buildSessionConfig, buildSnapshot, sessionAuth, unexpectedTools } from './config-builder.ts';
+import { buildSessionConfig, buildSnapshot, sessionAuth, sessionMode, unexpectedTools } from './config-builder.ts';
 import { asSdkMessage, isRecord, storedMessage, turnOutcome } from './messages.ts';
 import type { SdkMessage } from './messages.ts';
 import { UsageTracker } from './usage-tracker.ts';
@@ -74,8 +75,10 @@ type Live = {
   halted: boolean;
   /** Tools it should not have, as last logged. */
   unexpectedTools: string;
+  /** The permission mode it last reported. Null before its first turn. */
+  mode: string | null;
 };
-const newLive = (auth: SessionAuth, limit: SessionLimit | null = null): Live => ({ auth, authFailed: false, tracker: new UsageTracker(), limit, halted: false, unexpectedTools: '' });
+const newLive = (auth: SessionAuth, limit: SessionLimit | null = null): Live => ({ auth, authFailed: false, tracker: new UsageTracker(), limit, halted: false, unexpectedTools: '', mode: null });
 type Prepared = { config: SessionConfig; snapshot: SessionConfigSnapshot; tokenHash: string | null };
 
 /** Statuses in which a session may be open in the runner after a reconnect. */
@@ -199,6 +202,8 @@ export class SessionManager implements SessionTraffic {
     /** The plan's model and effort; omitted on the skip path, which runs the agent as it is. */
     overrides?: { model: string; effort: Effort };
     budgetUsd: number;
+    /** The Plan card's toggle for this session. Ignored on Ollama. */
+    autoAccept?: boolean;
     /** The first message, also what Resume sends again when the start fails. */
     message: HarnessMessage;
     write: () => void;
@@ -223,7 +228,8 @@ export class SessionManager implements SessionTraffic {
       protocol: '',
       idleTimeoutMs: settings.get('sessions.idle_close_minutes') * 60_000,
     });
-    const prepared = this.#prepare({ id: sessionId, agent: start.agent.name, provider, sdkSessionId: null, configJson: snapshot });
+    const autoAccept = start.autoAccept === true && provider === 'anthropic';
+    const prepared = this.#prepare({ id: sessionId, agent: start.agent.name, provider, sdkSessionId: null, configJson: snapshot, autoAccept });
 
     db.transaction(() => {
       start.write();
@@ -238,11 +244,13 @@ export class SessionManager implements SessionTraffic {
           model,
           effort,
           status: 'running',
+          autoAccept,
           budgetUsd: start.budgetUsd,
           configJson: prepared.snapshot,
         })
         .run();
       events.store(sessionId, HARNESS_EVENT.message, start.message);
+      if (autoAccept) events.store(sessionId, HARNESS_EVENT.autoAccept, { enabled: true, refused: null } satisfies HarnessAutoAcceptEvent);
       this.#starting.add(sessionId);
     });
     hub.broadcast({ type: 'task.updated', taskId: start.taskId });
@@ -289,6 +297,30 @@ export class SessionManager implements SessionTraffic {
       const { status } = this.#row(sessionId);
       if (!ACTIVE_STATUSES.includes(status)) throw new HttpError(409, 'session_not_running', `The session is ${status}, so there is nothing to stop.`);
       await this.#halt(sessionId);
+    });
+  }
+
+  /**
+   * Auto-accept (DESIGN.md "อนุมัติอัตโนมัติ"): an open session changes its mode at once, also in the
+   * middle of a turn, and every later start uses what is stored. Only once Claude Code has taken the
+   * mode is it stored, so what the UI shows is what runs. A card that waits still waits.
+   */
+  async setAutoAccept(sessionId: string, enabled: boolean): Promise<void> {
+    this.#row(sessionId);
+    await this.#inOrder(sessionId, async () => {
+      const row = this.#row(sessionId);
+      if (row.provider !== 'anthropic') throw new HttpError(409, 'auto_accept_unavailable', 'A session on Ollama always asks: only Claude models have the check that auto-accept needs.');
+      if (row.autoAccept === enabled) return;
+      try {
+        await this.#applyMode(row, enabled);
+      } catch (error) {
+        if (isRpcError(error, RPC_ERROR.NOT_CONNECTED)) throw offline(409);
+        if (isRpcError(error, RPC_ERROR.MODE_REFUSED)) throw new HttpError(409, 'auto_accept_refused', messageOf(error));
+        // It may still take the mode later, with the switch showing off.
+        if (enabled) this.#applyMode(row, false).catch(() => {});
+        throw new HttpError(502, 'auto_accept_failed', messageOf(error));
+      }
+      this.#storeAutoAccept(row, { enabled, refused: null });
     });
   }
 
@@ -404,6 +436,7 @@ export class SessionManager implements SessionTraffic {
     // Progress for a spinner, several a second while the model thinks. Nothing reads it.
     if (message.type === 'system' && message.subtype === 'thinking_tokens') return;
     this.#deps.events.add(id, message.type, storedMessage(message));
+    if (message.type === 'system' && typeof message.permissionMode === 'string') this.#modeReported(id, live, message.permissionMode);
     if (message.type === 'system' && message.subtype === 'init') this.#turnStarted(id, live, message);
     else if (message.type === 'assistant' && message.error === 'authentication_failed') live.authFailed = true;
     else if (message.type === 'result') this.#turnEnded(id, live, message);
@@ -464,6 +497,31 @@ export class SessionManager implements SessionTraffic {
     const names = unexpected.join(', ');
     if (names && names !== live.unexpectedTools) this.#deps.log.warn({ session: id, agent, tools: unexpected }, 'session has tools that are not on its list');
     live.unexpectedTools = names;
+  }
+
+  /**
+   * Keeps the mode Claude Code reports (at the start of a turn and whenever it changes) in step with
+   * the stored one. It starts in `default` without a word when the model has no `auto`, a change can be
+   * lost with the connection, and one made during plan mode waits until the agent leaves it. When
+   * Claude Code refuses `auto`, auto-accept is turned off, so the UI never claims it.
+   */
+  #modeReported(id: string, live: Live, mode: string): void {
+    live.mode = mode;
+    if (modeFits(this.#row(id).autoAccept, mode)) return;
+    this.#inOrder(id, async () => {
+      const row = this.#row(id);
+      // It may be a change that was on its way, or the session has been opened again.
+      const now = this.#live.get(id)?.mode ?? null;
+      if (now === null || modeFits(row.autoAccept, now)) return;
+      try {
+        await this.#applyMode(row, row.autoAccept);
+      } catch (error) {
+        if (!row.autoAccept || !isRpcError(error, RPC_ERROR.MODE_REFUSED)) throw error;
+        this.#deps.log.warn({ err: error, session: id, model: row.model }, 'Claude Code refused auto mode, so auto-accept is off');
+        this.#storeAutoAccept(row, { enabled: false, refused: messageOf(error) });
+        await this.#applyMode(row, false);
+      }
+    }).catch((error: unknown) => this.#deps.log.warn({ err: error, session: id }, 'could not set the permission mode'));
   }
 
   #turnEnded(id: string, live: Live, message: SdkMessage): void {
@@ -657,7 +715,7 @@ export class SessionManager implements SessionTraffic {
    * Everything session.start needs. The snapshot says what the session is; auth, env, token,
    * rules and MCP definitions are worked out from current values. Changes nothing.
    */
-  #prepare(row: Pick<Row, 'id' | 'agent' | 'provider' | 'sdkSessionId' | 'configJson'>): Prepared {
+  #prepare(row: Pick<Row, 'id' | 'agent' | 'provider' | 'sdkSessionId' | 'configJson' | 'autoAccept'>): Prepared {
     const { config, settings, rules, mcp } = this.#deps;
     if (!row.configJson) throw new Error(`session ${row.id} has no config`);
     this.#requireAuth(row.provider);
@@ -669,6 +727,7 @@ export class SessionManager implements SessionTraffic {
       rules: rules.forAgent(row.agent),
       mcpServers: mcp.pick(row.configJson.mcp),
       autoCompactWindow: settings.get('sessions.auto_compact_window'),
+      autoAccept: row.autoAccept,
       ...(row.sdkSessionId && { resume: row.sdkSessionId }),
     });
     return { config: full, snapshot: { ...row.configJson, auth: full.auth }, tokenHash: token && sha256Hex(token) };
@@ -687,6 +746,30 @@ export class SessionManager implements SessionTraffic {
       throw error;
     }
     this.#live.set(id, newLive(config.auth));
+  }
+
+  /**
+   * Sets the mode of an open session. A closed one gets it from its next start, and one in plan mode
+   * when it leaves that (`#modeReported`): a change would end plan mode without asking about the plan.
+   */
+  async #applyMode({ id, configJson }: Row, autoAccept: boolean): Promise<void> {
+    const live = this.#live.get(id);
+    if (!configJson || !live || live.mode === 'plan') return;
+    const wanted = sessionMode(configJson, autoAccept);
+    try {
+      const { mode } = await this.#deps.runner.request('session.setPermissionMode', { id, mode: wanted });
+      if (mode !== null && (mode === 'auto') !== (wanted === 'auto')) throw new RpcError(RPC_ERROR.MODE_REFUSED, `Claude Code runs in ${mode} mode instead of ${wanted}`);
+      live.mode = mode ?? wanted;
+    } catch (error) {
+      // It closed a moment ago (idle timeout).
+      if (!isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE)) throw error;
+    }
+  }
+
+  #storeAutoAccept({ id, taskId }: Row, event: HarnessAutoAcceptEvent): void {
+    this.#deps.db.update(sessions).set({ autoAccept: event.enabled }).where(eq(sessions.id, id)).run();
+    this.#deps.events.add(id, HARNESS_EVENT.autoAccept, event);
+    this.#deps.hub.broadcast({ type: 'session.updated', taskId, sessionId: id });
   }
 
   async #halt(id: string): Promise<void> {
@@ -789,6 +872,8 @@ export class SessionManager implements SessionTraffic {
   }
 }
 
+/** Only `auto` is the user's to give. The agent's own modes may change by themselves, and plan mode asks before it ends. */
+const modeFits = (autoAccept: boolean, mode: string) => (autoAccept ? mode === 'auto' || mode === 'plan' : mode !== 'auto');
 const isRpcError = (error: unknown, code: number) => error instanceof RpcError && error.code === code;
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const offline = (status: 409 | 503) => new HttpError(status, 'runner_offline', 'The runner is not connected.');

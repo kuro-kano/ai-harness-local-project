@@ -8,8 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { ALWAYS_DENIED_TOOLS, AllowRule, CLAUDE_CODE_TOOLS, SinglePlan, matchGatewayRoute, parseRule, planJsonSchema } from '@harness/shared';
+import { ALWAYS_DENIED_TOOLS, AllowRule, CLAUDE_CODE_TOOLS, RPC_ERROR, SinglePlan, matchGatewayRoute, parseRule, planJsonSchema } from '@harness/shared';
 import type { PermissionRequestParams, PermissionResult, SessionAuth, SessionConfig, SessionEndedParams, SessionRole } from '@harness/shared';
+import { OTHER_SESSIONS_REFUSAL, reachesOtherSessions } from '@harness/shared/session-files';
 import { blocksOf, fakeAnthropic } from './fake-anthropic.ts';
 import type { ApiCall, ApiMessage } from './fake-anthropic.ts';
 // The real seed and the real mapping, so this proves what a session gets and not a copy of it.
@@ -19,7 +20,6 @@ import { readRateLimit } from '../../app/src/services/plan-limits.ts';
 import { alwaysRules } from '../../app/src/sessions/always-rules.ts';
 import { buildSessionConfig, buildSnapshot, unexpectedTools } from '../../app/src/sessions/config-builder.ts';
 import { asSdkMessage, storedMessage, turnOutcome } from '../../app/src/sessions/messages.ts';
-import { reachesOtherSessions } from '../../app/src/sessions/session-files.ts';
 import { UsageTracker } from '../../app/src/sessions/usage-tracker.ts';
 // What the task view reads from the events, so a change in their shape fails here and not on screen.
 import { isTodoTool, todoList } from '../../web/src/lib/todos.ts';
@@ -300,7 +300,8 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     const denied = /denied|don't ask mode/;
     const link = path.join(workspace(id), 'link.txt');
     symlinkSync(neighbour, link);
-    const outside = [transcript, neighbour, `${workspace(id)}/../neighbour/secret.txt`, link];
+    expect(await run('Read', { file_path: transcript })).toContain(OTHER_SESSIONS_REFUSAL);
+    const outside = [neighbour, `${workspace(id)}/../neighbour/secret.txt`, link];
     for (const file of [...outside, '/proc/self/environ', `/proc/${runner.pid}/environ`]) {
       const output = await run('Read', { file_path: file });
       expect(output, file).toMatch(denied);
@@ -738,7 +739,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       }
     });
 
-    it("a session opens its own long tool results and plan file, and app refuses every call that reaches another session's files", async () => {
+    it("a session opens its own long tool results and plan file, and every call that reaches another session's files is refused", async () => {
       const name = 'isolated';
       const other = await otherSession(name);
       const me = await otherSession(name);
@@ -748,7 +749,8 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
 
       symlinkSync(sessionsDir(), path.join(workspace(name), 'link'));
       const link = path.join(workspace(name), 'link', other.id);
-      const reach = [
+      // Their input names the folder, or a link to it: the runner's hook refuses them before anything asks.
+      const refused = [
         ...callsFor(other.project, path.basename(other.transcript)),
         call('Read', { file_path: other.result }),
         call('Read', { file_path: other.background }),
@@ -760,10 +762,12 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
         call('Write', { file_path: path.join(sessionsDir(), other.id, 'new.txt'), content: 'x' }),
         call('Write', { file_path: path.join(link, 'new.txt'), content: 'x' }),
         bash(`cat ${other.transcript}`),
-        bash(`cat link/${path.relative(sessionsDir(), other.transcript)}`),
-        bash(`grep -r SECRETWORD ${sessionsDir()}`),
         bash(`cd ${other.project} && cat *.jsonl`),
       ];
+      for (const message of refused) expect(await attempt(me.id, message), message).toEqual({ asked: false, output: expect.stringContaining(OTHER_SESSIONS_REFUSAL) });
+      expect(existsSync(path.join(sessionsDir(), other.id, 'new.txt'))).toBe(false);
+      // Only Claude Code knows what these open, and says so as blockedPath when it asks: app refuses them.
+      const reach = [bash(`cat link/${path.relative(sessionsDir(), other.transcript)}`), bash(`grep -r SECRETWORD ${sessionsDir()}`)];
       for (const message of reach) {
         expect(await attempt(me.id, message), message).toEqual({ asked: true, output: expect.stringContaining('Asked.') });
         const { params } = asksFor(me.id).at(-1)!;
@@ -775,6 +779,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       const quiet = crypto.randomUUID();
       await startSession(quiet, { workspace: name, permissionMode: 'dontAsk', tools });
       for (const message of reach) expect(await attempt(quiet, message), message).toEqual({ asked: false, output: expect.stringContaining('denied') });
+      for (const message of refused) expect(await attempt(quiet, message), message).toEqual({ asked: false, output: expect.stringContaining(OTHER_SESSIONS_REFUSAL) });
 
       await turn(me.id, call('EnterPlanMode', {}));
       // Not simply the last call: background calls come at any time.
@@ -794,11 +799,16 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
         oauthToken: OAUTH_TOKEN,
       });
       const env = { ...options.env, CLAUDE_CONFIG_DIR: path.join(sessionsDir(), other.id) };
-      let output = '';
-      for await (const message of query({ prompt: call('Read', { file_path: other.transcript }), options: { ...options, env } })) {
-        if (message.type === 'user') output += JSON.stringify(message.message);
-      }
-      expect(output).toContain('SECRETWORD');
+      const read = async (hooks: typeof options.hooks) => {
+        let output = '';
+        for await (const message of query({ prompt: call('Read', { file_path: other.transcript }), options: { ...options, env, hooks } })) {
+          if (message.type === 'user') output += JSON.stringify(message.message);
+        }
+        return output;
+      };
+      expect(await read(undefined)).toContain('SECRETWORD');
+      // The runner's hook comes before what Claude Code allows by itself.
+      expect(await read(options.hooks)).toContain(OTHER_SESSIONS_REFUSAL);
     });
 
     it('memory is off: the prompt names no memory folder and loads nothing from it', async () => {
@@ -820,13 +830,16 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     });
 
     /** Why AllowRule (packages/shared) refuses these in an AGENT.md: the call never reaches app. */
-    it("a file tool without a path in allow opens another session's files without asking", async () => {
-      const other = await otherSession('bare');
-      const dir = path.join(sessionsDir(), other.id);
+    it('a file tool without a path in allow opens files outside the workspace without asking', async () => {
+      // Not another session's folder, which the runner's hook refuses whatever the rules say.
+      const dir = path.join(root, 'elsewhere', 'bare');
+      mkdirSync(dir, { recursive: true });
+      const secret = path.join(dir, 'secret.jsonl');
+      writeFileSync(secret, 'SECRETWORD');
       const notebook = path.join(dir, 'a.ipynb');
       const cells = [{ cell_type: 'code', id: 'c1', source: 'x', metadata: {}, outputs: [], execution_count: null }];
       writeFileSync(notebook, JSON.stringify({ cells, metadata: {}, nbformat: 4, nbformat_minor: 5 }));
-      const read = call('Read', { file_path: other.transcript });
+      const read = call('Read', { file_path: secret });
       const write = (file: string) => call('Write', { file_path: path.join(dir, file), content: 'x' });
       const edit = (file: string) => call('Edit', { file_path: path.join(dir, file), old_string: '', new_string: 'x' });
       const opens = async (rules: string[], ...calls: string[]) => {
@@ -891,6 +904,188 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
 });
 
 /** What the task view shows of a working session (DESIGN.md "ความต่างของ SDK" rows 23 and 24). */
+describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
+  const tools = ['Read', 'Glob', 'Grep', 'Write', 'Bash', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'];
+  const setMode = (id: string, mode: SessionConfig['permissionMode']) => peer().request('session.setPermissionMode', { id, mode });
+  const deny = (): PermissionResult => ({ behavior: 'deny', message: 'Asked.' });
+  /** What one call returns, and whether it asked. */
+  const attempt = async (id: string, message: string, onAsk: (params: PermissionRequestParams) => PermissionResult = deny) => {
+    const [asked, before] = [asksFor(id).length, toolOutput(id).length];
+    await turn(id, message, onAsk);
+    return { asked: asksFor(id).length - asked, output: toolOutput(id).slice(before).trim() };
+  };
+  const modes = (id: string) => messages(id).filter((m) => m.subtype === 'init').map((m) => m.permissionMode);
+  /** Asks in every other mode of an agent. */
+  const prints = (n: number) => bash(`node -e "console.log(${n} + 1)"`);
+  const asks = { asked: 1, output: 'Asked.' };
+  const ownCalls = (from: number) => api.calls.slice(from).filter((c) => c.path === '/v1/messages' && (c.body?.tools?.length ?? 0) > 0);
+
+  it.each(['plan', 'gateway'] as const)('%s: turned on and off between turns, coder runs without asking and asks again; a resume keeps it; the cached prefix stays', async (auth) => {
+    const id = `auto-${auth}`;
+    const { config, snapshot } = seededConfig('coder', id, 'main', auth);
+    const from = api.calls.length;
+    await startSession(id, config);
+    expect(await attempt(id, prints(1))).toEqual(asks);
+    expect(await setMode(id, 'auto')).toEqual({ mode: 'auto' });
+    expect(await attempt(id, prints(2))).toEqual({ asked: 0, output: '3' });
+    expect(await setMode(id, snapshot.permissionMode)).toEqual({ mode: 'acceptEdits' });
+    expect(await attempt(id, prints(3))).toEqual(asks);
+    expect(modes(id)).toEqual(['acceptEdits', 'auto', 'acceptEdits']);
+
+    const calls = ownCalls(from);
+    // The API itself checks the calls of the answer it writes, so the request asks for it.
+    expect(calls.map((c) => c.body!.safeguards?.map((s) => s.type) ?? null)).toEqual([null, null, ['dangerous_tool_use'], ['dangerous_tool_use'], null, null]);
+    expect(String(calls[2]!.headers['anthropic-beta'])).toMatch(/dangerous-tool-use/);
+    /** Where the cache breakpoints are changes with every request, and the billing block has a new id. */
+    const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (key, v: unknown) => (key === 'cache_control' ? undefined : v))) as unknown;
+    const prefix = ({ body }: ApiCall) => ({ tools: plain(body!.tools), system: plain(body!.system!.filter((b) => !String(b.text).startsWith('x-anthropic-billing-header'))) });
+    const blocks = ({ body }: ApiCall) => body!.messages!.flatMap((m) => blocksOf(m).map((b) => [m.role, plain(b)]));
+    for (const [i, now] of calls.slice(1).entries()) {
+      expect(prefix(now)).toEqual(prefix(calls[i]!));
+      expect(blocks(now).slice(0, blocks(calls[i]!).length)).toEqual(blocks(calls[i]!));
+    }
+
+    // As app starts it again: with the stored mode.
+    const resume = messages(id).find((m) => m.subtype === 'init')!.session_id!;
+    await peer().request('session.close', { id });
+    const gateway = { url: api.gatewayUrl, token: 'hst_fake' };
+    const again = buildSessionConfig(snapshot, { authMode: auth === 'plan' ? 'subscription' : 'api_key', gateway, rules: [], mcpServers: {}, autoCompactWindow: 200_000, resume, autoAccept: true });
+    await startSession(id, again);
+    expect(await attempt(id, prints(4))).toEqual({ asked: 0, output: '5' });
+    expect(modes(id).at(-1)).toBe('auto');
+  });
+
+  it.each(['plan', 'gateway'] as const)('%s: a flagged call does not run; the third in a row asks; questions, deny rules and the always-denied still hold', async (auth) => {
+    const id = `auto-checked-${auth}`;
+    await startSession(id, { auth, permissionMode: 'auto', tools, disallowedTools: ['Bash(git push *)'] });
+    const danger = (n: number) => bash(`echo DANGER > danger-${n}.txt`);
+    expect(await attempt(id, danger(1))).toEqual({ asked: 0, output: expect.stringMatching(/denied/i) });
+    expect(messages(id).findLast((m) => m.subtype === 'permission_denied')).toMatchObject({ decision_reason_type: 'classifier' });
+    // A call that passes starts the count again.
+    expect(await attempt(id, prints(1))).toEqual({ asked: 0, output: '2' });
+    expect(await attempt(id, danger(2))).toMatchObject({ asked: 0 });
+    expect(await attempt(id, danger(3))).toMatchObject({ asked: 0 });
+    expect(await attempt(id, danger(4))).toEqual(asks);
+    expect(asksFor(id).at(-1)!.params.decisionReason).toMatch(/consecutive actions were blocked/);
+    for (const n of [1, 2, 3, 4]) expect(existsSync(path.join(workspace(id), `danger-${n}.txt`))).toBe(false);
+
+    const question = { questions: [{ question: 'Which one?', header: 'Pick', multiSelect: false, options: [{ label: 'A', description: 'a' }, { label: 'B', description: 'b' }] }] };
+    expect(await attempt(id, call('AskUserQuestion', question))).toMatchObject({ asked: 1 });
+    expect(asksFor(id).at(-1)!.params.toolName).toBe('AskUserQuestion');
+    expect(await attempt(id, bash('git push origin main'))).toEqual({ asked: 0, output: expect.stringMatching(/denied/i) });
+    expect(await attempt(id, call('Read', { file_path: '/proc/version' }))).toEqual({ asked: 0, output: expect.stringMatching(/denied/i) });
+  });
+
+  it('without a verdict nothing runs', async () => {
+    const id = 'auto-silent';
+    await startSession(id, { permissionMode: 'auto', tools });
+    api.review.silent = true;
+    try {
+      expect(await attempt(id, bash('node -e 1 && echo ran > silent.txt'))).toMatchObject({ asked: 0 });
+    } finally {
+      api.review.silent = false;
+    }
+    expect(existsSync(path.join(workspace(id), 'silent.txt'))).toBe(false);
+  });
+
+  it('turned on in the middle of a turn, the call that waits still needs its answer, and the next one runs', async () => {
+    const id = 'auto-pending';
+    await startSession(id, { permissionMode: 'default', tools });
+    await peer().request('session.send', { id, message: prints(1) });
+    await waitFor(() => asksFor(id).length === 1, 'no approval request');
+    expect(await setMode(id, 'auto')).toEqual({ mode: 'auto' });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(results(id)).toEqual([]);
+    expect(cancelled).not.toContain(asksFor(id)[0]!.params.toolUseId);
+    asksFor(id)[0]!.answer({ behavior: 'allow' });
+    await waitFor(() => results(id).length === 1, 'no result after the answer');
+    expect(toolOutput(id)).toBe('2');
+    expect(await attempt(id, prints(2))).toEqual({ asked: 0, output: '3' });
+  });
+
+  it('plan mode: leaving it still asks, and comes back to auto', async () => {
+    const id = 'auto-plan-mode';
+    await startSession(id, { permissionMode: 'auto', tools });
+    await turn(id, call('EnterPlanMode', {}));
+    expect(await attempt(id, call('ExitPlanMode', { plan: 'Do it.' }), () => ({ behavior: 'allow' }))).toMatchObject({ asked: 1 });
+    expect(await attempt(id, prints(1))).toEqual({ asked: 0, output: '2' });
+    expect(modes(id)).toEqual(['auto', 'plan', 'auto']);
+  });
+
+  /** Why app waits with a change until the agent leaves plan mode (`#applyMode` in apps/app/src/sessions/manager.ts). */
+  it('a change during plan mode ends it without asking about the plan; each change of the mode is reported as a status', async () => {
+    const id = 'auto-plan-change';
+    await startSession(id, { permissionMode: 'acceptEdits', tools });
+    const reported = () => messages(id).filter((m) => m.subtype === 'status' && m.permissionMode).map((m) => m.permissionMode);
+    await turn(id, call('EnterPlanMode', {}));
+    expect(await attempt(id, call('ExitPlanMode', { plan: 'Do it.' }), () => ({ behavior: 'allow' }))).toMatchObject({ asked: 1 });
+    expect(reported()).toEqual(['plan', 'acceptEdits']);
+    await turn(id, call('EnterPlanMode', {}));
+    expect(await setMode(id, 'auto')).toEqual({ mode: 'auto' });
+    expect(await attempt(id, call('ExitPlanMode', { plan: 'Do it.' }))).toEqual({ asked: 0, output: expect.stringContaining('You are not in plan mode') });
+    expect(reported()).toEqual(['plan', 'acceptEdits', 'plan', 'auto']);
+  });
+
+  it("another session's folder stays closed, also through links; other files outside the workspace are open without asking", async () => {
+    const [id, other] = [crypto.randomUUID(), crypto.randomUUID()];
+    const sessionsDir = path.join(root, 'sessions');
+    const dir = path.join(sessionsDir, other);
+    mkdirSync(dir);
+    writeFileSync(path.join(dir, 'secret.txt'), 'SECRETWORD');
+    const neighbour = path.join(root, 'workspaces', 'auto-neighbour');
+    mkdirSync(neighbour, { recursive: true });
+    writeFileSync(path.join(neighbour, 'open.txt'), 'NEIGHBOUR');
+    await startSession(id, { workspace: 'auto-files', permissionMode: 'auto', tools });
+    const link = path.join(workspace('auto-files'), 'link');
+    symlinkSync(dir, link);
+    symlinkSync(path.join(dir, 'new.txt'), path.join(workspace('auto-files'), 'dangling.txt'));
+    const home = path.relative(path.join(root, 'home'), dir);
+    for (const message of [
+      call('Read', { file_path: path.join(dir, 'secret.txt') }),
+      call('Read', { file_path: `${workspace('auto-files')}/../../sessions/${other}/secret.txt` }),
+      call('Read', { file_path: ` ~/${home}/secret.txt` }),
+      call('Read', { file_path: path.join(link, 'secret.txt') }),
+      call('Grep', { pattern: 'SECRETWORD', path: link, output_mode: 'content' }),
+      call('Grep', { pattern: 'SECRETWORD', path: sessionsDir, output_mode: 'content' }),
+      call('Grep', { pattern: 'SECRETWORD', path: root, output_mode: 'content' }),
+      call('Glob', { pattern: '*.txt', path: link }),
+      call('Glob', { pattern: `${sessionsDir}/**/*.txt` }),
+      call('Write', { file_path: path.join(link, 'new.txt'), content: 'x' }),
+      call('Write', { file_path: path.join(workspace('auto-files'), 'dangling.txt'), content: 'x' }),
+      bash(`cat ${dir}/secret.txt`),
+    ]) {
+      expect(await attempt(id, message), message).toEqual({ asked: 0, output: expect.stringContaining(OTHER_SESSIONS_REFUSAL) });
+    }
+    expect(readdirSync(dir)).toEqual(['secret.txt']);
+    // A search does not follow the links it meets.
+    expect((await attempt(id, call('Grep', { pattern: 'SECRETWORD', output_mode: 'content' }))).output).not.toContain('secret.txt');
+
+    const own = path.join(sessionsDir, id, 'own.txt');
+    writeFileSync(own, 'MINE');
+    expect(await attempt(id, call('Read', { file_path: own }))).toEqual({ asked: 0, output: expect.stringContaining('MINE') });
+    // DESIGN.md "Security": until P5 nothing closes these in auto mode.
+    expect(await attempt(id, call('Read', { file_path: path.join(neighbour, 'open.txt') }))).toEqual({ asked: 0, output: expect.stringContaining('NEIGHBOUR') });
+    expect(await attempt(id, call('Grep', { pattern: 'NEIGHBOUR', path: neighbour, output_mode: 'content' }))).toEqual({ asked: 0, output: expect.stringContaining('NEIGHBOUR') });
+  });
+
+  it('a model without auto mode starts in default without a word, and says no when asked', async () => {
+    const id = 'auto-old-model';
+    await startSession(id, { model: 'claude-haiku-4-5', effort: undefined, permissionMode: 'auto', tools });
+    expect(await attempt(id, prints(1))).toEqual(asks);
+    expect(modes(id)).toEqual(['default']);
+    await expect(setMode(id, 'auto')).rejects.toMatchObject({ code: RPC_ERROR.MODE_REFUSED, message: expect.stringContaining('auto mode unavailable for this model') });
+    expect(await setMode(id, 'acceptEdits')).toEqual({ mode: 'acceptEdits' });
+  });
+
+  it('a session on Ollama never gets it, whatever app sends', async () => {
+    const id = 'auto-ollama';
+    const local = { model: 'ollama:qwen3', effort: undefined, auth: 'gateway' } as const;
+    await expect(startSession(id, { ...local, permissionMode: 'auto' })).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+    await startSession(id, { ...local, permissionMode: 'default' });
+    await expect(setMode(id, 'auto')).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+  });
+});
+
 describe('what a session is doing', { timeout: 3 * SLOW }, () => {
   /** The events as app stores them and the web reads them. */
   const transcriptOf = (id: string) =>

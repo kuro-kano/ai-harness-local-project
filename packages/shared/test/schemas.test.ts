@@ -4,6 +4,7 @@ import {
   AgentFrontmatter,
   DEFAULT_SESSION_BUDGET_USD,
   ModelsFile,
+  PermissionMode,
   PlannerState,
   SETTINGS_DEFAULTS,
   SessionConfig,
@@ -133,6 +134,14 @@ describe('SessionConfig', () => {
   it('uses the SDK option names', () => {
     expect(SessionConfig.parse(config)).toEqual(config);
     expect(SessionConfig.safeParse({ ...config, permissionMode: 'bypassPermissions' }).success).toBe(false);
+  });
+
+  it('a session may run in auto, but neither an agent nor the stored snapshot names it', () => {
+    expect(SessionConfig.parse({ ...config, permissionMode: 'auto' }).permissionMode).toBe('auto');
+    for (const mode of ['auto', 'bypassPermissions', 'plan']) expect(PermissionMode.safeParse(mode).success, mode).toBe(false);
+    const { env: _env, mcpServers: _servers, ...rest } = config;
+    expect(SessionConfigSnapshot.parse({ ...rest, mcp: [] }).permissionMode).toBe('acceptEdits');
+    expect(SessionConfigSnapshot.safeParse({ ...rest, mcp: [], permissionMode: 'auto' }).success).toBe(false);
   });
 
   it('takes tools by name only: neither the preset nor "default", which is the preset too', () => {
