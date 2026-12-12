@@ -107,6 +107,11 @@ export const SessionConfig = z.strictObject({
   model: z.string().min(1),
   /** Omitted for ollama sessions. */
   effort: Effort.optional(),
+  /**
+   * How much of its thinking the session sends back. The 5.5 models send empty text unless asked for
+   * summaries; what is billed is the same (DESIGN.md "ความต่างของ SDK" row 23).
+   */
+  thinking: z.strictObject({ type: z.literal('adaptive'), display: z.enum(['summarized', 'omitted']) }).optional(),
   /** Always by name, never the SDK's preset. */
   tools: z.array(ToolName),
   // Checked on both ends of the runner channel: a rule that would split apart never starts a session.
@@ -136,9 +141,10 @@ export type SessionConfig = z.infer<typeof SessionConfig>;
  * sessions.config_json: the config a session started with, so a resume keeps its options
  * after an AGENT.md edit. It never holds secrets: no env, and MCP servers by name only,
  * because their definitions in config/mcp.json can carry tokens. `auth` records the last
- * start; a resume always works it out again from the current setting.
+ * start; a resume always works it out again from the current setting. `thinking` is worked out
+ * on every start too.
  */
-export const SessionConfigSnapshot = SessionConfig.omit({ resume: true, env: true, mcpServers: true }).extend({
+export const SessionConfigSnapshot = SessionConfig.omit({ resume: true, env: true, mcpServers: true, thinking: true }).extend({
   mcp: z.array(z.string().min(1)),
 });
 export type SessionConfigSnapshot = z.infer<typeof SessionConfigSnapshot>;

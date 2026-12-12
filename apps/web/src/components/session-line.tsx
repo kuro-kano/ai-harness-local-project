@@ -4,6 +4,7 @@ import type { Lamp as LampKind, PlannerState, SessionDto, TaskDetail } from '@ha
 import { plannerErrorText } from '@/lib/error-text.ts';
 import { modelLabel } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
+import { useActivity } from '@/stores/transcripts.ts';
 import { Lamp } from './lamp.tsx';
 
 export const PLANNER_NODE = 'planner';
@@ -48,12 +49,15 @@ function plannerState(detail: TaskDetail): { lamp: LampKind; text: string } {
 function Node({
   label,
   sub,
+  activity = false,
   lamp,
   selected,
   onSelect,
 }: {
   label: ReactNode;
   sub: string;
+  /** `sub` changes while the session works, so its width does not follow it. */
+  activity?: boolean;
   lamp: LampKind;
   selected: boolean;
   onSelect: () => void;
@@ -73,9 +77,33 @@ function Node({
       <Lamp lamp={lamp} />
       <span className="flex flex-col leading-[1.45]">
         <span>{label}</span>
-        <span className="text-small text-muted">{sub}</span>
+        <span className={cn('text-small text-muted', activity && 'w-60 truncate')} title={activity ? sub : undefined}>
+          {sub}
+        </span>
       </span>
     </button>
+  );
+}
+
+/** A session's node: what it does while it works, else its status. */
+function SessionNode({ session: s, name, selected, onSelect }: { session: SessionDto; name: string; selected: boolean; onSelect: (id: string) => void }) {
+  // Also while it waits for an answer, so that its history is not read again after each card.
+  const activity = useActivity(s.status === 'running' || s.status === 'waiting' ? s.id : undefined);
+  const model = `${modelLabel(s.model)}${s.effort ? `, effort ${s.effort}` : ''}`;
+  const doing = s.status === 'running' ? activity : '';
+  return (
+    <Node
+      label={
+        <>
+          <strong>{name}</strong> {s.agent}
+        </>
+      }
+      sub={doing || (s.status === 'queued' || s.status === 'running' ? model : SESSION_STATUS_TEXT[s.status])}
+      activity={doing !== ''}
+      lamp={sessionLamp(s.status)}
+      selected={selected}
+      onSelect={() => onSelect(s.id)}
+    />
   );
 }
 
@@ -96,20 +124,7 @@ export function SessionLine({
   const workers = detail.sessions.filter((s) => s.role === 'worker');
   const planner = plannerState(detail);
 
-  const sessionNode = (s: SessionDto, name: string) => (
-    <Node
-      key={s.id}
-      label={
-        <>
-          <strong>{name}</strong> {s.agent}
-        </>
-      }
-      sub={s.status === 'queued' || s.status === 'running' ? `${modelLabel(s.model)}${s.effort ? `, effort ${s.effort}` : ''}` : SESSION_STATUS_TEXT[s.status]}
-      lamp={sessionLamp(s.status)}
-      selected={selected === s.id}
-      onSelect={() => onSelect(s.id)}
-    />
-  );
+  const sessionNode = (s: SessionDto, name: string) => <SessionNode key={s.id} session={s} name={name} selected={selected === s.id} onSelect={onSelect} />;
 
   return (
     <section aria-label="Session ของงานนี้" className="overflow-x-auto border-b border-hair px-8 pt-1 pb-5">

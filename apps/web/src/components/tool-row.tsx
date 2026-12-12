@@ -1,6 +1,6 @@
 import { ChevronRight } from 'lucide-react';
 import { createElement, memo, useId, useState } from 'react';
-import { changeOf, outcomeText, toolArg, toolIcon } from '@/lib/tools.ts';
+import { changeOf, outcomeText, toolArg, toolDescription, toolIcon } from '@/lib/tools.ts';
 import type { ToolItem } from '@/lib/transcript.ts';
 import { cn } from '@/lib/utils.ts';
 import { ChangeView } from './change-view.tsx';
@@ -13,6 +13,8 @@ import { Lamp } from './lamp.tsx';
 export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { item: ToolItem; waiting: boolean; working: boolean; cwd: string }) {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const description = toolDescription(item.name, item.input);
+  const arg = toolArg(item.name, item.input, cwd);
   const outcome = outcomeText(item);
   const failed = item.result?.isError === true && outcome !== 'ไม่อนุญาต' && !item.notRun;
   const status = waiting ? 'รอคุณ' : outcome || (!item.result && working ? 'กำลังรัน…' : '');
@@ -33,7 +35,17 @@ export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { 
             {item.name}
           </span>
         </span>
-        <code className="min-w-0 truncate font-mono text-ink">{toolArg(item.name, item.input, cwd)}</code>
+        {description ? (
+          <>
+            <span className="min-w-0 truncate text-ink" title={description}>
+              {description}
+            </span>
+            {/* Gives way first; the whole command is in the open row. */}
+            <code className="min-w-0 shrink-[99] truncate font-mono text-muted">{arg}</code>
+          </>
+        ) : (
+          <code className="min-w-0 truncate font-mono text-ink">{arg}</code>
+        )}
         <span className="ml-auto max-w-[45%] flex-none truncate pl-3">
           {failed ? <span className="sr-only">ผิดพลาด: </span> : null}
           {status}

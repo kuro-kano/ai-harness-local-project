@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { SessionEventsResponse } from '@harness/shared';
 import type { SessionEventDto } from '@harness/shared';
+import { currentActivity } from '@/lib/activity.ts';
 import { api } from '@/lib/api.ts';
 import { EMPTY_TRANSCRIPT, applyDelta, applyEvents } from '@/lib/transcript.ts';
 import type { Transcript } from '@/lib/transcript.ts';
@@ -10,6 +11,8 @@ export type OpenTranscript = { transcript: Transcript; loading: boolean; error: 
 
 type Feed = {
   id: string;
+  /** How many components read it: the transcript on screen and the session line share one. */
+  readers: number;
   /** Live events that wait for the history in front of them. */
   waiting: SessionEventDto[];
   fetching: boolean;
@@ -85,12 +88,17 @@ export const transcripts = {
     if (feed) void catchUp(feed);
   },
   open(sessionId: string): () => void {
-    const feed: Feed = { id: sessionId, waiting: [], fetching: false, again: false };
-    feeds.set(sessionId, feed);
-    useStore.setState({ [sessionId]: { transcript: EMPTY_TRANSCRIPT, loading: true, error: null } });
-    void catchUp(feed);
+    let feed = feeds.get(sessionId);
+    if (!feed) {
+      feed = { id: sessionId, readers: 0, waiting: [], fetching: false, again: false };
+      feeds.set(sessionId, feed);
+      useStore.setState({ [sessionId]: { transcript: EMPTY_TRANSCRIPT, loading: true, error: null } });
+      void catchUp(feed);
+    }
+    const opened = feed;
+    opened.readers++;
     return () => {
-      if (feeds.get(sessionId) !== feed) return;
+      if (--opened.readers > 0) return;
       feeds.delete(sessionId);
       useStore.setState(({ [sessionId]: _closed, ...rest }) => rest, true);
     };
@@ -98,6 +106,13 @@ export const transcripts = {
 };
 
 const NOT_OPEN: OpenTranscript = { transcript: EMPTY_TRANSCRIPT, loading: true, error: null };
+
+/** What a working session does now (lib/activity.ts), kept up to date while the component is mounted. */
+export function useActivity(sessionId: string | undefined): string {
+  useEffect(() => (sessionId ? transcripts.open(sessionId) : undefined), [sessionId]);
+  // A string, so the session line is not drawn again for every delta.
+  return useStore((all) => (sessionId && all[sessionId] ? currentActivity(all[sessionId].transcript) : ''));
+}
 
 /** The transcript of the session on screen, kept up to date while the component is mounted. */
 export function useTranscript(sessionId: string | undefined): OpenTranscript {

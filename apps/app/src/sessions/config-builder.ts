@@ -135,6 +135,9 @@ export function buildSessionConfig(snapshot: SessionConfigSnapshot, current: Cur
   return {
     ...options,
     auth,
+    // For the transcript, so not for the Planner, whose messages are not stored. A request setting:
+    // tools, system prompt and messages stay as they were, and with them the cached prefix.
+    ...(!isOllama(snapshot.model) && !snapshot.outputFormat && { thinking: { type: 'adaptive', display: 'summarized' } as const }),
     allowedTools: allowed([...snapshot.allowedTools, ...rules('allow')]),
     disallowedTools: unique([...snapshot.disallowedTools, ...rules('deny')]),
     mcpServers: current.mcpServers,

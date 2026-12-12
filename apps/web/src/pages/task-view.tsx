@@ -110,9 +110,9 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
           ) : null}
           <CardTray detail={detail} />
           {session ? (
-            <div className="flex flex-col">
-              <SessionStrip key={session.id} session={session} transcript={open.transcript} asks={detail.pendingApprovals.some((c) => c.sessionId === session.id && c.kind !== 'budget')} />
-              <Composer key={session.id} session={session} />
+            <div key={session.id} className="flex flex-col">
+              <SessionStrip session={session} transcript={open.transcript} asks={detail.pendingApprovals.some((c) => c.sessionId === session.id && c.kind !== 'budget')} />
+              <Composer session={session} />
             </div>
           ) : detail.planner.state !== 'skipped' ? (
             <div className="flex flex-col">

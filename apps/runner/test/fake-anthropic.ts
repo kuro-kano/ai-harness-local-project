@@ -40,7 +40,8 @@ const ANTHROPIC_HOST = 'api.anthropic.com';
  * A user message `CALL {"name":…,"input":…}` makes the "model" say something and call that tool once; after the
  * tool's result, and for anything else, it answers with text. Structured output (the Planner) works
  * the same way: Claude Code offers a StructuredOutput tool, so `CALL {"name":"StructuredOutput",
- * "input":<plan>}` answers through it. `FAIL <status> <message>` makes the API call fail, until a
+ * "input":<plan>}` answers through it. `THINK <text>` puts a thinking block in front of the answer,
+ * with the text only when the request asks for summaries, as the 5.5 models do. `FAIL <status> <message>` makes the API call fail, until a
  * message `WORK`. `plan` sets the rate limit headers of plan sessions, and
  * whether their calls are refused.
  */
@@ -151,7 +152,7 @@ let nextId = 0;
 
 function sendMessage(res: ServerResponse, body: NonNullable<ApiCall['body']>): void {
   const id = `msg_${++nextId}`;
-  const blocks = nextBlocks(body);
+  const blocks = [...thinkingBlocks(body), ...nextBlocks(body)];
   const stopReason = blocks.at(-1)!.type === 'tool_use' ? 'tool_use' : 'end_turn';
   const message = { id, type: 'message', role: 'assistant', model: body.model, stop_sequence: null };
   const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
@@ -159,8 +160,16 @@ function sendMessage(res: ServerResponse, body: NonNullable<ApiCall['body']>): v
 
   const events = [
     { type: 'message_start', message: { ...message, content: [], stop_reason: null, usage: { ...usage, output_tokens: 1 } } },
-    ...blocks.flatMap((block, index) => {
+    ...blocks.flatMap((block, index): Block[] => {
       const isTool = block.type === 'tool_use';
+      if (block.type === 'thinking') {
+        return [
+          { type: 'content_block_start', index, content_block: { type: 'thinking', thinking: '', signature: '' } },
+          { type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking: block.thinking } },
+          { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: block.signature } },
+          { type: 'content_block_stop', index },
+        ];
+      }
       return [
         { type: 'content_block_start', index, content_block: isTool ? { ...block, input: {} } : { type: 'text', text: '' } },
         {
@@ -176,6 +185,14 @@ function sendMessage(res: ServerResponse, body: NonNullable<ApiCall['body']>): v
   ];
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   res.end(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''));
+}
+
+function thinkingBlocks(body: NonNullable<ApiCall['body']>): Block[] {
+  const texts = blocksOf(body.messages?.findLast((m) => m.role === 'user')).map((b) => (typeof b.text === 'string' ? b.text : ''));
+  const text = /^THINK (.*)$/m.exec(texts.join('\n'))?.[1];
+  if (!text) return [];
+  const { display } = (body.thinking ?? {}) as { display?: string };
+  return [{ type: 'thinking', thinking: display === 'summarized' ? text : '', signature: 'c2lnbmF0dXJl' }];
 }
 
 function nextBlocks(body: NonNullable<ApiCall['body']>): Block[] {

@@ -18,9 +18,13 @@ import { DEFAULT_AGENTS_DIR } from '../../app/src/agents/seed.ts';
 import { readRateLimit } from '../../app/src/services/plan-limits.ts';
 import { alwaysRules } from '../../app/src/sessions/always-rules.ts';
 import { buildSessionConfig, buildSnapshot, unexpectedTools } from '../../app/src/sessions/config-builder.ts';
-import { turnOutcome } from '../../app/src/sessions/messages.ts';
+import { asSdkMessage, storedMessage, turnOutcome } from '../../app/src/sessions/messages.ts';
 import { reachesOtherSessions } from '../../app/src/sessions/session-files.ts';
 import { UsageTracker } from '../../app/src/sessions/usage-tracker.ts';
+// What the task view reads from the events, so a change in their shape fails here and not on screen.
+import { isTodoTool, todoList } from '../../web/src/lib/todos.ts';
+import { EMPTY_TRANSCRIPT, applyDelta, applyEvents } from '../../web/src/lib/transcript.ts';
+import type { Transcript } from '../../web/src/lib/transcript.ts';
 import { resolveClaudeExecutable } from '../src/claude-cli.ts';
 import { buildQueryOptions } from '../src/query-options.ts';
 import { fakeApp, until } from './fake-app.ts';
@@ -881,6 +885,81 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       updatedInput: { questions: params.input.questions, answers: { 'Which?': 'A, B' } },
     }));
     expect(toolOutput('question')).toContain('"Which?"="A, B"');
+  });
+});
+
+/** What the task view shows of a working session (DESIGN.md "ความต่างของ SDK" rows 23 and 24). */
+describe('what a session is doing', { timeout: 3 * SLOW }, () => {
+  /** The events as app stores them and the web reads them. */
+  const transcriptOf = (id: string) =>
+    messages(id)
+      .filter((m) => m.type !== 'stream_event')
+      .reduce((t, m, i) => applyEvents(t, [{ seq: i + 1, type: m.type, payload: storedMessage(asSdkMessage(m)!), createdAt: i }]), EMPTY_TRANSCRIPT);
+  const thoughts = (id: string) => transcriptOf(id).items.flatMap((item) => (item.kind === 'thinking' ? [item.text] : []));
+  /** Claude Code's background calls have no tools. */
+  const ownCalls = (from: number) => api.calls.slice(from).filter((c) => c.path === '/v1/messages' && (c.body?.tools?.length ?? 0) > 0);
+  /** Claude Code writes a new prompt id into this block for every request. */
+  const stable = (system: unknown) => (system as { text: string }[]).filter((b) => !b.text.startsWith('x-anthropic-billing-header'));
+
+  it.each(['plan', 'gateway'] as const)('%s: the summaries of the thinking reach the transcript, and change nothing the API caches', async (auth) => {
+    const run = async (id: string, asked: boolean) => {
+      const { thinking, ...config } = seededConfig('coder', 'thinking', 'main', auth).config;
+      expect(thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+      const from = api.calls.length;
+      await startSession(id, { ...config, sessionId: id, workspace: 'thinking', ...(asked && { thinking }) });
+      await turn(id, `THINK The tests come first.\n${bash('echo hi')}`);
+      return ownCalls(from);
+    };
+    const before = await run(`thinking-off-${auth}`, false);
+    const after = await run(`thinking-on-${auth}`, true);
+    expect(thoughts(`thinking-off-${auth}`)).toEqual([]);
+    expect(thoughts(`thinking-on-${auth}`)).toEqual(['The tests come first.']);
+    // It is written live, too.
+    const live = messages(`thinking-on-${auth}`).filter((m) => m.type === 'stream_event').map((m) => (m as unknown as { event: unknown }).event);
+    const written = live.map((_, i) => live.slice(0, i + 1).reduce<Transcript>(applyDelta, EMPTY_TRANSCRIPT).partial?.blocks.find((b) => b.type === 'thinking')?.text);
+    expect(written).toContain('The tests come first.');
+
+    const [was, now] = [before[0]!.body!, after[0]!.body!];
+    console.info(`[contract] thinking, ${auth}: without the option ${JSON.stringify(was.thinking)}, with it ${JSON.stringify(now.thinking)}`);
+    expect(now.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect(was.thinking).toMatchObject({ type: 'adaptive' });
+    for (const part of ['tools', 'messages', 'output_config'] as const) expect(now[part], part).toEqual(was[part]);
+    expect(stable(now.system)).toEqual(stable(was.system));
+  });
+
+  it('the todo tools are there only for a session that names them, and their calls build the list', async () => {
+    const id = 'todos';
+    const list = () => todoList(transcriptOf(id).items).map((t) => `${t.id} ${t.status} ${t.activeText || t.text}`);
+    await startSession(id, { tools: ['Read', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'], permissionMode: 'default' });
+    await turn(id, call('TaskCreate', { subject: 'Run the tests', description: 'pnpm test', activeForm: 'Running the tests' }));
+    await turn(id, call('TaskCreate', { subject: 'Write the docs', description: 'README' }));
+    await turn(id, call('TaskUpdate', { taskId: '1', status: 'in_progress' }));
+    expect(list()).toEqual(['1 in_progress Running the tests', '2 pending Write the docs']);
+    await turn(id, call('TaskUpdate', { taskId: '1', status: 'completed' }));
+    await turn(id, call('TaskUpdate', { taskId: '7', status: 'completed' }));
+    await turn(id, call('TaskList', {}));
+    expect(list()).toEqual(['1 completed Running the tests', '2 pending Write the docs']);
+    await turn(id, call('TaskUpdate', { taskId: '2', status: 'deleted' }));
+    expect(list()).toEqual(['1 completed Running the tests']);
+    expect(asksFor(id)).toEqual([]);
+    const tools = (session: string) => (messages(session).find((m) => m.subtype === 'init') as unknown as { tools: string[] }).tools;
+    expect(tools(id)).toEqual(expect.arrayContaining(['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']));
+
+    // The agents with claude_code do not name them.
+    await startSession('todos-preset');
+    await turn('todos-preset', 'Say hello.');
+    expect(tools('todos-preset').filter((t) => isTodoTool(t))).toEqual([]);
+  });
+
+  it('the older TodoWrite sends the whole list', async () => {
+    const id = 'todo-write';
+    await startSession(id, { tools: ['TodoWrite'], permissionMode: 'default', env: { CLAUDE_CODE_ENABLE_TASKS: '0' } });
+    const todos = [
+      { content: 'Run the tests', activeForm: 'Running the tests', status: 'in_progress' },
+      { content: 'Write the docs', activeForm: 'Writing the docs', status: 'pending' },
+    ];
+    await turn(id, call('TodoWrite', { todos }));
+    expect(todoList(transcriptOf(id).items).map((t) => [t.text, t.activeText, t.status])).toEqual(todos.map((t) => [t.content, t.activeForm, t.status]));
   });
 });
 

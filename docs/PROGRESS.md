@@ -107,6 +107,14 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
 - [x] Before step 8, asked by the user 2026-12-11 (its own commit): Docker setup broken after `docker compose up -d`
   - [x] Found the cause (Docker Desktop started the containers before WSL shared the folders; the runner kept empty placeholders), nothing changed outside the repo
   - [x] app and runner check at start that they can write their folders and exit 1 with the reason otherwise; the runner image has a `HEALTHCHECK` on its two folders; DESIGN.md "Windows"
+- [x] Before step 8, asked by the user 2026-12-12: part A, show what a session is doing (its own commit). UI only: nothing is added to a system prompt or a tool list
+  - [x] Tool rows: the input's own description (Bash, Monitor) is the main text, the command in mono after it; tools without one, and MCP tools, keep their row
+  - [x] Todo list: the current list from `TaskCreate`/`TaskUpdate`/`TaskList` or `TodoWrite` as a checklist in the ⋯ panel instead of raw rows
+  - [x] Latest activity instead of "main กำลังทำงาน" (in-progress todo, else the latest call's description, else its row), also in the session line for every running session
+  - [x] Thinking: `thinking: { type: 'adaptive', display: 'summarized' }` for Claude sessions (not the Planner, not Ollama); a folded, muted row in the transcript
+  - [x] Contract test with the real CLI: the request's tools, system and messages do not change; the shapes of thinking and todo events
+  - [x] Tests, break-checks, DESIGN.md, this file, commit
+- [ ] Before step 8: part B, auto-accept for Claude sessions (waits for the user's go-ahead after part A)
 - [ ] Step 8. UI: plan history and diff
   - [ ] "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate; the actual rate in a tooltip is optional
 - [ ] Step 9. Final check
@@ -119,11 +127,14 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 7, the user's checks before step 5 and before step 6, the user's decisions on step 6, and the Docker folders fix before step 8.
+- Done: steps 0 to 7, the user's checks before step 5 and before step 6, the user's decisions on step 6, the Docker folders fix before step 8, the user's browser check of step 7 (all fine), and part A before step 8 (what a session is doing).
 - In progress: none.
-- Next: step 8 (UI: plan history and diff), with the checklist above.
-- Decisions not in DESIGN.md: none. Step 7's are in DESIGN.md "Plan card" (the list after the stored-edits flow) and "วางแผน" item 5.
-- Open: nothing in steps 6 and 7 has been looked at in a browser (no Chromium here; step 9 has the headless look). Another open tab sees saved edits only on its next read (no broadcast), as decided.
+- Next: part B before step 8 (auto-accept for Claude sessions), only after the user's go-ahead. Then step 8.
+- Decisions not in DESIGN.md: none. Part A's are in DESIGN.md "Session กำลังทำอะไร" and "ความต่างของ SDK" rows 23 and 24.
+- Open:
+  - Part A has not been looked at in a browser (no Chromium here; step 9 has the headless look), and the real API's summaries of the thinking have not been seen: the tests use a fake API.
+  - No agent has the todo tools today, so the checklist shows only for an agent whose AGENT.md names them in `tools`. Turning them on for `claude_code` agents changes the cached tool list: the user's decision.
+  - Another open tab sees saved plan edits only on its next read (no broadcast), as decided.
 
 ## Stop points
 
@@ -326,3 +337,24 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The check creates a missing folder first, as app does in development, so only a folder that exists and cannot be written stops the start. A mount point always exists, also as a placeholder.
   - One function for both apps in `@harness/shared/folders` (a subpath, not the main entry, which the web bundle loads).
   - No change to the bind paths, the container user or the restart policy: they were right. The restart policy is what makes the exit heal the start.
+
+### Before step 8, part A: what a session is doing
+- Asked by the user 2026-12-12: only "main กำลังทำงาน" and rows of raw commands showed, so it was not clear what a session does. UI only, nothing added to system prompts.
+- Measured first:
+  - The real database (read-only, shapes only): 53 thinking blocks in three Claude sessions, 18 with text: short notes of the model on what it found and does next. All 28 Bash calls had a `description`. No session had a todo tool.
+  - The real CLI with the fake API, in `plan` and `gateway`: `thinking: { type: 'adaptive', display: 'summarized' }` changes only `thinking.display` and drops one beta header; tools, system, messages and `output_config` are equal. The text arrives in the `assistant` message and as `thinking_delta`.
+  - The API docs: the same is billed for every `display`, and changing it between turns is supported. The todo tools are on by default only up to Opus 4.7, Sonnet 4.6 and Haiku 4.5.
+- Files, shared: `src/session-config.ts` (`SessionConfig.thinking`, not in the snapshot).
+- Files, app: `src/sessions/config-builder.ts` (`thinking` for Claude sessions, not for the Planner or Ollama); test `test/config-builder.test.ts`.
+- Files, runner: `src/query-options.ts` (passes it on); tests `test/query-options.test.ts`, `test/fake-anthropic.ts` (`THINK <text>`), `test/contract.test.ts` (new block "what a session is doing", 4 tests, which reads the events with app's `storedMessage()` and the web's `applyEvents()` and `todoList()`).
+- Files, web: `src/lib/todos.ts` (new: `todoList()`), `src/lib/activity.ts` (new: `currentActivity()`), `src/lib/tools.ts` (`toolDescription()`, Monitor), `src/lib/transcript.ts` (`thinking` items and deltas, `turnFrom`), `src/stores/transcripts.ts` (readers share one feed; `useActivity()`), `src/components/thinking-row.tsx` (new), `src/components/tool-row.tsx`, `src/components/transcript.tsx`, `src/components/session-line.tsx` (`SessionNode`), `src/components/session-strip.tsx` (the checklist), `src/pages/task-view.tsx` (the key, below); tests `test/live.test.tsx`, `test/transcript.test.ts`, `test/events.ts`.
+- Files, docs: `docs/DESIGN.md` ("Session กำลังทำอะไร", the Task view bullets, the "ทุก agent" row, the config list, SDK rows 23 and 24), this file.
+- Tests: typecheck and lint pass; 969 tests pass in 54 files (947 before); `vite build` of web works. Each of 55 new behaviours was broken once by a script, from a green start, and a test failed, then the file was restored. A replay of the newest real coder session (1,086 events) through the new functions gives the activity texts as expected, in 16 ms.
+- Decisions made on the way (all in DESIGN.md):
+  - "Latest" is the newest call of the running turn: its description, else its row. An older call that has a description is not looked for, because it would name finished work.
+  - The entry in progress in a todo list wins also when it is left from an earlier turn.
+  - The todo tools stay off: adding them to `CLAUDE_CODE_TOOLS` would change the cached tool list, which the user ruled out for this step.
+  - The Planner gets no thinking summaries: its messages are neither stored nor shown.
+  - In an MCP tool a `description` is content, so its row stays as it was.
+- Found, fixed here: the status strip and the composer had the same React key, so changing between two sessions left the old strip on screen. It needs two sessions in a task, so nobody could meet it before P3.
+- Found, not changed: `system/thinking_tokens` progress messages are stored in `events` (878 of 1,157 rows in the real database) although nothing reads them.

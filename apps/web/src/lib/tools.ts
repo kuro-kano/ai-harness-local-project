@@ -1,5 +1,6 @@
 import { FilePen, Globe, Plug, Search, Terminal, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { isTodoTool } from './todos.ts';
 import type { ToolItem, TranscriptItem } from './transcript.ts';
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -19,10 +20,19 @@ export function toolArg(name: string, input: Record<string, unknown>, cwd = ''):
       return [str(input.pattern), input.path ? relative(str(input.path), cwd) : ''].filter(Boolean).join(' ใน ');
     case 'Bash':
       return str(input.command);
+    case 'Monitor':
+      return str(input.command) || (isRecord(input.ws) ? str(input.ws.url) : '');
     default:
       return str(input.url) || str(input.query) || str(input.description) || str(Object.values(input).find((v) => typeof v === 'string'));
   }
 }
+
+/**
+ * What the model says the call is for ("Run the tests"): Bash and Monitor have a `description` of
+ * the call itself. In an MCP tool a field of that name is content, such as the text of an issue.
+ */
+export const toolDescription = (name: string, input: Record<string, unknown>): string =>
+  name.startsWith('mcp__') || isTodoTool(name) ? '' : str(input.description).replace(/\s+/g, ' ').trim();
 
 const relative = (file: string, cwd: string) => (cwd && file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file);
 

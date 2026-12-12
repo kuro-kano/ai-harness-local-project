@@ -1,10 +1,12 @@
 import { FilePen, Globe, Plug, Search, Terminal, Wrench } from 'lucide-react';
 import { describe, expect, it } from 'vitest';
 import type { SessionEventDto } from '@harness/shared';
-import { changeOf, changedFiles, outcomeText, toolArg, toolIcon } from '@/lib/tools.ts';
+import { currentActivity } from '@/lib/activity.ts';
+import { isShownAsTodo, todoList } from '@/lib/todos.ts';
+import { changeOf, changedFiles, outcomeText, toolArg, toolDescription, toolIcon } from '@/lib/tools.ts';
 import { EMPTY_TRANSCRIPT, applyDelta, applyEvents } from '@/lib/transcript.ts';
 import type { ToolItem, Transcript } from '@/lib/transcript.ts';
-import { assistant, event, textBlock, toolBlock, toolResult } from './events.ts';
+import { assistant, calls, created, event, textBlock, thinkingBlock, toolBlock, toolResult, updated } from './events.ts';
 
 const start = (id: string) => ({ type: 'message_start', message: { id } });
 const blockStart = (index: number, content_block: object) => ({ type: 'content_block_start', index, content_block });
@@ -43,6 +45,15 @@ describe('streaming', () => {
     expect(writing(deltas(EMPTY_TRANSCRIPT, start('m1'), textDelta(3, 'lf a sentence')))).toEqual([]);
   });
 
+  it('shows thinking while it is written, and then once', () => {
+    const think = (text: string) => ({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: text } });
+    const t = deltas(EMPTY_TRANSCRIPT, start('m1'), blockStart(0, { type: 'thinking', thinking: '', signature: '' }), think('The tests '), think('come first.'));
+    expect(t.partial?.blocks).toMatchObject([{ type: 'thinking', text: 'The tests come first.' }]);
+    const next = applyEvents(t, [event(1, 'assistant', assistant('m1', thinkingBlock('The tests come first.')))]);
+    expect(writing(next)).toEqual([]);
+    expect(next.items).toMatchObject([{ kind: 'thinking', text: 'The tests come first.' }]);
+  });
+
   it('a result ends whatever was being written', () => {
     const t = deltas(EMPTY_TRANSCRIPT, start('m1'), blockStart(0, { type: 'text' }), textDelta(0, 'cut o'));
     expect(applyEvents(t, [event(1, 'result', { type: 'result' })]).partial).toBeNull();
@@ -72,6 +83,15 @@ describe('stored events', () => {
       event(4, 'user', toolResult('b', 'The user denied this call.', true)),
     );
     expect(t.items.map((i) => outcomeText(i as ToolItem))).toEqual(['ไม่ได้รัน', 'ไม่อนุญาต']);
+  });
+
+  it('leaves out thinking without text, which most models send', () => {
+    const t = build(
+      event(1, 'assistant', assistant('m1', thinkingBlock(''))),
+      event(2, 'assistant', assistant('m1', thinkingBlock('Next: the docs.\n\n'))),
+      event(3, 'assistant', assistant('m1', thinkingBlock(' \n'))),
+    );
+    expect(t.items).toMatchObject([{ kind: 'thinking', text: 'Next: the docs.' }]);
   });
 
   it('ignores events it already has and puts a page in order', () => {
@@ -168,6 +188,17 @@ describe('tool rows and changed files', () => {
     expect(toolArg('mcp__x__y', {})).toBe('');
   });
 
+  it("takes a call's own description from the tools that have one", () => {
+    expect(toolDescription('Bash', { command: 'pnpm test', description: ' Run\nthe tests ' })).toBe('Run the tests');
+    expect(toolDescription('Monitor', { command: 'tail -f x', description: 'Watch the log' })).toBe('Watch the log');
+    expect(toolArg('Monitor', { command: 'tail -f x', description: 'Watch the log' })).toBe('tail -f x');
+    expect(toolArg('Monitor', { ws: { url: 'ws://x' }, description: 'Watch' })).toBe('ws://x');
+    for (const description of [undefined, '', 7]) expect(toolDescription('Bash', { command: 'ls', description })).toBe('');
+    // There it is what the call sends, not what it is for.
+    expect(toolDescription('mcp__linear__create_issue', { title: 'Bug', description: 'It fails' })).toBe('');
+    expect(toolDescription('TaskCreate', { subject: 'Run the tests', description: 'pnpm test' })).toBe('');
+  });
+
   it.each([
     [Search, ['Read', 'Glob', 'Grep']],
     [FilePen, ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']],
@@ -190,5 +221,68 @@ describe('tool rows and changed files', () => {
       event(6, 'user', toolResult('3', 'ok')),
     );
     expect(changedFiles(t.items, '/w').map((f) => [f.path, f.changes.length])).toEqual([['a.ts', 2]]);
+  });
+});
+
+describe('todo list', () => {
+  const list = (...events: SessionEventDto[]) => todoList(build(...events).items).map((t) => `${t.id} ${t.status} ${t.text}${t.activeText ? ` (${t.activeText})` : ''}`);
+
+  it('follows the calls that create, change, finish and delete entries', () => {
+    const start = calls(1, created('1', 'Run the tests', 'Running the tests'), created('2', 'Write the docs'), updated('1', { status: 'in_progress' }));
+    expect(list(...start)).toEqual(['1 in_progress Run the tests (Running the tests)', '2 pending Write the docs']);
+    const more = calls(7, updated('1', { status: 'completed' }), updated('2', { subject: 'Write the README', activeForm: 'Writing' }), created('3', 'Ship'), updated('3', { status: 'deleted' }));
+    expect(list(...start, ...more)).toEqual(['1 completed Run the tests (Running the tests)', '2 pending Write the README (Writing)']);
+  });
+
+  it('changes nothing for a call that did not answer, failed, or names an unknown entry', () => {
+    const start = calls(1, created('1', 'Run the tests'));
+    const open = event(3, 'assistant', assistant('m', toolBlock('a', 'TaskUpdate', { taskId: '1', status: 'completed' })));
+    for (const rest of [
+      [open],
+      [open, event(4, 'user', toolResult('a', 'boom', true))],
+      [open, event(4, 'user', { ...toolResult('a', 'Task not found'), tool_use_result: { success: false, taskId: '1', updatedFields: [] } })],
+      calls(3, updated('9', { status: 'completed' })),
+      calls(3, ['TaskCreate', { subject: 'No id' }, undefined]),
+    ]) {
+      expect(list(...start, ...rest)).toEqual(['1 pending Run the tests']);
+    }
+  });
+
+  it('takes the whole list from TaskList and TodoWrite', () => {
+    const tasks = [{ id: '1', subject: 'Run the tests', status: 'completed', blockedBy: [] }, { id: '4', subject: 'Ship', status: 'pending', blockedBy: [] }];
+    expect(list(...calls(1, created('1', 'Run the tests', 'Running'), created('2', 'Gone'), ['TaskList', {}, { tasks }]))).toEqual(['1 completed Run the tests (Running)', '4 pending Ship']);
+    const todos = [{ content: 'A', activeForm: 'Doing A', status: 'in_progress' }, { content: 'B', activeForm: 'Doing B', status: 'odd' }];
+    expect(list(...calls(1, ['TodoWrite', { todos: [{ content: 'old', activeForm: '', status: 'pending' }] }], ['TodoWrite', { todos }]))).toEqual(['0 in_progress A (Doing A)', '1 pending B (Doing B)']);
+  });
+
+  it('takes the place of the rows of its calls, except of a failed one', () => {
+    const t = build(...calls(1, created('1', 'A'), ['Read', { file_path: '/a' }]), event(5, 'assistant', assistant('m', toolBlock('x', 'TaskCreate', {}))), event(6, 'user', toolResult('x', 'no subject', true)));
+    expect(t.items.map((item) => item.kind === 'tool' && isShownAsTodo(item))).toEqual([true, false, false]);
+  });
+});
+
+describe('latest activity', () => {
+  const init = (seq: number) => event(seq, 'system', { type: 'system', subtype: 'init', cwd: '/w', permissionMode: 'default', tools: [] });
+  const now = (...events: SessionEventDto[]) => currentActivity(build(...events));
+  const tests: [string, object] = ['Bash', { command: 'pnpm test', description: 'Run the tests' }];
+  const read: [string, object] = ['Read', { file_path: '/w/src/a.ts' }];
+
+  it("is the entry in progress, else the newest call: its description, else its row", () => {
+    expect(now(init(1))).toBe('');
+    expect(now(init(1), ...calls(2, read, tests))).toBe('Run the tests');
+    expect(now(init(1), ...calls(2, tests, read))).toBe('Read src/a.ts');
+    expect(now(init(1), ...calls(2, created('1', 'Fix the bug', 'Fixing the bug'), updated('1', { status: 'in_progress' }), tests))).toBe('Fixing the bug');
+    expect(now(init(1), ...calls(2, created('1', 'Fix the bug'), updated('1', { status: 'in_progress' }), tests))).toBe('Fix the bug');
+    // The list itself is not an activity.
+    expect(now(init(1), ...calls(2, tests, created('1', 'Fix the bug')))).toBe('Run the tests');
+  });
+
+  it('forgets the calls of the last turn, also before the next one starts, but not for a message sent during the turn', () => {
+    const turn = [init(1), ...calls(2, tests)];
+    const message = (seq: number) => event(seq, 'harness.message', { text: 'and the docs', origin: 'user' });
+    expect(now(...turn, message(4))).toBe('Run the tests');
+    expect(now(...turn, event(4, 'result', { type: 'result' }), message(5))).toBe('');
+    // A turn that ended without a result, such as one the runner lost.
+    expect(now(...turn, message(4), init(5))).toBe('');
   });
 });

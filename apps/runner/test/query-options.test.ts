@@ -29,10 +29,11 @@ describe('buildQueryOptions', () => {
     const systemPrompt = { type: 'preset', preset: 'claude_code', append: 'x' } as const;
     const mcpServers = { files: { command: 'mcp-files' } };
     expect(
-      build({ effort: 'high', tools: ['Read'], allowedTools: ['Read'], permissionMode: 'dontAsk', maxTurns: 7, systemPrompt, mcpServers, resume: 'sdk-1' }),
+      build({ effort: 'high', thinking: { type: 'adaptive', display: 'summarized' }, tools: ['Read'], allowedTools: ['Read'], permissionMode: 'dontAsk', maxTurns: 7, systemPrompt, mcpServers, resume: 'sdk-1' }),
     ).toMatchObject({
       model: 'claude-sonnet-5-5',
       effort: 'high',
+      thinking: { type: 'adaptive', display: 'summarized' },
       tools: ['Read'],
       allowedTools: ['Read'],
       permissionMode: 'dontAsk',
@@ -49,9 +50,9 @@ describe('buildQueryOptions', () => {
     });
   });
 
-  it('leaves out effort, maxTurns, resume and outputFormat when the config has none', () => {
+  it('leaves out effort, thinking, maxTurns, resume and outputFormat when the config has none', () => {
     const options = build({});
-    for (const key of ['effort', 'maxTurns', 'resume', 'outputFormat']) expect(options).not.toHaveProperty(key);
+    for (const key of ['effort', 'thinking', 'maxTurns', 'resume', 'outputFormat']) expect(options).not.toHaveProperty(key);
   });
 
   it('passes the output format of the Planner on unchanged', () => {

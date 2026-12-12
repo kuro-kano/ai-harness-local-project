@@ -10,6 +10,7 @@ import type { CurrentValues, SnapshotInput } from '../src/sessions/config-builde
 
 const GATEWAY = { url: 'http://app:3001', token: 'hst_1' };
 const GATEWAY_ENV = { ANTHROPIC_BASE_URL: GATEWAY.url, ANTHROPIC_AUTH_TOKEN: GATEWAY.token };
+const SUMMARIES = { type: 'adaptive', display: 'summarized' };
 const COMPACT = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' };
 
 function seeded(name: string): AgentDefinition {
@@ -64,6 +65,7 @@ describe('the seeded agents as SDK options', () => {
         cwd: '/workspaces/demo',
         mcpServers: {},
         idleTimeoutMs: 600_000,
+        ...(!local && { thinking: SUMMARIES }),
       });
       expect(systemPrompt).toEqual(name === 'coder' ? { ...preset, append: `${agent.body}\n\n${HARNESS_PROMPT}` } : `${agent.body}\n\n${HARNESS_PROMPT}`);
       expect('API_FORCE_IDLE_TIMEOUT' in env).toBe(local);
@@ -172,7 +174,16 @@ describe('option rules', () => {
       env: { ...COMPACT, ...GATEWAY_ENV },
       mcpServers: { files },
       resume: 'sdk-1',
+      thinking: SUMMARIES,
     });
+  });
+
+  it('asks for summaries of the thinking on every start of a Claude session, and not for Ollama or the Planner', () => {
+    const snapshot = snapshotOf(seeded('coder'), 'main');
+    expect(snapshot).not.toHaveProperty('thinking');
+    expect(start(snapshot).thinking).toEqual(SUMMARIES);
+    expect(start(snapshotOf({ ...seeded('coder'), model: 'ollama:qwen3:4b' }, 'main'))).not.toHaveProperty('thinking');
+    expect(start({ ...snapshot, outputFormat: { type: 'json_schema', schema: {} } })).not.toHaveProperty('thinking');
   });
 });
 

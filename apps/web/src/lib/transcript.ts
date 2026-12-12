@@ -22,6 +22,8 @@ export type TranscriptItem =
   | ToolItem
   | (Base & { kind: 'message' } & HarnessMessageEvent)
   | (Base & { kind: 'text'; text: string })
+  /** A summary of what the model thought, or its note on what it does next. Never empty. */
+  | (Base & { kind: 'thinking'; text: string })
   | (Base & { kind: 'error'; error: SessionError })
   | (Base & { kind: 'limited'; limit: SessionLimit })
   | (Base & { kind: 'note'; note: 'stopped' | 'compacted' });
@@ -37,9 +39,11 @@ export type Transcript = {
   info: { cwd: string; permissionMode: string; tools: string[] } | null;
   /** Claude Code is trying a failed API call again. */
   retry: { attempt: number; max: number } | null;
+  /** The first item of the turn that runs, or that comes next. A message sent during a turn does not start one. */
+  turnFrom: number;
 };
 
-export const EMPTY_TRANSCRIPT: Transcript = { lastSeq: 0, items: [], partial: null, info: null, retry: null };
+export const EMPTY_TRANSCRIPT: Transcript = { lastSeq: 0, items: [], partial: null, info: null, retry: null, turnFrom: 0 };
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -92,6 +96,7 @@ function addEvent(t: Transcript, { seq, type, payload, createdAt: at }: SessionE
 
   if (type === 'system') {
     if (payload.subtype === 'init') {
+      t.turnFrom = t.items.length;
       const tools = Array.isArray(payload.tools) ? payload.tools.filter((x) => typeof x === 'string') : [];
       t.info = { cwd: str(payload.cwd), permissionMode: str(payload.permissionMode), tools };
     } else if (payload.subtype === 'compact_boundary') {
@@ -107,6 +112,8 @@ function addEvent(t: Transcript, { seq, type, payload, createdAt: at }: SessionE
     if (payload.error && isRecord(payload.message) && payload.message.model === '<synthetic>') return;
     blocksOf(payload.message).forEach((block, i) => {
       if (block.type === 'text' && str(block.text).trim()) t.items.push({ kind: 'text', key: `${seq}.${i}`, at, text: str(block.text) });
+      // Most blocks have no text: the API sends it only to sessions that ask for summaries.
+      if (block.type === 'thinking' && str(block.thinking).trim()) t.items.push({ kind: 'thinking', key: `${seq}.${i}`, at, text: str(block.thinking).trim() });
       if (block.type === 'tool_use') {
         const input = isRecord(block.input) ? block.input : {};
         t.items.push({ kind: 'tool', key: `${seq}.${i}`, at, toolUseId: str(block.id), name: str(block.name), input, result: null, notRun: false });
@@ -125,6 +132,7 @@ function addEvent(t: Transcript, { seq, type, payload, createdAt: at }: SessionE
     return;
   }
   if (type === 'result') {
+    t.turnFrom = t.items.length;
     t.partial = null;
     t.retry = null;
   }
@@ -169,8 +177,8 @@ export function applyDelta(state: Transcript, delta: unknown): Transcript {
     const block: PartialBlock = { index: Number(delta.index), type: str(type), text: str(text), toolName: str(name) || null };
     return { ...state, partial: { ...partial, blocks: [...partial.blocks, block] } };
   }
-  if (delta.type === 'content_block_delta' && isRecord(delta.delta) && delta.delta.type === 'text_delta') {
-    const added = str(delta.delta.text);
+  if (delta.type === 'content_block_delta' && isRecord(delta.delta) && (delta.delta.type === 'text_delta' || delta.delta.type === 'thinking_delta')) {
+    const added = str(delta.delta.type === 'text_delta' ? delta.delta.text : delta.delta.thinking);
     const blocks = partial.blocks.map((b) => (b.index === delta.index ? { ...b, text: b.text + added } : b));
     return { ...state, partial: { ...partial, blocks } };
   }

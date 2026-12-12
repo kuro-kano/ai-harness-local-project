@@ -1,11 +1,15 @@
-import { ChevronDown, ChevronRight, Ellipsis } from 'lucide-react';
+import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, Ellipsis } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { ACTIVE_STATUSES, RESUMABLE_STATUSES, sessionLamp } from '@harness/shared';
 import type { SessionDto } from '@harness/shared';
 import { errorText } from '@/lib/error-text.ts';
 import { formatUsd, modelLabel, sessionName } from '@/lib/format.ts';
 import { useSessionAction } from '@/lib/queries.ts';
+import { todoList } from '@/lib/todos.ts';
+import type { Todo, TodoStatus } from '@/lib/todos.ts';
 import { changedFiles } from '@/lib/tools.ts';
 import type { Transcript } from '@/lib/transcript.ts';
+import { cn } from '@/lib/utils.ts';
 import { ChangeView, changeCount } from './change-view.tsx';
 import { Lamp } from './lamp.tsx';
 import { Meter } from './meter.tsx';
@@ -48,11 +52,47 @@ export function SessionStrip(props: Props) {
   );
 }
 
+const TODO_STATUS: Record<TodoStatus, { icon: LucideIcon; text: string }> = {
+  completed: { icon: CircleCheck, text: 'เสร็จแล้ว' },
+  in_progress: { icon: CircleDot, text: 'กำลังทำ' },
+  pending: { icon: Circle, text: 'ยังไม่เริ่ม' },
+};
+
+/** The session's own todo list, as Claude Code keeps it. */
+function Todos({ todos }: { todos: Todo[] }) {
+  return (
+    <section className="flex flex-col gap-1">
+      <div className="flex justify-between gap-4">
+        <h3 className="m-0 text-ui font-semibold">รายการที่ต้องทำ</h3>
+        <span className="text-small text-muted tabular-nums">
+          เสร็จ {todos.filter((t) => t.status === 'completed').length} จาก {todos.length}
+        </span>
+      </div>
+      <ul aria-label="รายการที่ต้องทำ" className="m-0 flex list-none flex-col gap-1 p-0 text-small">
+        {todos.map(({ id, text, activeText, status }) => {
+          const { icon: Icon, text: label } = TODO_STATUS[status];
+          const now = status === 'in_progress';
+          return (
+            <li key={id} className={cn('flex items-start gap-2', now ? 'font-semibold' : 'text-muted')}>
+              <Icon aria-hidden="true" className="mt-0.5 size-4 flex-none" strokeWidth={1.75} />
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                <span className="sr-only">{label}: </span>
+                {(now && activeText) || text}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 function SessionDetails({ session, transcript, asks }: Props) {
   const action = useSessionAction(session.id);
   const { info } = transcript;
   const tools = info?.tools ?? [];
   const files = changedFiles(transcript.items, info?.cwd);
+  const todos = todoList(transcript.items);
   const used = session.budgetUsd > 0 ? session.costUsd / session.budgetUsd : 0;
   const cost = `${formatUsd(session.costUsd)} จาก ${formatUsd(session.budgetUsd)}`;
   const canResume = RESUMABLE_STATUSES.includes(session.status) && !asks;
@@ -71,6 +111,8 @@ function SessionDetails({ session, transcript, asks }: Props) {
           {session.effort ? ` · effort ${session.effort}` : ''}
         </p>
       </section>
+
+      {todos.length > 0 ? <Todos todos={todos} /> : null}
 
       <section>
         <div className="flex justify-between gap-4 text-small">

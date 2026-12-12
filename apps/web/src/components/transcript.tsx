@@ -1,28 +1,35 @@
 import { memo, useDeferredValue, useLayoutEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { SessionDto } from '@harness/shared';
+import { currentActivity } from '@/lib/activity.ts';
 import { SESSION_ERROR_TEXT } from '@/lib/error-text.ts';
 import { formatReset, formatTime } from '@/lib/format.ts';
+import { isShownAsTodo } from '@/lib/todos.ts';
 import type { PartialBlock, ToolItem, TranscriptItem } from '@/lib/transcript.ts';
 import { transcripts } from '@/stores/transcripts.ts';
 import type { OpenTranscript } from '@/stores/transcripts.ts';
 import { EmptyState } from './empty-state.tsx';
 import { Lamp } from './lamp.tsx';
 import { Markdown } from './markdown.tsx';
+import { ThinkingRow } from './thinking-row.tsx';
 import { ToolRow } from './tool-row.tsx';
 import { Button } from './ui/button.tsx';
 
-type Row = { key: string; tools: ToolItem[] } | { key: string; item: Exclude<TranscriptItem, ToolItem> };
+/** What the model did between two texts: it thought, and it called tools. */
+type Step = ToolItem | Extract<TranscriptItem, { kind: 'thinking' }>;
+type Other = Exclude<TranscriptItem, Step>;
+type Row = { key: string; steps: Step[] } | { key: string; item: Other };
 
-/** Calls that follow each other become one list. */
+/** Steps that follow each other become one list. Calls that only keep the todo list are in the details panel. */
 export function toRows(items: readonly TranscriptItem[]): Row[] {
   const rows: Row[] = [];
   for (const item of items) {
-    if (item.kind !== 'tool') rows.push({ key: item.key, item });
+    if (item.kind === 'tool' && isShownAsTodo(item)) continue;
+    if (item.kind !== 'tool' && item.kind !== 'thinking') rows.push({ key: item.key, item });
     else {
       const last = rows.at(-1);
-      if (last && 'tools' in last) last.tools.push(item);
-      else rows.push({ key: item.key, tools: [item] });
+      if (last && 'steps' in last) last.steps.push(item);
+      else rows.push({ key: item.key, steps: [item] });
     }
   }
   return rows;
@@ -47,11 +54,15 @@ export function TranscriptView({ open, session, name, waitingCalls }: { open: Op
       ) : null}
       {!loading && !error && transcript.items.length === 0 ? <EmptyState title="ยังไม่มีข้อความ">ข้อความและ tool call ของ session นี้จะขึ้นที่นี่</EmptyState> : null}
       {toRows(transcript.items).map((row) =>
-        'tools' in row ? (
-          <ul key={row.key} aria-label="เครื่องมือที่ใช้" className="m-0 flex list-none flex-col gap-0.5 p-0">
-            {row.tools.map((item) => (
-              <ToolRow key={item.key} item={item} waiting={waitingCalls.has(item.toolUseId)} working={working} cwd={transcript.info?.cwd ?? ''} />
-            ))}
+        'steps' in row ? (
+          <ul key={row.key} aria-label="ขั้นตอนที่ทำ" className="m-0 flex list-none flex-col gap-0.5 p-0">
+            {row.steps.map((item) =>
+              item.kind === 'thinking' ? (
+                <ThinkingRow key={item.key} text={item.text} />
+              ) : (
+                <ToolRow key={item.key} item={item} waiting={waitingCalls.has(item.toolUseId)} working={working} cwd={transcript.info?.cwd ?? ''} />
+              ),
+            )}
           </ul>
         ) : (
           <Entry key={row.key} item={row.item} name={name} />
@@ -61,7 +72,11 @@ export function TranscriptView({ open, session, name, waitingCalls }: { open: Op
       {session.status === 'running' ? (
         <p role="status" className="m-0 flex items-center gap-2 text-small text-muted">
           <Lamp small lamp="run" />
-          {transcript.retry ? `API ไม่ตอบ กำลังลองใหม่ครั้งที่ ${transcript.retry.attempt}${transcript.retry.max ? ` จาก ${transcript.retry.max}` : ''}` : `${name} กำลังทำงาน`}
+          <span className="min-w-0 truncate">
+            {transcript.retry
+              ? `API ไม่ตอบ กำลังลองใหม่ครั้งที่ ${transcript.retry.attempt}${transcript.retry.max ? ` จาก ${transcript.retry.max}` : ''}`
+              : currentActivity(transcript) || `${name} กำลังทำงาน`}
+          </span>
         </p>
       ) : null}
     </section>
@@ -92,7 +107,7 @@ function harnessText(text: string): string {
   return text;
 }
 
-const Entry = memo(function Entry({ item, name }: { item: Exclude<TranscriptItem, ToolItem>; name: string }) {
+const Entry = memo(function Entry({ item, name }: { item: Other; name: string }) {
   switch (item.kind) {
     case 'message':
       if (item.origin === 'harness') return <Note>{`${formatTime(item.at)} ${harnessText(item.text)}`}</Note>;
@@ -128,7 +143,15 @@ function Writing({ block, name }: { block: PartialBlock; name: string }) {
     );
   }
   if (block.type === 'tool_use') return <p className="m-0 pl-[18px] text-small text-muted">กำลังเตรียม {block.toolName}…</p>;
-  if (block.type === 'thinking') return <p className="m-0 pl-[18px] text-small text-muted">กำลังคิด…</p>;
+  if (block.type === 'thinking') {
+    // No text yet, or a model that sends none.
+    if (!text.trim()) return <p className="m-0 pl-[18px] text-small text-muted">กำลังคิด…</p>;
+    return (
+      <ul aria-label="กำลังคิด" className="m-0 list-none p-0">
+        <ThinkingRow text={text} writing />
+      </ul>
+    );
+  }
   return null;
 }
 

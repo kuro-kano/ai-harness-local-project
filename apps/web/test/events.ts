@@ -3,6 +3,7 @@ import type { SessionDto, SessionEventDto, TaskDetail } from '@harness/shared';
 /** Stored events and tasks for the transcript and card tests. */
 export const event = (seq: number, type: string, payload: unknown): SessionEventDto => ({ seq, type, payload, createdAt: 1_765_000_000_000 + seq });
 export const textBlock = (text: string) => ({ type: 'text', text });
+export const thinkingBlock = (thinking: string) => ({ type: 'thinking', thinking, signature: 'c2ln' });
 export const toolBlock = (id: string, name: string, input: object) => ({ type: 'tool_use', id, name, input });
 export const assistant = (id: string, block: object, model = 'claude-sonnet-5-5') => ({ type: 'assistant', parent_tool_use_id: null, message: { id, model, content: [block] } });
 export const toolResult = (toolUseId: string, content: unknown, isError = false) => ({
@@ -10,6 +11,18 @@ export const toolResult = (toolUseId: string, content: unknown, isError = false)
   parent_tool_use_id: null,
   message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content, is_error: isError }] },
 });
+
+/** Calls that answered, as two events each, from `seq` on. `output` is the result as data. The contract test has the shapes. */
+export const calls = (seq: number, ...all: [name: string, input: object, output?: unknown][]): SessionEventDto[] =>
+  all.flatMap(([name, input, output], i) => {
+    const id = `call-${seq + i * 2}`;
+    return [
+      event(seq + i * 2, 'assistant', assistant(`m-${id}`, toolBlock(id, name, input))),
+      event(seq + i * 2 + 1, 'user', { ...toolResult(id, 'ok'), tool_use_result: output }),
+    ];
+  });
+export const created = (id: string, subject: string, activeForm?: string): [string, object, unknown] => ['TaskCreate', { subject, description: 'd', activeForm }, { task: { id, subject, description: 'd' } }];
+export const updated = (taskId: string, change: object): [string, object, unknown] => ['TaskUpdate', { taskId, ...change }, { success: true, taskId, updatedFields: Object.keys(change) }];
 
 export const session = (overrides: Partial<SessionDto> = {}): SessionDto => ({
   id: 's1',

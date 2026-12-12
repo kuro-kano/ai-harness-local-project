@@ -64,6 +64,7 @@ export function buildQueryOptions(
   return {
     model: config.model,
     ...(config.effort && { effort: config.effort }),
+    ...(config.thinking && { thinking: config.thinking }),
     tools: config.tools,
     allowedTools: config.allowedTools,
     disallowedTools: [...new Set([...config.disallowedTools, ...ALWAYS_DENIED])],

@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionEventDto, WsEvent } from '@harness/shared';
 import { useUi } from '@/stores/ui.ts';
-import { assistant, event, taskDetail, textBlock, toolBlock, toolResult } from './events.ts';
+import { assistant, calls as answered, created, event, session, taskDetail, textBlock, thinkingBlock, toolBlock, toolResult, updated } from './events.ts';
 import { errorResponse, renderApp, signedInApi } from './utils.tsx';
 
 /** WS /ws, played by the test. */
@@ -165,12 +165,135 @@ describe('live transcript', () => {
   });
 });
 
+const openDetails = async (user: Awaited<ReturnType<typeof openTask>>['user']) => {
+  await user.click(screen.getByRole('button', { name: 'รายละเอียดของ main' }));
+  return within(await screen.findByRole('dialog', { name: 'รายละเอียดของ main' }));
+};
+
+describe('what a session is doing', () => {
+  const init = event(1, 'system', { type: 'system', subtype: 'init', cwd: '/w', permissionMode: 'default', tools: ['Read', 'Bash'] });
+  const tests: [string, object] = ['Bash', { command: 'pnpm test --run', description: 'Run the tests' }];
+  const mainNode = () => screen.getByRole('button', { name: /^main coder/ });
+
+  it("puts a call's description first and its command after it; other calls keep their row", async () => {
+    const { transcript, user } = await openTask([init, ...answered(2, tests, ['Read', { file_path: '/w/src/a.ts' }])]);
+    const row = await transcript.findByRole('button', { name: /Run the tests/ });
+    expect(row).toHaveTextContent(/^BashRun the testspnpm test --run$/);
+    expect(within(row).getByText('Run the tests').tagName).toBe('SPAN');
+    expect(within(row).getByText('pnpm test --run').tagName).toBe('CODE');
+    const read = transcript.getByRole('button', { name: /src\/a\.ts/ });
+    expect(within(read).getByText('src/a.ts')).toHaveClass('text-ink');
+    await user.click(row);
+    expect(transcript.getAllByText('pnpm test --run').map((e) => e.tagName)).toEqual(['CODE', 'PRE']);
+  });
+
+  it('folds thinking into a muted row among the calls, and opens it', async () => {
+    const thought = '**Checking the tests**\n\nThey fail in `auth.ts`, so that comes first.';
+    const { transcript, user } = await openTask([init, event(2, 'assistant', assistant('m1', thinkingBlock(thought))), ...answered(3, tests)]);
+    const row = await transcript.findByRole('button', { name: /^คิด ?Checking the tests$/ });
+    expect(row).toHaveAttribute('aria-expanded', 'false');
+    expect(row).toHaveClass('text-muted');
+    expect(transcript.queryByText(/so that comes first/)).not.toBeInTheDocument();
+    expect(within(transcript.getByRole('list', { name: 'ขั้นตอนที่ทำ' })).getAllByRole('listitem')).toHaveLength(2);
+    await user.click(row);
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(transcript.getByText(/so that comes first/)).toBeInTheDocument();
+  });
+
+  it('shows thinking while it is written, when it has text', async () => {
+    const { transcript } = await openTask([init]);
+    const ws = FakeSocket.last;
+    ws.connect();
+    ws.delta({ type: 'message_start', message: { id: 'm1' } });
+    ws.delta({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } });
+    expect(await transcript.findByText('กำลังคิด…')).toBeInTheDocument();
+    expect(transcript.queryByRole('button', { name: /กำลังคิด/ })).not.toBeInTheDocument();
+    ws.delta({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'The tests come first.' } });
+    expect(await transcript.findByRole('button', { name: /^กำลังคิด… ?The tests come first\.$/ })).toBeInTheDocument();
+    ws.event(event(2, 'assistant', assistant('m1', thinkingBlock('The tests come first.'))));
+    expect(await transcript.findByRole('button', { name: /^คิด ?The tests come first\.$/ })).toBeInTheDocument();
+    expect(transcript.queryByText('กำลังคิด…')).not.toBeInTheDocument();
+  });
+
+  it('shows the todo list as a checklist in the details, not as rows', async () => {
+    const list = answered(2, created('1', 'Read the code'), created('2', 'Fix the bug', 'Fixing the bug'), created('3', 'Ship'), updated('1', { status: 'completed' }), updated('2', { status: 'in_progress' }));
+    const { transcript, user } = await openTask([init, ...list, ...answered(12, tests)]);
+    await transcript.findByRole('button', { name: /Run the tests/ });
+    expect(transcript.getAllByRole('listitem')).toHaveLength(1);
+    expect(transcript.queryByText(/Task(Create|Update)/)).not.toBeInTheDocument();
+    const details = await openDetails(user);
+    expect(details.getByText('เสร็จ 1 จาก 3')).toBeInTheDocument();
+    const items = within(details.getByRole('list', { name: 'รายการที่ต้องทำ' })).getAllByRole('listitem');
+    expect(items.map((li) => li.textContent)).toEqual(['เสร็จแล้ว: Read the code', 'กำลังทำ: Fixing the bug', 'ยังไม่เริ่ม: Ship']);
+  });
+
+  it('has no checklist for a session without one', async () => {
+    const { transcript, user } = await openTask([init, ...answered(2, tests)]);
+    await transcript.findByRole('button', { name: /Run the tests/ });
+    expect((await openDetails(user)).queryByText('รายการที่ต้องทำ')).not.toBeInTheDocument();
+  });
+
+  it('says the latest activity under the transcript and in the session line, as it changes', async () => {
+    const { transcript, fetches } = await openTask([init]);
+    expect(await transcript.findByRole('status')).toHaveTextContent('main กำลังทำงาน');
+    expect(mainNode()).toHaveTextContent('Sonnet 5.5, effort high');
+    const ws = FakeSocket.last;
+    ws.connect();
+    const live = (...events: SessionEventDto[]) => events.forEach((e) => ws.event(e));
+    live(...answered(2, tests));
+    expect(transcript.getByRole('status')).toHaveTextContent(/^Run the tests$/);
+    expect(mainNode()).toHaveTextContent(/^main coderRun the tests$/);
+    live(...answered(4, ['Read', { file_path: '/w/src/a.ts' }]));
+    expect(transcript.getByRole('status')).toHaveTextContent(/^Read src\/a\.ts$/);
+    live(...answered(6, created('1', 'Fix the bug', 'Fixing the bug'), updated('1', { status: 'in_progress' })));
+    expect(transcript.getByRole('status')).toHaveTextContent(/^Fixing the bug$/);
+    expect(mainNode()).toHaveTextContent('Fixing the bug');
+    // One history for both.
+    expect(fetches()).toEqual(['0']);
+  });
+
+  it('keeps the activity of a running session in the session line while another one is open', async () => {
+    const worker = session({ id: 's2', parentId: 's1', role: 'worker', key: 'w1', agent: 'writer' });
+    const stored = { s1: [init, ...answered(2, tests)], s2: [init, ...answered(2, ['Write', { file_path: '/w/README.md', content: 'x' }])] };
+    const reads: string[] = [];
+    const history = (id: 's1' | 's2') => (req: { path: string }) => {
+      reads.push(id);
+      const after = Number(new URLSearchParams(req.path.split('?')[1]).get('after'));
+      return { events: stored[id].filter((e) => e.seq > after), hasMore: false };
+    };
+    const detail = taskDetail({}, { sessions: [session(), worker] });
+    const { user, transcript } = await openTask([], { 'GET /tasks/t1': () => detail, 'GET /sessions/s1/events': history('s1'), 'GET /sessions/s2/events': history('s2') });
+    const workerNode = () => screen.getByRole('button', { name: /^w1 writer/ });
+    await waitFor(() => expect(workerNode()).toHaveTextContent('Write README.md'));
+    expect(mainNode()).toHaveTextContent('Run the tests');
+    await user.click(workerNode());
+    expect(await transcript.findByRole('button', { name: /README\.md/ })).toBeInTheDocument();
+    // Only the open session's line and box are above the composer.
+    expect(screen.getAllByRole('group', { name: /^สถานะของ/ }).map((e) => e.getAttribute('aria-label'))).toEqual(['สถานะของ w1']);
+    expect(screen.getByRole('textbox')).toHaveAccessibleName(/ส่งถึง w1/);
+    FakeSocket.last.connect();
+    FakeSocket.last.event(event(4, 'assistant', assistant('m9', toolBlock('z', 'Bash', { command: 'git diff', description: 'Check the change' }))));
+    await waitFor(() => expect(mainNode()).toHaveTextContent('Check the change'));
+    await user.click(mainNode());
+    expect(await transcript.findByRole('button', { name: /Run the tests/ })).toBeInTheDocument();
+    // Changing the session on screen reads nothing again.
+    expect(reads.sort()).toEqual(['s1', 's2']);
+  });
+
+  it('a session that waits or is done says so instead', async () => {
+    let status: 'waiting' | 'idle' = 'waiting';
+    const { transcript, refresh } = await openTask([init, ...answered(2, tests)], { 'GET /tasks/t1': () => taskDetail({ status }) });
+    await transcript.findByRole('button', { name: /Run the tests/ });
+    expect(mainNode()).toHaveTextContent(/^main coderรอคุณ$/);
+    expect(transcript.queryByRole('status')).not.toBeInTheDocument();
+    status = 'idle';
+    await refresh();
+    await waitFor(() => expect(mainNode()).toHaveTextContent(/^main coderว่าง คุยต่อได้$/));
+  });
+});
+
 describe('status strip', () => {
   const strip = () => screen.getByRole('group', { name: 'สถานะของ main' });
-  const openDetails = async (user: Awaited<ReturnType<typeof openTask>>['user']) => {
-    await user.click(screen.getByRole('button', { name: 'รายละเอียดของ main' }));
-    return within(await screen.findByRole('dialog', { name: 'รายละเอียดของ main' }));
-  };
 
   it('shows one line, and ⋯ opens the details until Esc or a click outside', async () => {
     const history = [
