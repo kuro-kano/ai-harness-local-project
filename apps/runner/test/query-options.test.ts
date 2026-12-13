@@ -82,15 +82,16 @@ describe('buildQueryOptions', () => {
     }
   });
 
-  it('a session on Claude reaches only its own workspace with file tools, in every mode; one on Ollama still asks', async () => {
+  it('a session reaches only its own workspace with file tools, in every mode, on Claude and on Ollama', async () => {
     const local = { auth: 'gateway', model: 'ollama:m', env: GATEWAY } as const;
-    for (const permissionMode of ['default', 'acceptEdits', 'dontAsk', 'auto'] as const) {
-      expect(await verdict({ permissionMode }, '/workspaces/other/a'), permissionMode).toMatchObject(DENIED);
-      expect(await verdict({ permissionMode }, '/workspaces/demo/a'), permissionMode).toEqual({});
-      expect(await verdict({ permissionMode }, '/sessions/s1/plans/p.md'), permissionMode).toEqual({});
+    const modes = ['default', 'acceptEdits', 'dontAsk'] as const;
+    for (const config of [...modes.map((permissionMode) => ({ permissionMode })), { permissionMode: 'auto' } as const, ...modes.map((permissionMode) => ({ ...local, permissionMode }))]) {
+      const what = JSON.stringify(config);
+      expect(await verdict(config, '/workspaces/other/a'), what).toMatchObject(DENIED);
+      expect(await verdict(config, '/sessions/other/a'), what).toMatchObject(DENIED);
+      expect(await verdict(config, '/workspaces/demo/a'), what).toEqual({});
+      expect(await verdict(config, '/sessions/s1/plans/p.md'), what).toEqual({});
     }
-    expect(await verdict(local, '/workspaces/other/a')).toEqual({});
-    expect(await verdict(local, '/sessions/other/a')).toMatchObject(DENIED);
   });
 
   it("tells the check of auto mode about the shared container, next to Claude Code's own entries and nothing else", () => {

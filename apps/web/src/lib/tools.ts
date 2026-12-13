@@ -1,5 +1,6 @@
 import { FilePen, Globe, Plug, Search, Terminal, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { OTHER_SESSIONS_REFUSAL, OUTSIDE_REFUSAL, UNCHECKED_REFUSAL, harnessRefusal } from '@harness/shared';
 import { isTodoTool } from './todos.ts';
 import type { ToolItem, TranscriptItem } from './transcript.ts';
 
@@ -34,6 +35,7 @@ export function toolArg(name: string, input: Record<string, unknown>, cwd = ''):
 export const toolDescription = (name: string, input: Record<string, unknown>): string =>
   name.startsWith('mcp__') || isTodoTool(name) ? '' : str(input.description).replace(/\s+/g, ' ').trim();
 
+const firstLine = (text: string) => text.trim().split('\n', 1)[0]!;
 const relative = (file: string, cwd: string) => (cwd && file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file);
 
 const ASKS: Record<string, string> = {
@@ -153,12 +155,25 @@ export function changedFiles(items: readonly TranscriptItem[], cwd = ''): Change
   return [...files.values()];
 }
 
+/** Why the harness refuses a call. The agent reads it in English. */
+const REFUSED: [start: string, text: string][] = [
+  [OTHER_SESSIONS_REFUSAL, 'ไฟล์ของ session อื่น'],
+  [OUTSIDE_REFUSAL, 'อยู่นอก workspace'],
+  [UNCHECKED_REFUSAL, 'ตรวจ path ไม่ได้'],
+];
+
+/** The harness's own reason for refusing this call, as the agent got it; null when it did not refuse it. */
+export const refusalOf = ({ result }: Pick<ToolItem, 'result'>): string | null => (result?.isError ? harnessRefusal(result.text) : null);
+
 /** The short text at the end of a tool row. */
-export function outcomeText({ name, result, notRun }: ToolItem): string {
+export function outcomeText(item: ToolItem): string {
+  const { name, result, notRun } = item;
   if (notRun) return 'ไม่ได้รัน';
   if (!result) return '';
   // The words app answers a denied card with.
   if (result.isError && result.text.includes('The user denied this call')) return 'ไม่อนุญาต';
-  if (result.isError) return result.text.replace(/<\/?tool_use_error>/g, '').trim().split('\n', 1)[0] || 'ผิดพลาด';
+  const refusal = refusalOf(item);
+  if (refusal !== null) return `ถูกปฏิเสธ: ${REFUSED.find(([start]) => refusal.startsWith(start))?.[1] ?? firstLine(refusal)}`;
+  if (result.isError) return firstLine(result.text.replace(/<\/?tool_use_error>/g, '')) || 'ผิดพลาด';
   return name === 'Read' ? `${lines(result.text).length} บรรทัด` : '';
 }

@@ -1,5 +1,6 @@
 import { FilePen, Globe, Plug, Search, Terminal, Wrench } from 'lucide-react';
 import { describe, expect, it } from 'vitest';
+import { OTHER_SESSIONS_REFUSAL, UNCHECKED_REFUSAL, outsideRefusal } from '@harness/shared';
 import type { SessionEventDto } from '@harness/shared';
 import { currentActivity } from '@/lib/activity.ts';
 import { isShownAsTodo, todoList } from '@/lib/todos.ts';
@@ -83,6 +84,17 @@ describe('stored events', () => {
       event(4, 'user', toolResult('b', 'The user denied this call.', true)),
     );
     expect(t.items.map((i) => outcomeText(i as ToolItem))).toEqual(['ไม่ได้รัน', 'ไม่อนุญาต']);
+  });
+
+  it('a call that the harness refused says so and why, not that a hook failed', () => {
+    const refused = (text: string) => outcomeText({ ...(build(event(1, 'assistant', assistant('m1', toolBlock('a', 'Bash', { command: 'x' }))), event(2, 'user', toolResult('a', text, true))).items[0] as ToolItem) });
+    expect(refused(`PreToolUse:Bash hook error: ${OTHER_SESSIONS_REFUSAL}`)).toBe('ถูกปฏิเสธ: ไฟล์ของ session อื่น');
+    // app's own refusal, without Claude Code's words before it.
+    expect(refused(OTHER_SESSIONS_REFUSAL)).toBe('ถูกปฏิเสธ: ไฟล์ของ session อื่น');
+    expect(refused(`PreToolUse:Read hook error: ${outsideRefusal('/workspaces/demo')}`)).toBe('ถูกปฏิเสธ: อยู่นอก workspace');
+    expect(refused(`PreToolUse:Read hook error: ${UNCHECKED_REFUSAL}: too many symbolic links in /w/a`)).toBe('ถูกปฏิเสธ: ตรวจ path ไม่ได้');
+    expect(refused('PreToolUse:Read hook error: A reason of P5.\nMore.')).toBe('ถูกปฏิเสธ: A reason of P5.');
+    expect(refused('Permission to use Bash has been denied.')).toBe('Permission to use Bash has been denied.');
   });
 
   it('leaves out thinking without text, which most models send', () => {

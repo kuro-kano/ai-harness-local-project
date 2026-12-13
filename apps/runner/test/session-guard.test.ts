@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
-import { OTHER_SESSIONS_REFUSAL } from '@harness/shared/session-files';
-import { outsideRefusal, realOf, sessionGuard } from '../src/session-guard.ts';
+import { OTHER_SESSIONS_REFUSAL, harnessRefusal, outsideRefusal } from '@harness/shared';
+import { realOf, sessionGuard } from '../src/session-guard.ts';
 
 const ME = '019b0000-0000-7000-8000-000000000001';
 const OTHER = '019b0000-0000-7000-8000-000000000002';
@@ -21,15 +21,15 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-const guard = async (tool_name: string, tool_input: Record<string, unknown>, { dir = sessionsDir, workspace, from = cwd }: { dir?: string; workspace?: string; from?: string } = {}) => {
+const guard = async (tool_name: string, tool_input: Record<string, unknown>, { dir = sessionsDir, workspace = cwd, from = cwd }: { dir?: string; workspace?: string; from?: string } = {}) => {
   const input: PreToolUseHookInput = { hook_event_name: 'PreToolUse', session_id: 's', transcript_path: 't', cwd: from, tool_name, tool_input, tool_use_id: 'toolu_1' };
-  const hook = sessionGuard({ id: ME, sessionsDir: dir, home: path.join(root, 'home'), ...(workspace && { workspace }) });
+  const hook = sessionGuard({ id: ME, sessionsDir: dir, home: path.join(root, 'home'), workspace });
   return hook(input, 'toolu_1', { signal: new AbortController().signal });
 };
 const refusedWith = (permissionDecisionReason: string) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason } });
 const REFUSED = refusedWith(OTHER_SESSIONS_REFUSAL);
 
-describe("sessionGuard: other sessions' folders, in every session", () => {
+describe("sessionGuard: other sessions' folders", () => {
   const check = (tool: string, input: Record<string, unknown>, dir = sessionsDir) => guard(tool, input, { dir });
 
   it("refuses another session's folder by its path, however it is written", async () => {
@@ -61,9 +61,9 @@ describe("sessionGuard: other sessions' folders, in every session", () => {
     expect(await check('Read', { file_path: path.join(sessionsDir, ME, 'a.txt') }, linked)).toEqual({});
   });
 
-  it("decides nothing about the session's own folder, the workspace, other files and other tools", async () => {
+  it("decides nothing about the session's own folder, the workspace and other tools", async () => {
     symlinkSync(path.join(sessionsDir, ME), path.join(cwd, 'mine'));
-    for (const file_path of [path.join(sessionsDir, ME, 'a.txt'), 'mine/a.txt', 'new/deep.txt', '/etc/hostname', '~/notes.txt']) {
+    for (const file_path of [path.join(sessionsDir, ME, 'a.txt'), 'mine/a.txt', 'new/deep.txt']) {
       expect(await check('Read', { file_path }), file_path).toEqual({});
     }
     expect(await check('Bash', { command: 'npm test' })).toEqual({});
@@ -78,8 +78,39 @@ describe("sessionGuard: other sessions' folders, in every session", () => {
   });
 });
 
-describe('sessionGuard: only the own workspace, in sessions on Claude', () => {
-  const check = (tool: string, input: Record<string, unknown>, from = cwd) => guard(tool, input, { workspace: cwd, from });
+describe('sessionGuard: Bash, which it sees only as text', () => {
+  it("refuses a command that has another session's folder in full, its own is free", async () => {
+    for (const command of [`cat ${sessionsDir}/${OTHER}/a.txt`, `cd ${sessionsDir}/${OTHER} && cat *`, `cat "${sessionsDir}/planner-${OTHER}/a.txt"`]) {
+      expect(await guard('Bash', { command }), command).toEqual(REFUSED);
+    }
+    expect(await guard('Bash', { command: `cat ${sessionsDir}/${ME}/a.txt` })).toEqual({});
+  });
+
+  /** DESIGN.md "Security": open until P5's sandbox. When one of these is refused, that table is out of date. */
+  it.each([
+    ['a glob', () => `cat ${sessionsDir}/*/a.txt`],
+    ['a part of the id', () => `cat ${sessionsDir}/${OTHER.slice(0, 8)}*/a.txt`],
+    ['a variable', () => `D=${sessionsDir}; cat $D/${OTHER}/a.txt`],
+    ['cd into the folder above', () => `cd ${sessionsDir} && cat ${OTHER}/a.txt`],
+    ['another way to write the path', () => `cat ${sessionsDir}//${OTHER}/a.txt`],
+    ["the session's own folder in the environment", () => 'cat "$CLAUDE_CONFIG_DIR"/../*/a.txt'],
+    ['a search from above', () => `grep -r x ${sessionsDir}`],
+  ])('does not see through %s', async (_how, command) => {
+    expect(await guard('Bash', { command: command() })).toEqual({});
+  });
+});
+
+describe("sessionGuard: what the agent gets is recognised as the harness's refusal", () => {
+  it('also after the words Claude Code puts before it, and nothing else is', () => {
+    expect(harnessRefusal(`PreToolUse:Bash hook error: ${OTHER_SESSIONS_REFUSAL}`)).toBe(OTHER_SESSIONS_REFUSAL);
+    expect(harnessRefusal(`PreToolUse:mcp__x__y hook error: ${outsideRefusal('/w')}`)).toBe(outsideRefusal('/w'));
+    expect(harnessRefusal(OTHER_SESSIONS_REFUSAL)).toBe(OTHER_SESSIONS_REFUSAL);
+    for (const output of ['', 'Exit code 1\nPreToolUse:Bash hook error: x', `I read: ${OTHER_SESSIONS_REFUSAL}`, 'PostToolUse:Bash hook error: x']) expect(harnessRefusal(output), output).toBeNull();
+  });
+});
+
+describe('sessionGuard: only the own workspace', () => {
+  const check = (tool: string, input: Record<string, unknown>, from = cwd) => guard(tool, input, { from });
   let other: string;
   beforeEach(() => {
     other = path.join(root, 'workspaces', 'other');

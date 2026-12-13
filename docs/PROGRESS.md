@@ -138,12 +138,12 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] One shared mechanism with the 500 ms of part D: after an answer on an approval card, the answers of every approval card of that session; ปิดงาน and ทำต่อ after they appear; no disabled look
   - [x] Focus never goes to an approval card's buttons by itself
   - [x] Tests with fake timers, break-checks, DESIGN.md, this file, commit
-- [ ] Before step 8: part F, the runner's hook (asked by the user 2026-12-13; its own commit)
-  - [ ] File tools of sessions on Ollama stay in the workspace too, without a card
-  - [ ] The harness's refusals show as refused ("ถูกปฏิเสธ" and the reason), not as a hook error
-  - [ ] Report: how the hook finds other sessions' folders in Bash commands, and whether a glob, a variable or cd gets past it; into the Security table and the P5 prompt
-  - [ ] The injection test in P5's threat-model pass
-  - [ ] Tests, break-checks, DESIGN.md, this file, commit
+- [x] Before step 8: part F, the runner's hook (asked by the user 2026-12-13; its own commit)
+  - [x] File tools of sessions on Ollama stay in the workspace too, without a card
+  - [x] The harness's refusals show as refused ("ถูกปฏิเสธ" and the reason), not as a hook error
+  - [x] Report: how the hook finds other sessions' folders in Bash commands, and whether a glob, a variable or cd gets past it; into the Security table and the P5 prompt
+  - [x] The injection test in P5's threat-model pass
+  - [x] Tests, break-checks, DESIGN.md, this file, commit
 - [ ] Before step 8: part G, long tool output saved to a file (asked by the user 2026-12-13; its own commit)
   - [ ] A chip instead of the path, on the tool row and in the agent's text; opens the file as plain text in a new tab
   - [ ] A new RPC to the runner that reads only the session's own `tool-results`, with a size cap
@@ -468,3 +468,16 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - The 500 ms of the approval cards start at the click, not at app's answer, and also hold a card that comes after the last one is gone. Ctrl+Enter is held too. Cards of other sessions are not.
   - No approval card puts the focus on a button any more, also not the first one with `defaultToNo`, which started on Deny: the card's frame takes it. The SDK's text says to open such a prompt on its decline option; its purpose, that no single key approves, still holds.
   - ทำต่อ is also the button on the card of a stopped session, so that one waits 500 ms too, with its Ctrl+Enter. ปิดงาน and ทำต่อ dim only for their own request, not for the stop that still waits.
+
+### Before step 8, part F: the runner's hook
+- Asked by the user 2026-12-13: one rule for file paths in every session, refusals that look like refusals, and a report on Bash.
+- Why sessions on Ollama kept their cards: only because the user's words in part C named Claude sessions. Nothing depended on it, so it was changed.
+- Measured with the real CLI and the fake API:
+  - The hook did answer with a deny decision. "PreToolUse:Bash hook error: …" is how Claude Code words any deny of a hook; the message's `tool_result_meta` says `refused_by: hook` and `decision: reject` (DESIGN.md "ความต่างของ SDK" row 32).
+  - 19 ways to write a Bash command that opens another session's file: the hook refuses only `/sessions/<uuid>` written in full. Globs, variables, `cd /sessions`, `//`, `/./`, quotes inside the path, `$CLAUDE_CONFIG_DIR/..`, `grep -r` and `find` from above, and a program get past it. With auto-accept off, Claude Code's `blockedPath` lets app refuse most of them, and the rest raise an ordinary card; with it on, only the classifier is left. The table is in DESIGN.md "Security"; nothing was closed, as asked.
+- Files, shared: `src/refusals.ts` (new: the refusal texts, `harnessRefusal()`), `src/session-files.ts`, `src/index.ts`.
+- Files, runner: `src/session-guard.ts` (the workspace is required now), `src/query-options.ts`; tests `test/session-guard.test.ts` (also what gets past the hook), `test/query-options.test.ts`, `test/contract.test.ts` (`withoutHook()`: three tests of Claude Code's own behaviour used an Ollama session to get past the hook; a new test that a refusal is a decision and shows as refused).
+- Files, app: `src/sessions/calls.ts` (an import). Files, web: `src/lib/tools.ts` (`refusalOf()`, `outcomeText()`), `src/components/tool-row.tsx`; tests `test/transcript.test.ts`, `test/live.test.tsx`.
+- Files, docs: `docs/DESIGN.md` ("โฟลเดอร์ของ session", "การ์ด approval", SDK row 32, the Security table, the P5 prompt with the injection test), this file.
+- Tests: typecheck and lint pass; 1,050 tests pass in 55 files (1,038 before). Each of 15 breaks made a test fail, then the file was restored.
+- Decisions made on the way (in DESIGN.md): the reasons show in short Thai on the row, and the opened row has the English text the agent got. The agent itself still reads Claude Code's "hook error" words, which nobody can change from the hook. Blocks by the classifier and by deny rules are not the harness's own and look as before.

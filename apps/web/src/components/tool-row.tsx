@@ -1,6 +1,6 @@
 import { ChevronRight } from 'lucide-react';
 import { createElement, memo, useId, useState } from 'react';
-import { changeOf, outcomeText, toolArg, toolDescription, toolIcon } from '@/lib/tools.ts';
+import { changeOf, outcomeText, refusalOf, toolArg, toolDescription, toolIcon } from '@/lib/tools.ts';
 import type { ToolItem } from '@/lib/transcript.ts';
 import { cn } from '@/lib/utils.ts';
 import { ChangeView } from './change-view.tsx';
@@ -8,7 +8,8 @@ import { Lamp } from './lamp.tsx';
 
 /**
  * One call on one line; a press shows its input and output. The lamp only appears when the call
- * waits for the user or failed (docs/ui States.dc.html).
+ * waits for the user or failed (docs/ui States.dc.html): a call that the user or the harness refused
+ * did not fail.
  */
 export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { item: ToolItem; waiting: boolean; working: boolean; cwd: string }) {
   const [open, setOpen] = useState(false);
@@ -16,7 +17,8 @@ export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { 
   const description = toolDescription(item.name, item.input);
   const arg = toolArg(item.name, item.input, cwd);
   const outcome = outcomeText(item);
-  const failed = item.result?.isError === true && outcome !== 'ไม่อนุญาต' && !item.notRun;
+  const refusal = refusalOf(item);
+  const failed = item.result?.isError === true && outcome !== 'ไม่อนุญาต' && refusal === null && !item.notRun;
   const status = waiting ? 'รอคุณ' : outcome || (!item.result && working ? 'กำลังรัน…' : '');
   return (
     <li className="not-first:mt-1">
@@ -59,7 +61,7 @@ export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { 
             <div>
               <p className="m-0 mb-1 text-small text-muted">ผลลัพธ์</p>
               <pre tabIndex={0} className="code-block max-h-80 overflow-y-auto whitespace-pre-wrap">
-                {item.result.text || '(ว่าง)'}
+                {(refusal ?? item.result.text) || '(ว่าง)'}
               </pre>
             </div>
           ) : null}

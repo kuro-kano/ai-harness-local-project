@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { HARNESS_EVENT, UserQuestion, parseRule } from '@harness/shared';
-import { OTHER_SESSIONS_REFUSAL, reachesOtherSessions } from '@harness/shared/session-files';
+import { HARNESS_EVENT, OTHER_SESSIONS_REFUSAL, UserQuestion, parseRule } from '@harness/shared';
+import { reachesOtherSessions } from '@harness/shared/session-files';
 import type { ApprovalDecision, HarnessNotRunEvent, PendingApproval, PermissionRequestParams, PermissionResult } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { HttpError } from '../http-error.ts';

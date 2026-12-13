@@ -1,7 +1,8 @@
 import { readlink, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { HookCallback, HookJSONOutput } from '@anthropic-ai/claude-agent-sdk';
-import { OTHER_SESSIONS_REFUSAL, inOtherSession, namedPaths, reachesOtherSessions, within } from '@harness/shared/session-files';
+import { OTHER_SESSIONS_REFUSAL, UNCHECKED_REFUSAL, outsideRefusal } from '@harness/shared';
+import { inOtherSession, namedPaths, reachesOtherSessions, within } from '@harness/shared/session-files';
 
 /** More links than this in one path is a loop. */
 const MAX_LINKS = 40;
@@ -15,21 +16,19 @@ type GuardedSession = {
   /** Holds one folder per session. */
   sessionsDir: string;
   home: string | undefined;
-  /** The only folder file tools may use, beside the session's own in sessionsDir. Not set: anywhere but other sessions' folders. */
-  workspace?: string;
+  /** The only folder file tools may use, beside the session's own in sessionsDir. */
+  workspace: string;
 };
-
-/** What a file tool gets for a path outside the session's workspace, so that the agent knows where it may work. */
-export const outsideRefusal = (workspace: string) => `File tools only reach this session's workspace, ${workspace}. Use a path inside it.`;
 
 /**
  * A PreToolUse hook that keeps file tools in the session's own folders (DESIGN.md "โฟลเดอร์ของ
- * session"): never the folder of another session and, with a workspace, nothing outside that and the
- * session's own folder, where Claude Code keeps its long tool results and plan files. It sees every
- * call, also those Claude Code allows without asking: in `auto` mode Read, Glob and Grep open any
- * file, and a deny rule cannot say "every folder but mine". Unlike app it sees the files, so it
- * follows symlinks. It decides nothing else: `{}` leaves the call to the rules and the mode. Of Bash
- * it sees only the command. P5 adds the rest (a sandbox, and a log).
+ * session"), in every session: its workspace, and its own folder in sessionsDir, where Claude Code
+ * keeps its long tool results and plan files. It sees every call, also those Claude Code allows
+ * without asking: in `auto` mode Read, Glob and Grep open any file, and a deny rule cannot say
+ * "every folder but mine". Unlike app it sees the files, so it follows symlinks. It decides nothing
+ * else: `{}` leaves the call to the rules and the mode. Of Bash it sees only the command, and refuses
+ * one that names another session's folder in full (what gets past that: DESIGN.md "Security"). P5
+ * adds the rest (a sandbox, and a log).
  *
  * Not the SDK's `permissions.blockReadsOutsideWorkingDirectories`: that also asks about every Bash
  * command that names a path outside, in `auto` too (DESIGN.md "ความต่างของ SDK" row 30).
@@ -42,16 +41,16 @@ export function sessionGuard({ id, sessionsDir, home, workspace }: GuardedSessio
     try {
       if (reachesOtherSessions({ id, toolName, input: toolInput }, cwd, sessionsDir)) return deny(OTHER_SESSIONS_REFUSAL);
       const root = await realOf(sessionsDir);
-      const own = workspace === undefined ? null : [await realOf(workspace), path.join(root, id)];
+      const own = [await realOf(workspace), path.join(root, id)];
       for (const named of namedPaths(toolName, toolInput, cwd, home)) {
         const real = await realOf(named);
         if (inOtherSession(toolName, named, id, sessionsDir) || inOtherSession(toolName, real, id, root)) return deny(OTHER_SESSIONS_REFUSAL);
-        if (own && !own.some((folder) => within(real, folder))) return deny(outsideRefusal(workspace!));
+        if (!own.some((folder) => within(real, folder))) return deny(outsideRefusal(workspace));
       }
       return {};
     } catch (error) {
       // Claude Code goes on when a hook fails, so a path that cannot be checked is refused here.
-      return deny(`The path could not be checked: ${error instanceof Error ? error.message : String(error)}`);
+      return deny(`${UNCHECKED_REFUSAL}: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 }

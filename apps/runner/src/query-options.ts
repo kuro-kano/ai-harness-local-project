@@ -87,7 +87,7 @@ export function buildQueryOptions(
   assertModeFits(config.permissionMode, config.model);
   const env = sessionEnv(config, runner);
   const local = config.model.startsWith(OLLAMA_PREFIX);
-  const guarded = { id: config.sessionId, sessionsDir: runner.sessionsDir, home: env.HOME, ...(!local && { workspace: config.cwd }) };
+  const guarded = { id: config.sessionId, sessionsDir: runner.sessionsDir, home: env.HOME, workspace: config.cwd };
   return {
     model: config.model,
     ...(config.effort && { effort: config.effort }),

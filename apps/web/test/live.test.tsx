@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { outsideRefusal } from '@harness/shared';
 import type { SessionEventDto, WsEvent } from '@harness/shared';
 import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
 import { useUi } from '@/stores/ui.ts';
@@ -170,6 +171,28 @@ const openDetails = async (user: Awaited<ReturnType<typeof openTask>>['user']) =
   await user.click(screen.getByRole('button', { name: 'รายละเอียดของ main' }));
   return within(await screen.findByRole('dialog', { name: 'รายละเอียดของ main' }));
 };
+
+describe('a call that the harness refused', () => {
+  it('has no red lamp, says why, and opens to the reason without the words about a hook', async () => {
+    const refusal = outsideRefusal('/workspaces/demo');
+    const { transcript, user } = await openTask([
+      event(1, 'assistant', assistant('m1', toolBlock('a', 'Read', { file_path: '/workspaces/other/a.txt' }))),
+      event(2, 'user', toolResult('a', `PreToolUse:Read hook error: ${refusal}`, true)),
+      event(3, 'assistant', assistant('m2', toolBlock('b', 'Bash', { command: 'false' }))),
+      event(4, 'user', toolResult('b', 'Exit code 1', true)),
+    ]);
+    const row = await transcript.findByRole('button', { name: /Read/ });
+    expect(row).toHaveTextContent('ถูกปฏิเสธ: อยู่นอก workspace');
+    expect(row).not.toHaveTextContent(/ผิดพลาด|hook/);
+    expect(row.querySelector('.lamp')).toBeNull();
+    const failed = transcript.getByRole('button', { name: /Bash/ });
+    expect(failed).toHaveTextContent('ผิดพลาด');
+    expect(failed.querySelector('.lamp')).not.toBeNull();
+    await user.click(row);
+    expect(transcript.getByText(refusal)).toBeInTheDocument();
+    expect(transcript.queryByText(/hook error/)).not.toBeInTheDocument();
+  });
+});
 
 describe('what a session is doing', () => {
   const init = event(1, 'system', { type: 'system', subtype: 'init', cwd: '/w', permissionMode: 'default', tools: ['Read', 'Bash'] });

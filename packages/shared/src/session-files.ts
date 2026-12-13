@@ -7,8 +7,6 @@ import type { PermissionRequestParams } from './rpc/methods.ts';
  * `@harness/shared/session-files`, never from the package's main entry, which the browser loads too.
  */
 
-export const OTHER_SESSIONS_REFUSAL = 'The files of other sessions are off limits. Use a path that does not include them.';
-
 const SEARCHES = ['Glob', 'Grep'];
 const FILE_TOOLS = ['Read', 'Write', 'Edit', 'NotebookEdit', ...SEARCHES];
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
