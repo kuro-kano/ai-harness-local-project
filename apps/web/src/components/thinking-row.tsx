@@ -25,7 +25,7 @@ export const ThinkingRow = memo(function ThinkingRow({ text, writing = false }: 
         className="group flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border border-transparent bg-transparent px-2.5 py-0 text-left text-small text-muted transition-colors hover:border-line-strong hover:bg-track focus-visible:border-line-strong focus-visible:bg-track aria-expanded:border-line-strong aria-expanded:bg-track"
       >
         <span aria-hidden="true" className="size-2 flex-none" />
-        <span className="flex w-34 flex-none items-center gap-1.5">
+        <span className="flex w-24 flex-none items-center gap-1.5 sm:w-34">
           <Brain aria-hidden="true" className="size-3.5 flex-none" />
           {writing ? 'กำลังคิด…' : 'คิด'}
         </span>

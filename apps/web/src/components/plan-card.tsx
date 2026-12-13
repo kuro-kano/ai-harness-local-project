@@ -212,6 +212,9 @@ function TitleField({ edits, title, disabled }: { edits: PlanEdits; title: strin
   );
 }
 
+/** As wide as its longest option. With `w-full` alone a narrow window shrinks the select to its arrow instead of scrolling the table. */
+const CELL_SELECT = 'w-auto min-w-full';
+
 /** Session, Agent, Model, Effort, Budget, อนุมัติอัตโนมัติ and เริ่ม of main and each worker. */
 function SessionsTable({
   plan,
@@ -263,6 +266,7 @@ function SessionsTable({
                 value={w.run}
                 disabled={disabled}
                 onChange={(e) => setWorker(w.key, { run: e.target.value === 'manual' ? 'manual' : 'auto' })}
+                className={CELL_SELECT}
               >
                 <option value="auto">{RUN_TEXT.auto}</option>
                 <option value="manual">{RUN_TEXT.manual}</option>
@@ -310,7 +314,13 @@ function SessionRow({
       </th>
       <td className="py-1.5 pr-3">{session.agent}</td>
       <td className="py-1.5 pr-3">
-        <NativeSelect aria-label={`Model ของ ${name}`} value={session.model} disabled={disabled} onChange={(e) => onChange({ model: e.target.value })}>
+        <NativeSelect
+          aria-label={`Model ของ ${name}`}
+          value={session.model}
+          disabled={disabled}
+          onChange={(e) => onChange({ model: e.target.value })}
+          className={CELL_SELECT}
+        >
           {models.map((id) => (
             <option key={id} value={id}>
               {modelIds.includes(id) ? modelLabel(id) : `${modelLabel(id)} (ไม่มีใน models.yaml)`}
@@ -327,6 +337,7 @@ function SessionRow({
             value={session.effort}
             disabled={disabled}
             onChange={(e) => onChange({ effort: Effort.options.find((o) => o === e.target.value) ?? session.effort })}
+            className={CELL_SELECT}
           >
             {Effort.options.map((effort) => (
               <option key={effort} value={effort}>

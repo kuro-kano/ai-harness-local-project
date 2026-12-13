@@ -31,17 +31,18 @@ export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { 
   const status = waiting ? 'รอคุณ' : label(outcome) || (!item.result && working ? 'กำลังรัน…' : '');
   return (
     <li className="not-first:mt-1">
-      <div className="flex items-center gap-2">
+      {/* In a narrow window the chip goes below its line, which would not fit next to it. */}
+      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
         <button
           type="button"
           aria-expanded={open}
           aria-controls={open ? id : undefined}
           onClick={() => setOpen(!open)}
-          className="group flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-[8px] border border-line bg-transparent px-2.5 py-0 text-left text-small text-muted transition-colors hover:border-line-strong hover:bg-track focus-visible:border-line-strong focus-visible:bg-track aria-expanded:border-line-strong aria-expanded:bg-track"
+          className="group flex min-h-9 min-w-0 flex-[1_0_100%] cursor-pointer items-center gap-2.5 rounded-[8px] border border-line bg-transparent px-2.5 py-0 text-left text-small text-muted transition-colors hover:border-line-strong hover:bg-track focus-visible:border-line-strong focus-visible:bg-track aria-expanded:border-line-strong aria-expanded:bg-track sm:flex-1"
         >
           {waiting || failed ? <Lamp small lamp={waiting ? 'need' : 'err'} /> : <span aria-hidden="true" className="size-2 flex-none" />}
           {/* A fixed width, so that the targets of all rows line up. */}
-          <span className="flex w-34 flex-none items-center gap-1.5 font-medium text-accent transition-colors group-hover:text-tool-active group-focus-visible:text-tool-active group-aria-expanded:text-tool-active">
+          <span className="flex w-24 flex-none items-center gap-1.5 font-medium text-accent transition-colors group-hover:text-tool-active group-focus-visible:text-tool-active group-aria-expanded:text-tool-active sm:w-34">
             {createElement(toolIcon(item.name), { 'aria-hidden': true, className: 'size-3.5 flex-none' })}
             <span className="min-w-0 truncate" title={item.name}>
               {item.name}
@@ -58,7 +59,8 @@ export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { 
           ) : (
             <code className="min-w-0 truncate font-mono text-ink">{arg}</code>
           )}
-          <span className="ml-auto max-w-[45%] flex-none truncate pl-3">
+          {/* In a narrow window it gives way too, but only when the text before it has no room left to give. */}
+          <span className="ml-auto max-w-[30%] shrink-[0.1] truncate sm:max-w-[45%] sm:flex-none sm:pl-3">
             {failed ? <span className="sr-only">ผิดพลาด: </span> : null}
             {status}
           </span>

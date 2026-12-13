@@ -110,7 +110,7 @@ Harness แปลง AGENT.md เป็น option ของ SDK ตามตา�
 | `tools` | `tools` (กำหนดว่ามี tool อะไร) + harness tools ตาม role + `AskUserQuestion` เฉพาะ main ส่งเป็นรายชื่อเสมอ: `claude_code` แปลงเป็น `CLAUDE_CODE_TOOLS` (preset ของ SDK ที่ pin ไว้ ลบ tool ที่ห้ามเสมอ) ไม่ส่ง preset ให้ SDK เพื่อไม่ให้ tool ที่ Anthropic เปิดจาก server โผล่มาเอง และไม่รับชื่อ `default` เพราะ CLI ถือว่าเป็นทั้ง preset tool ที่ agent ห้ามถูกตัดออกจากรายชื่อด้วย |
 | `allow` | `allowedTools` (อนุมัติอัตโนมัติ ไม่ได้จำกัด tool) + `mcp__harness__*` + rule แบบ allow จาก `permission_rules` ไม่ใส่ `AskUserQuestion` เพื่อให้คำถามขึ้นการ์ดเสมอ rule ของ tool ที่ใช้ไฟล์ต้องมี path ไม่อย่างนั้น AGENT.md ไม่ผ่าน validate (ดู "ขอบเขตไฟล์") |
 | `deny` | `disallowedTools` + rule แบบ deny จาก `permission_rules` + tool ที่ห้ามเสมอ: `Agent`, `Workflow`, `RemoteTrigger`, `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, `SendMessage`, `ListAgents`, `DesignSync` (ห้ามเปิด agent ตั้งเวลา คุยกับ session อื่น หรือเขียนลงบัญชี claude.ai นอก harness) และ path ที่ห้ามเสมอ: `Read(//proc/**)` (env ของ process อื่น) ซึ่งครอบ `Glob`, `Grep`, `Write` และ `Edit` ด้วย call ที่นั่นถูกปฏิเสธทันทีโดยไม่มีการ์ด app ใส่ให้ทั้งหมด และ runner ใส่ซ้ำอีกชั้น contract test ไม่ผ่านเมื่อ preset `claude_code` มี tool ที่ไม่อยู่ทั้งในรายการนี้และใน `CLAUDE_CODE_TOOLS` |
-| `permission_mode` | `default`: tool นอก allow ขึ้น Approval card · `acceptEdits`: แก้ไฟล์ใน workspace ได้เลย · `dontAsk`: tool นอก allow ถูกปฏิเสธ ไม่รอ user · ส่งค่านี้ให้ SDK ทุกครั้ง · `auto` เขียนใน AGENT.md ไม่ได้: เป็น mode ของ session ของ Claude ที่ user เปิด "อนุมัติอัตโนมัติ" (ดูหัวข้อนั้น) ค่าใน AGENT.md เป็นค่าเริ่มต้นและเป็น mode ที่กลับไปใช้เมื่อปิด |
+| `permission_mode` | `default`: tool นอก allow ขึ้น Approval card · `acceptEdits`: แก้ไฟล์ใน workspace ได้เลย รวมคำสั่งจัดการไฟล์ใน Bash เช่น `mv` และ `rm -rf` (ความต่างของ SDK ข้อ 34) · `dontAsk`: tool นอก allow ถูกปฏิเสธ ไม่รอ user · ส่งค่านี้ให้ SDK ทุกครั้ง · `auto` เขียนใน AGENT.md ไม่ได้: เป็น mode ของ session ของ Claude ที่ user เปิด "อนุมัติอัตโนมัติ" (ดูหัวข้อนั้น) ค่าใน AGENT.md เป็นค่าเริ่มต้นและเป็น mode ที่กลับไปใช้เมื่อปิด |
 | `system_prompt` | `claude_code` = preset `claude_code` + `append` · `custom` = เนื้อหา AGENT.md ล้วน · ทั้งคู่ต่อท้ายด้วย `CLAUDE.md` ของ workspace (ไม่เกิน 8,000 ตัวอักษร), ข้อความ Harness ที่ทุก session ได้ (ดู "Harness (ทุก session)") และ Harness protocol ตาม role |
 | `model: ollama:*` | provider `ollama` ใน Gateway, ไม่ส่ง `effort`, ไม่มี `WebSearch` |
 | ทุก agent | `settingSources: []` (ไม่โหลด settings/hooks ที่มากับ repo), `title` = session id (Claude Code จึงไม่ตั้งชื่อ session เองด้วย call ของ model ดู "ความต่างของ SDK" ข้อ 19), `strictMcpConfig: true` (ใช้เฉพาะ MCP server ที่ app ส่ง ไม่โหลด `.mcp.json` ของ repo หรือของบัญชี), โฟลเดอร์ของตัวเองใน `sessions/` และไม่มี memory ข้าม session (ดู "โฟลเดอร์ของ session"), `PreToolUse` hook ที่ให้ tool ที่ใช้ไฟล์เข้าได้แค่ workspace กับโฟลเดอร์ของ session และปฏิเสธ call ไปหาโฟลเดอร์ของ session อื่น (runner ใส่เอง ดูหัวข้อเดียวกัน), `maxTurns`, budget ที่ Gateway ส่วน session ของ Claude ยกเว้น Planner ได้ `thinking: { type: "adaptive", display: "summarized" }` (ดู "ความต่างของ SDK" ข้อ 23) |
@@ -123,7 +123,7 @@ Agent เริ่มต้น:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `orchestrator` | main | Opus 5.5 | high | Read, Glob, Grep, AskUserQuestion | default | $5.00 | 40 |
 | `assistant` | main | Sonnet 5.5 | medium | Read, Glob, Grep, WebSearch, WebFetch, AskUserQuestion | default | $5.00 | 30 |
-| `coder` | both | Sonnet 5.5 | high | `claude_code` ยกเว้น WebSearch, WebFetch และเพิ่ม `TaskCreate`, `TaskUpdate`, `TaskList` (AGENT.md เขียนเป็นรายชื่อครบ) | acceptEdits (Bash ที่ไม่ใช่ read-only ขึ้น Approval) | $5.00 | 80 |
+| `coder` | both | Sonnet 5.5 | high | `claude_code` ยกเว้น WebSearch, WebFetch และเพิ่ม `TaskCreate`, `TaskUpdate`, `TaskList` (AGENT.md เขียนเป็นรายชื่อครบ) | acceptEdits (Bash อื่นขึ้น Approval ยกเว้นคำสั่งอ่านอย่างเดียวและคำสั่งจัดการไฟล์ใน workspace ดูความต่างของ SDK ข้อ 34) | $5.00 | 80 |
 | `researcher` | worker | Sonnet 5.5 | medium | WebSearch, WebFetch, Read, Write, Glob, Grep | dontAsk + allow `WebSearch`, `WebFetch`, `Edit(./**)` | $5.00 | 40 |
 | `reviewer` | worker | Sonnet 5.5 | high | Read, Glob, Grep, Bash | default + allow `Bash(git diff *)` (`npm test` ขึ้น Approval) | $5.00 | 40 |
 | `writer` | both | Sonnet 5.5 | medium | Read, Write, Edit, Glob, Grep | acceptEdits | $5.00 | 40 |
@@ -576,7 +576,7 @@ Task view:
 แถว tool และ diff:
 
 - **Icon ตามชนิดของ tool** (lucide 14 px): Read, Glob, Grep = `Search` · Write, Edit, MultiEdit, NotebookEdit = `FilePen` · Bash = `Terminal` · WebSearch, WebFetch = `Globe` · `mcp__*` = `Plug` · นอกนั้น = `Wrench`
-- **ชื่อ tool**: `--accent` สีเดียวทุก tool น้ำหนัก 500 ไม่ขีดเส้นใต้ icon กับชื่ออยู่ในช่องกว้างคงที่ ไฟล์หรือคำสั่งจึงเริ่มตรงกันทุกแถว ชื่อที่ยาวเกินถูกตัดและดูชื่อเต็มได้จาก tooltip บนพื้น `--track` ใช้ `--tool-active` ซึ่งใน Daylight คือ `--accent-hover` เพราะ `--accent` ได้แค่ 4.29:1
+- **ชื่อ tool**: `--accent` สีเดียวทุก tool น้ำหนัก 500 ไม่ขีดเส้นใต้ icon กับชื่ออยู่ในช่องกว้างคงที่ ไฟล์หรือคำสั่งจึงเริ่มตรงกันทุกแถว ชื่อที่ยาวเกินถูกตัดและดูชื่อเต็มได้จาก tooltip หน้าต่างที่แคบกว่า 640px ใช้ช่องที่แคบลงเท่ากันทุกแถว และสถานะท้ายแถว ("ถูกปฏิเสธ: …") ได้ไม่เกิน 30% ของแถว บนพื้น `--track` ใช้ `--tool-active` ซึ่งใน Daylight คือ `--accent-hover` เพราะ `--accent` ได้แค่ 4.29:1
 - **Diff**: บรรทัดที่เพิ่มมี "+" และพื้น `--diff-add-bg` บรรทัดที่ลบมี "-" และพื้น `--diff-del-bg` ตัวอักษรเป็น `--ink` บรรทัดที่ไม่เปลี่ยนเป็น `--muted` ไม่มีพื้น หัว hunk (`@@`) เป็น `--muted` ตัวเล็ก แสดงเมื่อมีมากกว่าหนึ่ง hunk เครื่องหมายอยู่ในช่องของตัวเองและไม่ติดไปตอน copy
 - **ไฟล์ใหม่**: ทุกบรรทัดมี "+" แต่ไม่มีพื้นสี
 - **ที่มาของ diff**: `tool_use_result` ของ SDK (contract test ตรวจกับ CLI จริง) Edit และ Write ที่เขียนทับใช้ `structuredPatch` ส่วน NotebookEdit เทียบ `old_source` กับ source ใหม่ ก่อนมีผลลัพธ์ (การ์ด approval, กำลังรัน, ผิดพลาด) Edit เทียบ `old_string` กับ `new_string` และ Write ที่ไม่มีเนื้อหาเดิมให้เทียบแสดงแบบไฟล์ใหม่
@@ -585,7 +585,7 @@ Task view:
 ผลลัพธ์ที่ยาวเกิน (ตัดสินใจ 2026-12-13 ตามที่ user ขอ): Claude Code เก็บผลลัพธ์ที่ยาวเกินเป็นไฟล์ใน `/sessions/<session id>/projects/<workspace>/<SDK session id>/tool-results/` แล้วให้ path กับ agent พร้อมส่วนต้น (ดู "ความต่างของ SDK" ข้อ 33) ไฟล์อยู่ที่เดิม แต่ user ไม่เห็น path:
 
 - **Chip** "ผลลัพธ์เต็ม · 341 KB" แทน path กดแล้วเปิดไฟล์เป็นข้อความธรรมดาใน tab ใหม่ ขนาดมาจากข้อความของผลลัพธ์ ไม่มีขนาดเมื่อไม่มีผลลัพธ์ไหนบอก อยู่ที่:
-  - ข้างแถว tool (ลิงก์อยู่ในปุ่มไม่ได้) ของ call ที่ผลลัพธ์ถูกเก็บ และของ call ที่ใช้ไฟล์นั้น และในผลลัพธ์ของแถวที่เปิด
+  - ข้างแถว tool (ลิงก์อยู่ในปุ่มไม่ได้) ของ call ที่ผลลัพธ์ถูกเก็บ และของ call ที่ใช้ไฟล์นั้น (หน้าต่างที่แคบกว่า 640px อยู่ใต้แถว) และในผลลัพธ์ของแถวที่เปิด
   - ในข้อความและความคิดของ agent: ข้อความธรรมดา, code ในบรรทัด, code block (block ที่มี chip ไม่มีสี) และลิงก์ที่ชี้ไปไฟล์นั้น
   - บรรทัดที่ใส่ลิงก์ไม่ได้ (แถว tool, ความคิดที่พับอยู่, สิ่งที่กำลังทำล่าสุด และ session line) เขียนว่า "ผลลัพธ์เต็ม" แทน path
 - เฉพาะไฟล์ของ session ที่แสดงอยู่ path ของ session อื่นเป็นข้อความตามเดิม เพราะ app ไม่เปิดให้ การ์ด approval และ input ของ call ในแถวที่เปิดแสดง path จริง เพราะ user ต้องเห็นคำสั่งที่รันตรงตัวอักษร
@@ -655,7 +655,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 
 ถ้าต้องคิดแผนใหม่ ให้กด แก้แผน แล้วพิมพ์ในช่องพิมพ์ซึ่งระหว่างนี้ส่งถึง Planner หรือเลือกคำตอบแล้วกด "ส่งคำตอบให้ Planner" ทั้งสองทางได้ version ใหม่
 
-**ประวัติแผน** อยู่ใน popover ของ ⋯: แต่ละ version มีเวลา, ค่าใช้จ่าย, "ส่วนใหญ่อ่านจาก cache" เมื่อ cache hit rate ของร่างนั้นเกินครึ่ง (tooltip แสดง rate จริง ไม่บังคับ) และประโยคแรกของสรุปหรือข้อความที่ส่งไป เลือก version เก่าแล้วแสดงแบบอ่านอย่างเดียวพร้อม diff กับ version ปัจจุบัน: field ที่เปลี่ยน และ diff รายบรรทัดของ prompt และ brief วาดแบบเดียวกับ diff ของไฟล์ (ดู "แถว tool และ diff")
+**ประวัติแผน** อยู่ใน popover ของ ⋯: แต่ละ version มีเวลา, ค่าใช้จ่าย, "ส่วนใหญ่อ่านจาก cache" เมื่อ cache hit rate ของร่างนั้นเกินครึ่ง (tooltip แสดง rate จริง ไม่บังคับ) และประโยคแรกของสรุป เลือก version เก่าแล้วแสดงแบบอ่านอย่างเดียวแทนที่ Plan card พร้อม diff กับ version ปัจจุบัน: field ที่เปลี่ยน และ diff รายบรรทัดของ prompt และ brief วาดแบบเดียวกับ diff ของไฟล์ (ดู "แถว tool และ diff")
 
 ทำแบบนี้ (ตัดสินใจตอนทำ P2 step 8):
 
@@ -825,7 +825,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 
 ### ความต่างของ SDK (ตรวจกับ SDK 0.3.337)
 
-ทุกข้อในตารางนี้ตรวจกับ `@anthropic-ai/claude-agent-sdk` 0.3.337 (Claude Code CLI 2.1.337 ที่มากับ SDK) โดยอ่าน type และโค้ดของ CLI ส่วนช่อง Contract test คือผลจากการรัน CLI จริงกับ server ปลอม (`apps/runner/test/contract.test.ts`, 2026-12-07, ข้อ 18 ถึง 22 วันที่ 2026-12-10, ข้อ 23 ถึง 29 วันที่ 2026-12-12, ข้อ 30 ถึง 33 วันที่ 2026-12-13) **เมื่ออัปเกรด SDK ต้องตรวจทุกข้อใหม่** แล้วแก้เลข version ที่นี่และทุกที่ใน doc ที่เขียนว่า "SDK 0.3.337"
+ทุกข้อในตารางนี้ตรวจกับ `@anthropic-ai/claude-agent-sdk` 0.3.337 (Claude Code CLI 2.1.337 ที่มากับ SDK) โดยอ่าน type และโค้ดของ CLI ส่วนช่อง Contract test คือผลจากการรัน CLI จริงกับ server ปลอม (`apps/runner/test/contract.test.ts`, 2026-12-07, ข้อ 18 ถึง 22 วันที่ 2026-12-10, ข้อ 23 ถึง 29 วันที่ 2026-12-12, ข้อ 30 ถึง 33 วันที่ 2026-12-13) ข้อ 34 วัดตอน P2 step 9 ด้วย image ที่ build แล้วกับ API ปลอม **เมื่ออัปเกรด SDK ต้องตรวจทุกข้อใหม่** แล้วแก้เลข version ที่นี่และทุกที่ใน doc ที่เขียนว่า "SDK 0.3.337"
 
 | # | เรื่อง | SDK 0.3.337 ทำอะไร | Harness ทำอะไร | Contract test |
 | --- | --- | --- | --- | --- |
@@ -862,6 +862,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | 31 | `autoMode.environment` ผ่าน option `settings` ของ `query()` | ใช้ได้แม้ `settingSources: []` CLI ส่งรายการไปใน `safeguards[].classifier_context.auto_mode.environment` และใส่ใน prompt ของ classifier เมื่อถามเอง `$defaults` คือรายการเริ่มต้นของ CLI ซึ่งมีช่อง "Host containment" อยู่แล้วแต่ยังไม่ได้กรอก ไม่มีไฟล์ settings ถูกเขียนในโฟลเดอร์ของ session | runner ส่ง `$defaults` กับรายการ Host containment ให้ session ของ Claude | ผ่านทั้ง `plan` และ `gateway`: รายการอยู่แค่ใน `safeguards` ไม่อยู่ใน system, tools หรือ messages ยังไม่ได้ทดสอบว่า classifier จริงเชื่อรายการนี้แค่ไหน |
 | 32 | ผลของ `PreToolUse` hook ที่ `deny` | `tool_result` มี `is_error: true` และข้อความ "PreToolUse:<tool> hook error: " ตามด้วย `permissionDecisionReason` แม้ hook ไม่ได้ล้ม (hook ที่ล้มจริงไม่หยุด call) ที่บอกว่าเป็นการตัดสินใจคือ `tool_result_meta` ของ message: `refused_by: "hook"` และ `permission_decision: {decision: "reject", source: "hook"}` ไม่มี `system/permission_denied` | web ตัดคำนำออกและแสดงเป็น "ถูกปฏิเสธ" contract test ตรวจทั้งสองอย่าง | ผ่าน |
 | 33 | ผลลัพธ์ที่ยาวเกิน | เก็บทั้งหมดใน `CLAUDE_CONFIG_DIR/projects/<workspace>/<SDK session id>/tool-results/` แล้วให้ model แค่ส่วนต้นกับ path: "Output too large (340.7KB). Full output saved to: …" ชื่อไฟล์คือ id ของคำสั่ง (`by5yirje9.txt` ของ Bash) หรือของ call (`toolu_….txt`) ลงท้าย `.json` เมื่อผลลัพธ์เป็นโครงสร้าง ตัวอักษรอื่นนอกจาก `A-Z a-z 0-9 _ - .` ถูก escape และไม่ขึ้นต้นด้วยจุด MCP tool ใช้ `mcp-<server>-<tool>-…` และเขียนว่า "Output has been saved to …" โดยไม่บอกขนาดเป็น byte (จากโค้ดของ CLI) คำสั่งที่ล้มไม่ถูกเก็บ: ผลลัพธ์ถูกตัดตรงกลางเหลือราว 10,000 ตัวอักษร | แสดงเป็น chip และเปิดผ่าน runner (ดู "ผลลัพธ์ที่ยาวเกิน") คำสั่งที่ล้มจึงไม่มี chip | ผ่านกับ Bash และ Grep: web หา path กับขนาดจากผลลัพธ์จริงได้, runner อ่านไฟล์ครบทั้งตอน session เปิดและหลังปิด, session อื่นอ่านไม่ได้ ไม่ได้ทดสอบ MCP tool |
+| 34 | Bash ใน `acceptEdits` | คำสั่งจัดการไฟล์ที่ทุก path อยู่ใน workspace รันโดยไม่ถามและไม่ถึง `canUseTool`: `mkdir`, `touch`, `cp`, `mv`, `sed -i`, `echo > file`, `rm` และ `rm -rf` ทั้งโฟลเดอร์ เช่น `rm -rf src test` ที่ยังถาม: path ข้างนอก (`touch /tmp/x`), `rm -rf .git`, `chmod`, `ln -s`, `git add`, `npm test` และ `node -e` | ไม่เปลี่ยนอะไร ใช้ตามที่ Claude Code ทำ `coder` จึงลบไฟล์ใน workspace ได้โดยไม่มีการ์ดแม้ปิดอนุมัติอัตโนมัติ งานที่ยังไม่ commit กู้ไม่ได้ agent ที่ต้องการการ์ดทุกครั้งใช้ `permission_mode: default` | ไม่มี test แยก วัดครั้งเดียวกับ SDK 0.3.337 (2026-12-13) |
 
 ## Security & Docker บน Windows
 

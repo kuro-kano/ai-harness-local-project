@@ -154,22 +154,28 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] The version list in the Planner's ⋯ popover: time, cost, "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate (the rate in a tooltip is optional), and the first sentence of the summary or the message sent
   - [x] An older version, read-only, with a diff against the current one: changed fields from `diffPlans`, line diffs of the prompt and briefs drawn like file diffs
   - [x] Tests, break-checks, DESIGN.md, this file, commit
-- [ ] Step 9. Final check
-  - [ ] All checks and `docker compose build`
-  - [ ] Headless Chromium on the production build with the fake API and the CSP
-  - [ ] The Definition of done on the built images with the fake API, by a script
-  - [ ] Final DESIGN.md touches; the run with a real token is the user's
+- [x] Step 9. Final check
+  - [x] All checks and `docker compose build`, again after the last change
+  - [x] Headless Chromium on the production build with the fake API and the CSP
+    - [x] Playwright 1.66.0 as a root dev dependency (the repo had none), its Chromium in the user cache; the user installed the system libraries
+    - [x] Every page, both themes, a narrow window, step 8, parts E to G; no CSP violation
+    - [x] Two layout bugs in a narrow window found and fixed
+  - [x] The Definition of done on the built images with the fake API, by a script
+  - [x] Final DESIGN.md touches
+- [ ] The run with a real token, and the browser check of step 8: the user's
 
 After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file is updated, and the step is committed on `phase-2` (only its files: never `.env`, never `agents/`, nothing pushed). A contract change updates its callers and test helpers in the same commit.
 
 ## Now
 
-- Done: steps 0 to 8, the fixes and parts A to G before step 8. The user's browser checks: part B (2026-12-13: all 8 passed, with the real token), C and D (2026-12-13: all 9 passed), E, F and G (2026-12-13: all 11 passed). Step 8 is not checked in a browser yet.
+- Done: steps 0 to 9, the fixes and parts A to G before step 8. The user's browser checks: part B (2026-12-13: all 8 passed, with the real token), C and D (2026-12-13: all 9 passed), E, F and G (2026-12-13: all 11 passed). Step 8 was checked here in headless Chromium, not by the user yet.
 - In progress: none.
-- Next: step 9, the last one of this phase.
+- Next: the user's run with the real token. Then Phase 3, in a new session with its own progress file.
 - Decisions not in DESIGN.md: none.
 - Open:
-  - Step 9 needs a headless Chromium, and this machine has none now (no Playwright cache, no system package). Installing one is for the user to approve.
+  - For the user to decide: `coder` runs with `acceptEdits`, where Claude Code runs `rm -rf <folder>`, `mv` and the like inside the workspace without a card, also with auto-accept off (DESIGN.md "ความต่างของ SDK" row 34). Nothing was changed. `permission_mode: default` would ask for them, and also for every edit.
+  - The user's `agents/coder/AGENT.md` still has the old comment on its `permission_mode` line; only the template for new installs was corrected.
+  - The user's running containers are from 18:39 on 2026-12-13, before step 8: their UI has no plan history. `docker compose up -d` takes the new images.
   - Nobody has seen the classifier judge a read of another workspace: the agent refuses on its own, which a prompt injection could override.
   - Saved output of MCP tools was not tested; the file names are from the CLI's code.
   - Auto-accept works with the user's real token on ordinary commands; nobody has seen the classifier block a real command yet, nor how much weight it gives the Host containment entry.
@@ -507,3 +513,16 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - Both versions are compared as their cards showed them (`edited ?? plan`).
   - Anything new from the Planner brings the current plan back.
 - Not looked at in a browser: this machine has no Chromium now. Only the built CSS was checked for the new classes of the wrapped diff.
+
+### Step 9
+- Files: `package.json`, `pnpm-lock.yaml` (Playwright 1.66.0, root dev dependency); `apps/web/src/components/plan-card.tsx`, `tool-row.tsx`, `thinking-row.tsx` (the two fixes); `apps/app/assets/agents/coder/AGENT.md` (a comment); `docs/DESIGN.md`, this file.
+- Tests: typecheck and lint pass; 1,098 tests pass in 59 files; `docker compose build` works. On those images, with the fake API: the Definition of done 100 of 100, the browser 54 of 54.
+- Outside the repo, in `/home/kaano/harness-p2-step9/`: `stack.sh` and `override.yaml` (a throwaway stack `harness-p2check` on port 3900 with its own folders and secrets), `fake-api.mjs` (the Anthropic API and Ollama, as a container that answers to `api.anthropic.com`), `dod.mjs`, `ui.mjs`, `accept-edits.mjs`, and 113 screenshots in `screenshots/`. The stack was taken down; the user's own stack was not touched.
+- The Definition of done covers: the whole way from New task to done in both auth modes with a restart of both containers in the middle, stopped, retried, failed and cancelled drafts, a plan that is wrong once and twice, skip Planner, health.
+- The browser covers: login, the first-run wizard, every page, dark and light, 390 px wide; the Plan card with edits that survive a reload, v2 from a message and v3 from an answer; the plan history and its wrapped diff; refused calls; the chip. A double click on each of the buttons from parts D and E was made with the second press on the button that had come under the pointer (it was read from the page). No CSP violation, console error or request to another host; an inline script was put in to see that the CSP blocks and reports it.
+- Bugs found and fixed, both only in a narrow window:
+  - Plan card: the Model and Effort selects shrank to their arrow (50 px for a text of 116), because `w-full` lets a table cell shrink them. They are as wide as their longest option now, and the table scrolls.
+  - Transcript: a refused call, and a row with a chip, pushed their arrow 22 to 70 px out of the row. Under 640 px the name column is narrower in every row, the status gives way, and the chip goes below its row. Wider windows are unchanged.
+  - jsdom has no layout, so there is no unit test for these. `ui.mjs` measures them at 320, 390, 639, 640, 900 and 1280 px. The images from before each fix failed the same measurement.
+- Measured on the way, DESIGN.md corrected: in `acceptEdits` Bash that is not read-only does not always ask (SDK row 34).
+- Thai in a monospace font shows as boxes in the screenshots: this machine has no Thai system font and the bundled mono font has no Thai. A computer with a Thai font falls back to it.

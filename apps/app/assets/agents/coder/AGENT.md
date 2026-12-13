@@ -10,7 +10,7 @@ system_prompt: claude_code
 tools: [AskUserQuestion, Bash, Edit, EnterPlanMode, EnterWorktree, ExitPlanMode, ExitWorktree, Monitor, NotebookEdit, Read, ReportFindings, Skill, TaskStop, ToolSearch, Write, TaskCreate, TaskUpdate, TaskList]
 allow: []
 deny: [WebSearch, WebFetch]
-permission_mode: acceptEdits # edits are free; Bash that is not read-only asks
+permission_mode: acceptEdits # edits are free, and so are mv, rm and the like in the workspace; other Bash that is not read-only asks
 mcp: []
 max_turns: 80
 budget_usd: 5.00
