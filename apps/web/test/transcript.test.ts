@@ -281,7 +281,7 @@ describe('todo list', () => {
 
 describe('latest activity', () => {
   const init = (seq: number) => event(seq, 'system', { type: 'system', subtype: 'init', cwd: '/w', permissionMode: 'default', tools: [] });
-  const now = (...events: SessionEventDto[]) => currentActivity(build(...events));
+  const now = (...events: SessionEventDto[]) => currentActivity(build(...events), 's1');
   const tests: [string, object] = ['Bash', { command: 'pnpm test', description: 'Run the tests' }];
   const read: [string, object] = ['Read', { file_path: '/w/src/a.ts' }];
 

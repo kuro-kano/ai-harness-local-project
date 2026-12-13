@@ -1,10 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import { languageOf, loadLanguage, tokenize } from '@/lib/highlight.ts';
+import { SavedOutputsContext, savedPaths } from '@/lib/saved-output.ts';
 import { cn } from '@/lib/utils.ts';
+import { SavedText } from './saved-output.tsx';
 
 /** Code with colours once its language has loaded. React elements, so no HTML string is ever inserted. */
 export function CodeBlock({ code, language: name, className }: { code: string; language?: string; className?: string }) {
-  const language = name ? languageOf(name) : null;
+  const saved = useContext(SavedOutputsContext);
+  // Colours would cut the path of a saved output into pieces, and the chip matters more.
+  const hasChips = saved !== null && savedPaths(code, saved.sessionId).length > 0;
+  const language = name && !hasChips ? languageOf(name) : null;
   const [loaded, setLoaded] = useState(0);
   useEffect(() => {
     if (!language) return;
@@ -36,7 +41,7 @@ export function CodeBlock({ code, language: name, className }: { code: string; l
                 {i < lines.length - 1 ? '\n' : null}
               </span>
             ))
-          : code}
+          : hasChips ? <SavedText text={code} /> : code}
       </code>
     </pre>
   );

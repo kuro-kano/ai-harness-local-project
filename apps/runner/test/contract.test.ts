@@ -23,6 +23,7 @@ import { buildSessionConfig, buildSnapshot, unexpectedTools } from '../../app/sr
 import { asSdkMessage, storedMessage, turnOutcome } from '../../app/src/sessions/messages.ts';
 import { UsageTracker } from '../../app/src/sessions/usage-tracker.ts';
 // What the task view reads from the events, so a change in their shape fails here and not on screen.
+import { savedOutputOf } from '../../web/src/lib/saved-output.ts';
 import { isTodoTool, todoList } from '../../web/src/lib/todos.ts';
 import { outcomeText } from '../../web/src/lib/tools.ts';
 import { EMPTY_TRANSCRIPT, applyDelta, applyEvents } from '../../web/src/lib/transcript.ts';
@@ -1301,6 +1302,41 @@ describe('what a session is doing', { timeout: 3 * SLOW }, () => {
     expect(was.thinking).toMatchObject({ type: 'adaptive' });
     for (const part of ['tools', 'messages', 'output_config'] as const) expect(now[part], part).toEqual(was[part]);
     expect(stable(now.system)).toEqual(stable(was.system));
+  });
+
+  it('a long output is saved to a file that the session, and no other, reads through the runner, also when it is closed', async () => {
+    const [id, other] = [crypto.randomUUID(), crypto.randomUUID()];
+    const outputs = (session: string) => transcriptOf(session).items.flatMap((item) => (item.kind === 'tool' && item.result ? [item.result.text] : []));
+    const saved = (session: string) => savedOutputOf(outputs(session).at(-1)!, session);
+    const read = (session: string, file: string) => peer().request('session.readToolResult', { id: session, path: file });
+    const numbers = `${Array.from({ length: 60_000 }, (_, i) => i + 1).join('\n')}\n`;
+    // Claude Code searches with Bash unless a session names Grep.
+    for (const session of [id, other]) await startSession(session, { workspace: 'long-output', tools: ['Bash', 'Grep'] });
+
+    await turn(id, bash('seq 1 60000'));
+    const mine = saved(id)!;
+    expect(mine).toEqual({ path: expect.stringMatching(/\/b[0-9a-z]{8}\.txt$/), size: '341 KB' });
+    expect(await read(id, mine.path)).toEqual({ text: numbers, bytes: numbers.length, truncated: false });
+    // Another tool, and an output that is longer than the runner sends.
+    writeFileSync(path.join(workspace('long-output'), 'lines.txt'), numbers);
+    await turn(id, call('Grep', { pattern: '.', path: path.join(workspace('long-output'), 'lines.txt'), output_mode: 'content', head_limit: 0 }));
+    expect(saved(id)).toEqual({ path: expect.stringMatching(/\/toolu_\w+\.txt$/), size: '661 KB' });
+    expect((await read(id, saved(id)!.path)).text).toContain('\n50000:50000\n');
+    await turn(id, bash('seq 1 400000'));
+    expect(saved(id)!.size).toBe('2.6 MB');
+    expect(await read(id, saved(id)!.path)).toMatchObject({ truncated: true, text: expect.stringMatching(/^1\n2\n/) });
+    // Of a command that fails Claude Code saves nothing: the output is cut in the middle.
+    await turn(id, bash('seq 1 60000; exit 3'), () => ({ behavior: 'allow' }));
+    expect(outputs(id).at(-1)).toMatch(/^Exit code 3\n1\n2\n/);
+    expect(outputs(id).at(-1)).not.toContain('tool-results');
+
+    await turn(other, bash('seq 1 60000'));
+    for (const [session, file] of [[id, saved(other)!.path], [other, mine.path]] as const) {
+      await expect(read(session, file)).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+    }
+    await peer().request('session.close', { id });
+    await waitFor(() => ended.some((e) => e.id === id), 'the session did not end');
+    expect(await read(id, mine.path)).toMatchObject({ text: numbers });
   });
 
   it('the todo tools are there only for a session that names them, and their calls build the list', async () => {

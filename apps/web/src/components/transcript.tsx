@@ -1,9 +1,11 @@
-import { memo, useDeferredValue, useLayoutEffect, useRef } from 'react';
+import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { SessionDto } from '@harness/shared';
 import { currentActivity } from '@/lib/activity.ts';
 import { SESSION_ERROR_TEXT } from '@/lib/error-text.ts';
 import { formatReset, formatTime } from '@/lib/format.ts';
+import { SavedOutputsContext, savedSizes } from '@/lib/saved-output.ts';
+import type { SavedOutputs } from '@/lib/saved-output.ts';
 import { isShownAsTodo } from '@/lib/todos.ts';
 import type { PartialBlock, ToolItem, TranscriptItem } from '@/lib/transcript.ts';
 import { transcripts } from '@/stores/transcripts.ts';
@@ -40,46 +42,51 @@ export function TranscriptView({ open, session, name, waitingCalls }: { open: Op
   const { transcript, loading, error } = open;
   const working = session.status === 'running' || session.status === 'waiting';
   useStickToBottom(transcript);
+  // As text, so that the rows are not drawn again for every event that names no new file.
+  const sizes = useMemo(() => JSON.stringify(savedSizes(transcript.items, session.id)), [transcript.items, session.id]);
+  const saved = useMemo((): SavedOutputs => ({ sessionId: session.id, sizes: JSON.parse(sizes) as SavedOutputs['sizes'] }), [session.id, sizes]);
 
   return (
-    <section aria-label="Transcript" className="flex flex-1 flex-col gap-5">
-      {loading && transcript.items.length === 0 ? <p className="m-0 text-muted">กำลังโหลด transcript…</p> : null}
-      {error ? (
-        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-[8px] border border-err px-3 py-2">
-          โหลด transcript ไม่ได้: {error}
-          <Button size="sm" variant="outline" onClick={() => transcripts.retry(session.id)}>
-            ลองใหม่
-          </Button>
-        </div>
-      ) : null}
-      {!loading && !error && transcript.items.length === 0 ? <EmptyState title="ยังไม่มีข้อความ">ข้อความและ tool call ของ session นี้จะขึ้นที่นี่</EmptyState> : null}
-      {toRows(transcript.items).map((row) =>
-        'steps' in row ? (
-          <ul key={row.key} aria-label="ขั้นตอนที่ทำ" className="m-0 flex list-none flex-col gap-0.5 p-0">
-            {row.steps.map((item) =>
-              item.kind === 'thinking' ? (
-                <ThinkingRow key={item.key} text={item.text} />
-              ) : (
-                <ToolRow key={item.key} item={item} waiting={waitingCalls.has(item.toolUseId)} working={working} cwd={transcript.info?.cwd ?? ''} />
-              ),
-            )}
-          </ul>
-        ) : (
-          <Entry key={row.key} item={row.item} name={name} />
-        ),
-      )}
-      {transcript.partial?.blocks.map((block) => <Writing key={`${transcript.partial!.messageId}.${block.index}`} block={block} name={name} />)}
-      {session.status === 'running' ? (
-        <p role="status" className="m-0 flex items-center gap-2 text-small text-muted">
-          <Lamp small lamp="run" />
-          <span className="min-w-0 truncate">
-            {transcript.retry
-              ? `API ไม่ตอบ กำลังลองใหม่ครั้งที่ ${transcript.retry.attempt}${transcript.retry.max ? ` จาก ${transcript.retry.max}` : ''}`
-              : currentActivity(transcript) || `${name} กำลังทำงาน`}
-          </span>
-        </p>
-      ) : null}
-    </section>
+    <SavedOutputsContext value={saved}>
+      <section aria-label="Transcript" className="flex flex-1 flex-col gap-5">
+        {loading && transcript.items.length === 0 ? <p className="m-0 text-muted">กำลังโหลด transcript…</p> : null}
+        {error ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-[8px] border border-err px-3 py-2">
+            โหลด transcript ไม่ได้: {error}
+            <Button size="sm" variant="outline" onClick={() => transcripts.retry(session.id)}>
+              ลองใหม่
+            </Button>
+          </div>
+        ) : null}
+        {!loading && !error && transcript.items.length === 0 ? <EmptyState title="ยังไม่มีข้อความ">ข้อความและ tool call ของ session นี้จะขึ้นที่นี่</EmptyState> : null}
+        {toRows(transcript.items).map((row) =>
+          'steps' in row ? (
+            <ul key={row.key} aria-label="ขั้นตอนที่ทำ" className="m-0 flex list-none flex-col gap-0.5 p-0">
+              {row.steps.map((item) =>
+                item.kind === 'thinking' ? (
+                  <ThinkingRow key={item.key} text={item.text} />
+                ) : (
+                  <ToolRow key={item.key} item={item} waiting={waitingCalls.has(item.toolUseId)} working={working} cwd={transcript.info?.cwd ?? ''} />
+                ),
+              )}
+            </ul>
+          ) : (
+            <Entry key={row.key} item={row.item} name={name} />
+          ),
+        )}
+        {transcript.partial?.blocks.map((block) => <Writing key={`${transcript.partial!.messageId}.${block.index}`} block={block} name={name} />)}
+        {session.status === 'running' ? (
+          <p role="status" className="m-0 flex items-center gap-2 text-small text-muted">
+            <Lamp small lamp="run" />
+            <span className="min-w-0 truncate">
+              {transcript.retry
+                ? `API ไม่ตอบ กำลังลองใหม่ครั้งที่ ${transcript.retry.attempt}${transcript.retry.max ? ` จาก ${transcript.retry.max}` : ''}`
+                : currentActivity(transcript, session.id) || `${name} กำลังทำงาน`}
+            </span>
+          </p>
+        ) : null}
+      </section>
+    </SavedOutputsContext>
   );
 }
 

@@ -4,10 +4,11 @@ import { claudeAuthStatus } from './claude-cli.ts';
 import type { ExecFn } from './claude-cli.ts';
 import type { checkLimits } from './limits.ts';
 import type { SessionService } from './sessions.ts';
+import { readToolResult } from './tool-results.ts';
 import { createWorkspace, scanWorkspace } from './workspace.ts';
 
 export type HandlerDeps = {
-  config: Pick<RunnerConfig, 'workspacesDir' | 'oauthToken'>;
+  config: Pick<RunnerConfig, 'workspacesDir' | 'claudeConfigDir' | 'oauthToken'>;
   exec: ExecFn;
   /** Resolved lazily so a missing binary fails the health check, not the runner. */
   claudeExecutable: () => string;
@@ -44,5 +45,6 @@ export function registerHandlers(peer: RunnerPeer, deps: HandlerDeps): void {
     await deps.sessions.close(id);
     return OK;
   });
+  peer.handle('session.readToolResult', ({ id, path }) => readToolResult(deps.config.claudeConfigDir, id, path));
   peer.handle('session.setPermissionMode', async ({ id, mode }) => ({ mode: await deps.sessions.setPermissionMode(id, mode) }));
 }

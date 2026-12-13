@@ -144,11 +144,12 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] Report: how the hook finds other sessions' folders in Bash commands, and whether a glob, a variable or cd gets past it; into the Security table and the P5 prompt
   - [x] The injection test in P5's threat-model pass
   - [x] Tests, break-checks, DESIGN.md, this file, commit
-- [ ] Before step 8: part G, long tool output saved to a file (asked by the user 2026-12-13; its own commit)
-  - [ ] A chip instead of the path, on the tool row and in the agent's text; opens the file as plain text in a new tab
-  - [ ] A new RPC to the runner that reads only the session's own `tool-results`, with a size cap
-  - [ ] One line in the Harness block of every session's instructions
-  - [ ] Tests, break-checks, DESIGN.md, this file, commit
+- [x] Before step 8: part G, long tool output saved to a file (asked by the user 2026-12-13; its own commit)
+  - [x] A chip instead of the path, on the tool row and in the agent's text; opens the file as plain text in a new tab
+  - [x] A new RPC to the runner that reads only the session's own `tool-results`, with a size cap: ids and names only in the form they really have, real paths on both sides
+  - [x] One line in the Harness block of every session's instructions
+  - [x] P5's threat-model pass has the injection test (added in part F)
+  - [x] Tests, break-checks, DESIGN.md, this file, commit
 - [ ] Step 8. UI: plan history and diff
   - [ ] The version list in the Planner's ⋯ popover: time, cost, "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate (the rate in a tooltip is optional), and the first sentence of the summary or the message sent
   - [ ] An older version, read-only, with a diff against the current one: changed fields from `diffPlans`, line diffs of the prompt and briefs drawn like file diffs
@@ -163,14 +164,14 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 7, the fixes and parts A and B before step 8, the user's browser check of part B (2026-12-13: all 8 checks passed, with the real token), and parts C (file tools stay in the workspace) and D (the cooldown of the auto-accept switch) before step 8.
+- Done: steps 0 to 7, the fixes and parts A to G before step 8. The user's browser checks: part B (2026-12-13: all 8 passed, with the real token), C and D (2026-12-13: all 9 passed). E, F and G are not checked yet; the user does them together with step 8.
 - In progress: none.
-- Next: step 8, in its own session. Nothing of it is written; what was read for it is under "Notes for step 8".
+- Next: step 8, its own commit; what was read for it is under "Notes for step 8".
 - Decisions not in DESIGN.md: none.
 - Open:
   - Auto-accept works with the user's real token on ordinary commands; nobody has seen the classifier block a real command yet, nor how much weight it gives the Host containment entry.
   - Until P5, Bash in a session with auto-accept on can read other workspaces and the container's files when the classifier lets it, and Bash and `WebFetch` can send data out (DESIGN.md, under the Security table). File tools cannot leave the workspace any more.
-  - A double click on other controls (part D's report, not changed, for the user to decide): the second click can land on what takes the button's place once app has answered: the next approval card's button, ปิดงาน after หยุดงาน, ทำต่อ after หยุด session นี้.
+  - Bash can still open other sessions' folders when the path is not written in full; the ways are listed under the Security table of DESIGN.md, for P5.
   - Real summaries of the thinking have been seen only in the user's browser check, not in tests: the tests use a fake API.
   - Another open tab sees saved plan edits only on its next read (no broadcast), as decided.
 
@@ -481,3 +482,20 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 - Files, docs: `docs/DESIGN.md` ("โฟลเดอร์ของ session", "การ์ด approval", SDK row 32, the Security table, the P5 prompt with the injection test), this file.
 - Tests: typecheck and lint pass; 1,050 tests pass in 55 files (1,038 before). Each of 15 breaks made a test fail, then the file was restored.
 - Decisions made on the way (in DESIGN.md): the reasons show in short Thai on the row, and the opened row has the English text the agent got. The agent itself still reads Claude Code's "hook error" words, which nobody can change from the hook. Blocks by the classifier and by deny rules are not the harness's own and look as before.
+
+### Before step 8, part G: long tool output saved to a file
+- Asked by the user 2026-12-13: the agent quoted the path of a saved output, which means nothing to the user. A chip that opens the file instead. Done in two sessions; the auto mode classifier blocked the web and test edits in the first one, and nothing in the second.
+- Measured with the real CLI (DESIGN.md "ความต่างของ SDK" row 33): Bash output goes to `b` and 8 characters `.txt`, the output of another tool to `toolu_….txt`. The output of a command that fails is not saved: it is cut in the middle, so there is no chip. The names of MCP tools are from the CLI's code only.
+- Files, shared: `src/saved-output.ts` (new: `SAVED_OUTPUT_PATH`, one rule for the runner and the web), `src/index.ts`, `src/rpc/methods.ts` (`session.readToolResult`, `ToolResultFile`).
+- Files, runner: `src/tool-results.ts` (new), `src/read-start.ts` (new, from `workspace.ts`, which uses it for `CLAUDE.md`), `src/workspace.ts`, `src/handlers.ts`; tests `test/tool-results.test.ts` (new), `test/contract.test.ts` (one new test), `test/connection.test.ts`.
+- Files, app: `src/routes/sessions.ts` (the route), `src/sessions/manager.ts` (`toolResult()`), `src/sessions/config-builder.ts` (the line in `HARNESS_PROMPT`); tests `test/tool-result.test.ts` (new), `test/helpers.ts`.
+- Files, web: `src/lib/saved-output.ts` (new), `src/components/saved-output.tsx` (new: the chip, `SavedText`), `src/components/tool-row.tsx`, `transcript.tsx`, `markdown.tsx`, `code-block.tsx`, `thinking-row.tsx`, `src/lib/activity.ts`, `src/stores/transcripts.ts`; tests `test/saved-output.test.tsx` (new), `test/transcript.test.ts`.
+- Files, docs: `docs/DESIGN.md` ("ผลลัพธ์ที่ยาวเกิน", the two API tables, SDK row 33, the line and its note under "Harness (ทุก session)"), this file.
+- Tests: typecheck and lint pass; 1,076 tests pass in 58 files (1,050 in 55 before). Each of 51 breaks made a test fail, then the file was restored. One survived first (a code block with a chip must not get colours) and its test was made stricter.
+- Decisions made on the way (in DESIGN.md):
+  - The runner takes a session id only as a UUID, and refuses a session whose own folder is a link. A link between two saved files of the same session still opens, because it leads to the session's own file.
+  - The note about a cut file stands only at its end, as asked; the first version also had one at the top.
+  - The chip stands next to the row, not in it: a link cannot be inside a button. The line itself, the running line and the session line say "ผลลัพธ์เต็ม" without a link.
+  - A code block with such a path has no colours: they would cut the path into pieces.
+  - Approval cards and the input of an opened row keep the real path, so that the user sees exactly what runs.
+- Not looked at in a browser.

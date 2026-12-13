@@ -111,7 +111,7 @@ const NOT_OPEN: OpenTranscript = { transcript: EMPTY_TRANSCRIPT, loading: true, 
 export function useActivity(sessionId: string | undefined): string {
   useEffect(() => (sessionId ? transcripts.open(sessionId) : undefined), [sessionId]);
   // A string, so the session line is not drawn again for every delta.
-  return useStore((all) => (sessionId && all[sessionId] ? currentActivity(all[sessionId].transcript) : ''));
+  return useStore((all) => (sessionId && all[sessionId] ? currentActivity(all[sessionId].transcript, sessionId) : ''));
 }
 
 /** The transcript of the session on screen, kept up to date while the component is mounted. */

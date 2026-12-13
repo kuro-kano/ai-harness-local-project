@@ -34,6 +34,7 @@ import type {
   SessionErrorCode,
   SessionEventsResponse,
   SessionStatus,
+  ToolResultFile,
 } from '@harness/shared';
 import type { HarnessMessageEvent as HarnessMessage } from '@harness/shared';
 import type { AgentsService } from '../agents/service.ts';
@@ -277,6 +278,16 @@ export class SessionManager implements SessionTraffic {
   history(sessionId: string, after: number): SessionEventsResponse {
     this.#row(sessionId);
     return this.#deps.events.list(sessionId, after);
+  }
+
+  /** A tool output that Claude Code saved to a file. Only the runner has the folder, and it decides which paths are the session's. */
+  async toolResult(sessionId: string, path: string): Promise<ToolResultFile> {
+    this.#row(sessionId);
+    return this.#deps.runner.request('session.readToolResult', { id: sessionId, path }, { timeoutMs: 30_000 }).catch((error: unknown) => {
+      if (isRpcError(error, RPC_ERROR.NOT_CONNECTED)) throw offline(503);
+      if (isRpcError(error, RPC_ERROR.INVALID_PARAMS)) throw new HttpError(404, 'tool_result_not_found', messageOf(error));
+      throw new HttpError(502, 'runner_failed', messageOf(error));
+    });
   }
 
   async resume(sessionId: string): Promise<void> {

@@ -581,6 +581,17 @@ Task view:
 - **ที่มาของ diff**: `tool_use_result` ของ SDK (contract test ตรวจกับ CLI จริง) Edit และ Write ที่เขียนทับใช้ `structuredPatch` ส่วน NotebookEdit เทียบ `old_source` กับ source ใหม่ ก่อนมีผลลัพธ์ (การ์ด approval, กำลังรัน, ผิดพลาด) Edit เทียบ `old_string` กับ `new_string` และ Write ที่ไม่มีเนื้อหาเดิมให้เทียบแสดงแบบไฟล์ใหม่
 - การ์ด approval และรายการไฟล์ที่แก้ใน popover ใช้ diff แบบเดียวกัน
 
+ผลลัพธ์ที่ยาวเกิน (ตัดสินใจ 2026-12-13 ตามที่ user ขอ): Claude Code เก็บผลลัพธ์ที่ยาวเกินเป็นไฟล์ใน `/sessions/<session id>/projects/<workspace>/<SDK session id>/tool-results/` แล้วให้ path กับ agent พร้อมส่วนต้น (ดู "ความต่างของ SDK" ข้อ 33) ไฟล์อยู่ที่เดิม แต่ user ไม่เห็น path:
+
+- **Chip** "ผลลัพธ์เต็ม · 341 KB" แทน path กดแล้วเปิดไฟล์เป็นข้อความธรรมดาใน tab ใหม่ ขนาดมาจากข้อความของผลลัพธ์ ไม่มีขนาดเมื่อไม่มีผลลัพธ์ไหนบอก อยู่ที่:
+  - ข้างแถว tool (ลิงก์อยู่ในปุ่มไม่ได้) ของ call ที่ผลลัพธ์ถูกเก็บ และของ call ที่ใช้ไฟล์นั้น และในผลลัพธ์ของแถวที่เปิด
+  - ในข้อความและความคิดของ agent: ข้อความธรรมดา, code ในบรรทัด, code block (block ที่มี chip ไม่มีสี) และลิงก์ที่ชี้ไปไฟล์นั้น
+  - บรรทัดที่ใส่ลิงก์ไม่ได้ (แถว tool, ความคิดที่พับอยู่, สิ่งที่กำลังทำล่าสุด และ session line) เขียนว่า "ผลลัพธ์เต็ม" แทน path
+- เฉพาะไฟล์ของ session ที่แสดงอยู่ path ของ session อื่นเป็นข้อความตามเดิม เพราะ app ไม่เปิดให้ การ์ด approval และ input ของ call ในแถวที่เปิดแสดง path จริง เพราะ user ต้องเห็นคำสั่งที่รันตรงตัวอักษร
+- **`GET /api/sessions/:id/tool-result?path=`** อยู่หลัง cookie เดียวกับ API อื่น ตอบ `text/plain; charset=utf-8` พร้อม `nosniff` และ `no-store` เพราะเนื้อหามาจาก agent browser จึงไม่วาดและไม่รัน ตอนที่เปิดไม่ได้ก็ตอบเป็นข้อความภาษาไทย เพราะ user อ่านใน tab นั้น app ไม่ได้ mount `sessions/` จึงขอจาก runner ด้วย `session.readToolResult`
+- **runner ตรวจ path เอง** เพราะ agent เขียนในโฟลเดอร์นั้นได้: รับเฉพาะ session id ที่เป็น UUID และชื่อไฟล์แบบที่ Claude Code ตั้ง (`SAVED_OUTPUT_PATH` ใน `@harness/shared` ซึ่ง web ใช้หา path ด้วย) แล้วเทียบ path จริงหลังตาม symlink ทั้งสองฝั่ง ไฟล์ต้องอยู่ใน `tool-results` ของ session นั้นโดยตรง link ที่ชี้ไป session อื่นจึงถูกปฏิเสธไม่ว่าจะอยู่ชั้นไหน รวมโฟลเดอร์ของ session ที่เป็น link เอง path ที่ไม่อนุญาตและไฟล์ที่ไม่มีได้คำตอบเดียวกัน session ที่ปิดแล้วก็เปิดไฟล์ได้
+- **ไม่เกิน 2 MB**: ไฟล์ที่ยาวกว่าได้ส่วนต้น พร้อมบรรทัดท้ายที่บอกว่าตัดที่เท่าไรจากเท่าไร
+
 ไฟสถานะใช้ความหมายสีตาม IEC 60073 และมีข้อความกำกับเสมอ:
 
 | ไฟ | ความหมาย | status |
@@ -708,6 +719,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `POST /api/sessions/:id/{interrupt,resume,fork,handoff}` | ควบคุม session |
 | `PUT /api/sessions/:id/auto-accept` | body `{ enabled }` เปิดหรือปิดอนุมัติอัตโนมัติ ตอบ 409 `auto_accept_unavailable` (session บน Ollama), `auto_accept_refused` (Claude Code ไม่รับ พร้อมเหตุผล) หรือ `runner_offline` เมื่อ session เปิดอยู่แต่ runner ไม่ได้ต่อ และ 502 `auto_accept_failed` เมื่อเปลี่ยนไม่สำเร็จด้วยเหตุอื่น ทุกกรณีไม่มีอะไรเปลี่ยน |
 | `GET /api/sessions/:id/events?after=` | history |
+| `GET /api/sessions/:id/tool-result?path=` | ผลลัพธ์ของ tool ที่เก็บเป็นไฟล์ ตอบเป็นข้อความธรรมดา (ดู "ผลลัพธ์ที่ยาวเกิน") 404 เมื่อไม่ใช่ไฟล์ของ session นี้ และ 503 เมื่อ runner offline |
 | `POST /api/approvals/:id` | ตอบการ์ด approval, question, plan delta, budget ตอบ always ให้การ์ดที่ SDK ห้ามได้ 400 `always_not_allowed` |
 | `GET /api/agents`, `GET/PUT /api/agents/:name` | รายการ agent พร้อมสถานะ validate / อ่านและบันทึก AGENT.md (ไม่รับเนื้อหาที่ไม่ผ่าน validate) |
 | `POST /api/agents/validate` | ตรวจ AGENT.md โดยไม่บันทึก ตอบ error และ warning พร้อมเลขบรรทัด |
@@ -724,7 +736,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 
 | ทิศทาง | Method |
 | --- | --- |
-| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `workspace.create(name)`, `workspace.scan(name)`, `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
+| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
 | runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir, sessionsDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ |
 | runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath, suppressAlwaysAllowRule, defaultToNo ให้การ์ด), `harness.call(id, tool, args)` จาก harness tools |
 
@@ -803,7 +815,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 
 ### ความต่างของ SDK (ตรวจกับ SDK 0.3.337)
 
-ทุกข้อในตารางนี้ตรวจกับ `@anthropic-ai/claude-agent-sdk` 0.3.337 (Claude Code CLI 2.1.337 ที่มากับ SDK) โดยอ่าน type และโค้ดของ CLI ส่วนช่อง Contract test คือผลจากการรัน CLI จริงกับ server ปลอม (`apps/runner/test/contract.test.ts`, 2026-12-07, ข้อ 18 ถึง 22 วันที่ 2026-12-10, ข้อ 23 ถึง 29 วันที่ 2026-12-12, ข้อ 30 และ 31 วันที่ 2026-12-13) **เมื่ออัปเกรด SDK ต้องตรวจทุกข้อใหม่** แล้วแก้เลข version ที่นี่และทุกที่ใน doc ที่เขียนว่า "SDK 0.3.337"
+ทุกข้อในตารางนี้ตรวจกับ `@anthropic-ai/claude-agent-sdk` 0.3.337 (Claude Code CLI 2.1.337 ที่มากับ SDK) โดยอ่าน type และโค้ดของ CLI ส่วนช่อง Contract test คือผลจากการรัน CLI จริงกับ server ปลอม (`apps/runner/test/contract.test.ts`, 2026-12-07, ข้อ 18 ถึง 22 วันที่ 2026-12-10, ข้อ 23 ถึง 29 วันที่ 2026-12-12, ข้อ 30 ถึง 33 วันที่ 2026-12-13) **เมื่ออัปเกรด SDK ต้องตรวจทุกข้อใหม่** แล้วแก้เลข version ที่นี่และทุกที่ใน doc ที่เขียนว่า "SDK 0.3.337"
 
 | # | เรื่อง | SDK 0.3.337 ทำอะไร | Harness ทำอะไร | Contract test |
 | --- | --- | --- | --- | --- |
@@ -839,6 +851,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | 30 | `permissions.blockReadsOutsideWorkingDirectories` และ `blockWritesOutsideWorkingDirectories` | ปฏิเสธ tool ที่ใช้ไฟล์นอกโฟลเดอร์ทำงานในทุก mode และยังเปิดไฟล์ที่ CLI เก็บให้ session ได้ แต่ตัวแรกคุม Bash ด้วย: คำสั่งที่มี path ข้างนอก เช่น `ls -d /tmp` และ `cat /etc/hostname` ถูกถามในทุก mode รวม `auto` ส่วนตัวที่สองเอา `EnterWorktree` และ `ExitWorktree` ออกจากรายชื่อ tool | ไม่ใช้ เพราะทำให้อนุมัติอัตโนมัติกลับมาถาม และเปลี่ยนรายชื่อ tool ของ `coder` ใช้ hook ของ runner แทน | ผ่าน: `auto` ขึ้นการ์ดให้ `ls -d /tmp` เมื่อเปิด setting และไม่ขึ้นเมื่อใช้ hook |
 | 31 | `autoMode.environment` ผ่าน option `settings` ของ `query()` | ใช้ได้แม้ `settingSources: []` CLI ส่งรายการไปใน `safeguards[].classifier_context.auto_mode.environment` และใส่ใน prompt ของ classifier เมื่อถามเอง `$defaults` คือรายการเริ่มต้นของ CLI ซึ่งมีช่อง "Host containment" อยู่แล้วแต่ยังไม่ได้กรอก ไม่มีไฟล์ settings ถูกเขียนในโฟลเดอร์ของ session | runner ส่ง `$defaults` กับรายการ Host containment ให้ session ของ Claude | ผ่านทั้ง `plan` และ `gateway`: รายการอยู่แค่ใน `safeguards` ไม่อยู่ใน system, tools หรือ messages ยังไม่ได้ทดสอบว่า classifier จริงเชื่อรายการนี้แค่ไหน |
 | 32 | ผลของ `PreToolUse` hook ที่ `deny` | `tool_result` มี `is_error: true` และข้อความ "PreToolUse:<tool> hook error: " ตามด้วย `permissionDecisionReason` แม้ hook ไม่ได้ล้ม (hook ที่ล้มจริงไม่หยุด call) ที่บอกว่าเป็นการตัดสินใจคือ `tool_result_meta` ของ message: `refused_by: "hook"` และ `permission_decision: {decision: "reject", source: "hook"}` ไม่มี `system/permission_denied` | web ตัดคำนำออกและแสดงเป็น "ถูกปฏิเสธ" contract test ตรวจทั้งสองอย่าง | ผ่าน |
+| 33 | ผลลัพธ์ที่ยาวเกิน | เก็บทั้งหมดใน `CLAUDE_CONFIG_DIR/projects/<workspace>/<SDK session id>/tool-results/` แล้วให้ model แค่ส่วนต้นกับ path: "Output too large (340.7KB). Full output saved to: …" ชื่อไฟล์คือ id ของคำสั่ง (`by5yirje9.txt` ของ Bash) หรือของ call (`toolu_….txt`) ลงท้าย `.json` เมื่อผลลัพธ์เป็นโครงสร้าง ตัวอักษรอื่นนอกจาก `A-Z a-z 0-9 _ - .` ถูก escape และไม่ขึ้นต้นด้วยจุด MCP tool ใช้ `mcp-<server>-<tool>-…` และเขียนว่า "Output has been saved to …" โดยไม่บอกขนาดเป็น byte (จากโค้ดของ CLI) คำสั่งที่ล้มไม่ถูกเก็บ: ผลลัพธ์ถูกตัดตรงกลางเหลือราว 10,000 ตัวอักษร | แสดงเป็น chip และเปิดผ่าน runner (ดู "ผลลัพธ์ที่ยาวเกิน") คำสั่งที่ล้มจึงไม่มี chip | ผ่านกับ Bash และ Grep: web หา path กับขนาดจากผลลัพธ์จริงได้, runner อ่านไฟล์ครบทั้งตอน session เปิดและหลังปิด, session อื่นอ่านไม่ได้ ไม่ได้ทดสอบ MCP tool |
 
 ## Security & Docker บน Windows
 
@@ -1222,7 +1235,10 @@ Rules:
 ```text
 ## Harness
 You run inside Harness, a web app where the user starts each task with an agent. Every agent has its own fixed set of tools. When a request needs a tool you do not have, say which tool is missing and suggest starting the task with an agent that has it; the Agents page shows the tools of each agent. Do not send the user to Claude Code or another app for it.
+When a tool's output was too long and was saved to a file, do not quote the file's path to the user: say that the full output is saved and offer to show parts of it.
 ```
+
+บรรทัดเรื่องผลลัพธ์ที่ยาวเกินเพิ่มเมื่อ 2026-12-13 (ดู "ผลลัพธ์ที่ยาวเกิน") ข้อความนี้อยู่ใน system prompt ที่ cache ไว้ prefix ของ cache ของแต่ละ agent จึงเปลี่ยนครั้งเดียว แบบเดียวกับตอนที่ `coder` ได้ todo tool ("ความต่างของ SDK" ข้อ 24) และมีผลกับ session ใหม่เท่านั้น session เดิมใช้ข้อความจาก snapshot
 
 ### Harness protocol (main)
 

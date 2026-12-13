@@ -23,7 +23,8 @@ export const CLAUDE_MD_MAX_CHARS = 8000;
 
 /** Every session gets this, before the protocol of its role (DESIGN.md "Harness (ทุก session)"). */
 export const HARNESS_PROMPT = `## Harness
-You run inside Harness, a web app where the user starts each task with an agent. Every agent has its own fixed set of tools. When a request needs a tool you do not have, say which tool is missing and suggest starting the task with an agent that has it; the Agents page shows the tools of each agent. Do not send the user to Claude Code or another app for it.`;
+You run inside Harness, a web app where the user starts each task with an agent. Every agent has its own fixed set of tools. When a request needs a tool you do not have, say which tool is missing and suggest starting the task with an agent that has it; the Agents page shows the tools of each agent. Do not send the user to Claude Code or another app for it.
+When a tool's output was too long and was saved to a file, do not quote the file's path to the user: say that the full output is saved and offer to show parts of it.`;
 
 const isOllama = (model: string) => model.startsWith(OLLAMA_PREFIX);
 const unique = (items: readonly string[]) => [...new Set(items)];

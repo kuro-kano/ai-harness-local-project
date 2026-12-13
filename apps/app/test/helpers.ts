@@ -6,7 +6,7 @@ import { pino } from 'pino';
 import type { Logger } from 'pino';
 import type { WebSocket } from 'ws';
 import { JsonRpcPeer, RPC_ERROR, RUNNER_CHANNEL_PATH, RpcError, appApi, runnerApi } from '@harness/shared';
-import type { AppApi, AuthStatusResult, RunnerApi, SessionConfig, WorkspaceCreateResult, WorkspaceScanResult, WsEvent } from '@harness/shared';
+import type { AppApi, AuthStatusResult, RunnerApi, SessionConfig, ToolResultFile, WorkspaceCreateResult, WorkspaceScanResult, WsEvent } from '@harness/shared';
 import type { AppConfig } from '../src/config.ts';
 import { createHarness } from '../src/harness.ts';
 import type { Harness } from '../src/harness.ts';
@@ -150,6 +150,8 @@ export type FakeRunnerOptions = {
   workspaceScan?: (name: string) => Partial<WorkspaceScanResult>;
   /** The mode Claude Code answers with; the one asked for without this. Throw to refuse it. */
   permissionMode?: (wanted: string, id: string) => string | null;
+  /** Answers session.readToolResult; without this there is no such file. */
+  toolResult?: (request: { id: string; path: string }) => ToolResultFile;
   /** Runs before session.* requests are answered; throw to refuse one. */
   onSession?: (method: SessionCall['method'], id: string) => void | Promise<void>;
 };
@@ -226,6 +228,10 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
         peer.handle('session.setPermissionMode', async ({ id, mode }) => {
           await take({ method: 'session.setPermissionMode', id, mode });
           return { mode: options.permissionMode ? options.permissionMode(mode, id) : mode };
+        });
+        peer.handle('session.readToolResult', (request) => {
+          if (options.toolResult) return options.toolResult(request);
+          throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'The session has no such saved tool output.');
         });
         peer.handle('session.close', async ({ id }) => {
           const ok = await take({ method: 'session.close', id });

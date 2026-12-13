@@ -53,6 +53,15 @@ export const WorkspaceScanResult = z.object({
 });
 export type WorkspaceScanResult = z.infer<typeof WorkspaceScanResult>;
 
+export const ToolResultFile = z.strictObject({
+  /** The start of the file: all of it, unless `truncated`. */
+  text: z.string(),
+  /** Length of the whole file. */
+  bytes: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
+export type ToolResultFile = z.infer<typeof ToolResultFile>;
+
 export const runnerApi = {
   requests: {
     'auth.status': { params: z.strictObject({}), result: AuthStatusResult },
@@ -69,6 +78,8 @@ export const runnerApi = {
       params: z.strictObject({ id: z.string().min(1), mode: SessionPermissionMode }),
       result: z.strictObject({ mode: z.string().nullable() }),
     },
+    /** A tool output that Claude Code saved to a file, also of a session that is closed. INVALID_PARAMS for every other path. */
+    'session.readToolResult': { params: z.strictObject({ id: z.string().min(1), path: z.string().min(1) }), result: ToolResultFile },
   },
   notifications: {},
 } as const satisfies Contract;

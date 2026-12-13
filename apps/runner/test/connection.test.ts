@@ -30,7 +30,7 @@ async function setup(options: Parameters<typeof fakeApp>[0] & { exec?: ExecFn; i
     idleTimeoutMs: options.idleTimeoutMs,
     register: (peer) =>
       registerHandlers(peer, {
-        config: { workspacesDir: '/nonexistent', oauthToken: 'plan-token' },
+        config: { workspacesDir: '/nonexistent', claudeConfigDir: '/nonexistent', oauthToken: 'plan-token' },
         exec,
         claudeExecutable: () => '/fake/claude',
         env: {},

@@ -1,5 +1,6 @@
 import { Brain, ChevronRight } from 'lucide-react';
-import { memo, useId, useState } from 'react';
+import { memo, useContext, useId, useState } from 'react';
+import { SavedOutputsContext, withSavedLabels } from '@/lib/saved-output.ts';
 import { cn } from '@/lib/utils.ts';
 import { Markdown } from './markdown.tsx';
 
@@ -13,6 +14,7 @@ const lead = (text: string) => (text.split('\n').find((line) => line.trim()) ?? 
 export const ThinkingRow = memo(function ThinkingRow({ text, writing = false }: { text: string; writing?: boolean }) {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const saved = useContext(SavedOutputsContext);
   return (
     <li className="not-first:mt-1">
       <button
@@ -27,7 +29,7 @@ export const ThinkingRow = memo(function ThinkingRow({ text, writing = false }: 
           <Brain aria-hidden="true" className="size-3.5 flex-none" />
           {writing ? 'กำลังคิด…' : 'คิด'}
         </span>
-        <span className="min-w-0 truncate">{lead(text)}</span>
+        <span className="min-w-0 truncate">{saved ? withSavedLabels(lead(text), saved.sessionId) : lead(text)}</span>
         <ChevronRight aria-hidden="true" className={cn('ml-auto size-4 flex-none transition group-hover:text-ink group-focus-visible:text-ink', open && 'rotate-90')} />
       </button>
       {open ? (

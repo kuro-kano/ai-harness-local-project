@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { appendFile, lstat, mkdir, open, readFile, readdir } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { RPC_ERROR, RpcError, WorkspaceName } from '@harness/shared';
 import type { WorkspaceCreateResult, WorkspaceScanResult } from '@harness/shared';
 import type { ExecFn } from './claude-cli.ts';
+import { readStart } from './read-start.ts';
 
 const HARNESS_IGNORE = '.harness/';
 
@@ -47,14 +47,15 @@ export async function scanWorkspace(root: string, name: string, deps: ScanDeps):
   const files = ((await gitFiles(dir, deps)) ?? (await walkFiles(dir))).filter((file) => !file.split('/').some((part) => SCAN_SKIP.has(part)));
   // Code unit order: the hash must not depend on the locale.
   files.sort();
-  const { text, truncated } = await readClaudeMd(path.join(dir, 'CLAUDE.md'));
+  // Not a regular file (a symlink could lead out of the workspace): no CLAUDE.md.
+  const claudeMd = await readStart(path.join(dir, 'CLAUDE.md'), CLAUDE_MD_MAX_BYTES);
   return {
     name,
     files: files.slice(0, SCAN_MAX_FILES),
     truncated: files.length > SCAN_MAX_FILES,
     treeHash: createHash('sha256').update(files.join('\0')).digest('hex'),
-    claudeMd: text,
-    claudeMdTruncated: truncated,
+    claudeMd: claudeMd?.text ?? null,
+    claudeMdTruncated: claudeMd?.truncated ?? false,
   };
 }
 
@@ -109,29 +110,6 @@ async function walkFiles(dir: string): Promise<string[]> {
   };
   await walk('');
   return files;
-}
-
-async function readClaudeMd(file: string): Promise<{ text: string | null; truncated: boolean }> {
-  const missing = { text: null, truncated: false };
-  // Not a regular file (a symlink could lead out of the workspace, a pipe would block): no CLAUDE.md.
-  if (!(await lstat(file).catch(() => null))?.isFile()) return missing;
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null);
-  if (!handle) return missing;
-  try {
-    const buffer = Buffer.alloc(CLAUDE_MD_MAX_BYTES + 1);
-    let length = 0;
-    for (;;) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length);
-      length += bytesRead;
-      if (bytesRead === 0 || length === buffer.length) break;
-    }
-    const truncated = length > CLAUDE_MD_MAX_BYTES;
-    // `stream` leaves out a character that the limit cut in half.
-    const text = new TextDecoder().decode(buffer.subarray(0, Math.min(length, CLAUDE_MD_MAX_BYTES)), { stream: truncated });
-    return { text, truncated };
-  } finally {
-    await handle.close();
-  }
 }
 
 /**
