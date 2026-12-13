@@ -1,8 +1,11 @@
 import { Ellipsis } from 'lucide-react';
+import { useState } from 'react';
 import { plannerLamp } from '@harness/shared';
-import type { TaskDetail } from '@harness/shared';
+import type { PlanVersionDto, TaskDetail } from '@harness/shared';
 import { errorText } from '@/lib/error-text.ts';
 import { formatClock, formatDuration, formatUpdated, formatUsd, modelLabel } from '@/lib/format.ts';
+import { mostlyCached, versionText } from '@/lib/plan-history.ts';
+import type { PlanHistory } from '@/lib/plan-history.ts';
 import { useTaskAction, useUsage } from '@/lib/queries.ts';
 import { useNow } from '@/lib/use-now.ts';
 import { Lamp } from './lamp.tsx';
@@ -12,31 +15,45 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.tsx';
 
 /**
  * The status strip while the Planner is selected (DESIGN.md "แถบสถานะ"): its model and effort,
- * and in ⋯ the latest draft and what the Planner cost. Plan history joins the popover in step 8.
+ * and in ⋯ the latest draft, what the Planner cost and every version of the plan.
  */
-export function PlannerStrip({ detail }: { detail: TaskDetail }) {
+export function PlannerStrip({ detail, history }: { detail: TaskDetail; history: PlanHistory }) {
   const { planner } = detail;
+  const [open, setOpen] = useState(false);
+  const show = (planId: string) => {
+    history.show(planId);
+    setOpen(false);
+  };
   const parts = ['Planner', planner.model ? modelLabel(planner.model) : null, planner.effort].filter(Boolean);
   return (
     <div role="group" aria-label="สถานะของ Planner" className="flex min-w-0 items-center justify-end gap-2 text-small text-muted">
       <Lamp small lamp={plannerLamp(planner.state)} />
       <span className="sr-only">{plannerText(detail)}</span>
       <span className="min-w-0 truncate tabular-nums">{parts.join(' · ')}</span>
-      <Popover>
+      <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button variant="ghost" size="icon" aria-label="รายละเอียดของ Planner">
             <Ellipsis aria-hidden="true" className="size-5" strokeWidth={1.75} />
           </Button>
         </PopoverTrigger>
-        <PopoverContent side="top" align="end" aria-label="รายละเอียดของ Planner" className="flex flex-col gap-5">
-          <PlannerDetails detail={detail} />
+        <PopoverContent
+          side="top"
+          align="end"
+          aria-label="รายละเอียดของ Planner"
+          className="flex flex-col gap-5"
+          // The focus goes back to ⋯ unless the version that was picked has taken it.
+          onCloseAutoFocus={(e) => {
+            if (document.activeElement !== document.body) e.preventDefault();
+          }}
+        >
+          <PlannerDetails detail={detail} shownId={history.older?.id ?? detail.plans[0]?.id} onShow={show} />
         </PopoverContent>
       </Popover>
     </div>
   );
 }
 
-function PlannerDetails({ detail }: { detail: TaskDetail }) {
+function PlannerDetails({ detail, shownId, onShow }: { detail: TaskDetail; shownId: string | undefined; onShow: (planId: string) => void }) {
   const { planner, plans } = detail;
   const now = useNow(1000);
   const action = useTaskAction(detail.task.id);
@@ -73,6 +90,8 @@ function PlannerDetails({ detail }: { detail: TaskDetail }) {
         </div>
       </dl>
 
+      {plans.length > 0 ? <PlanVersions plans={plans} shownId={shownId} now={now} onShow={onShow} /> : null}
+
       {drafting ? (
         <div>
           <Button variant="danger" disabled={action.isPending} onClick={() => action.mutate('stop')}>
@@ -86,5 +105,57 @@ function PlannerDetails({ detail }: { detail: TaskDetail }) {
         </p>
       ) : null}
     </>
+  );
+}
+
+/**
+ * Every version, newest first (DESIGN.md "ประวัติแผน"): when, what it cost and what it is about.
+ * The one the panel shows is text; the others are buttons that show them.
+ */
+function PlanVersions({ plans, shownId, now, onShow }: { plans: PlanVersionDto[]; shownId: string | undefined; now: number; onShow: (planId: string) => void }) {
+  const [current] = plans;
+  return (
+    <section className="flex flex-col gap-1">
+      <h3 className="m-0 text-ui font-semibold">ประวัติแผน</h3>
+      <ol aria-label="ประวัติแผน" className="m-0 flex list-none flex-col gap-1 p-0 text-small">
+        {plans.map((version) => {
+          const { id, createdAt, costUsd, cacheHitRate } = version;
+          const shown = id === shownId;
+          const row = (
+            <>
+              <span className="w-7 flex-none font-semibold tabular-nums">v{version.version}</span>
+              <span className="min-w-0">
+                <span className="line-clamp-2 [overflow-wrap:anywhere]">{versionText(version)}</span>
+                <span className="block text-muted tabular-nums">
+                  {[formatUpdated(createdAt, now), ...(costUsd !== null ? [formatUsd(costUsd)] : [])].join(' · ')}
+                  {mostlyCached(cacheHitRate) ? (
+                    <>
+                      {' · '}
+                      <span title={`อ่านจาก cache ${Math.round(cacheHitRate * 100)}%`}>ส่วนใหญ่อ่านจาก cache</span>
+                    </>
+                  ) : null}
+                  {shown ? null : ` · ${version === current ? 'กดเพื่อกลับไปแผนนี้' : `กดเพื่อเทียบ diff กับ v${current?.version}`}`}
+                </span>
+              </span>
+            </>
+          );
+          return (
+            <li key={id} aria-current={shown ? 'true' : undefined}>
+              {shown ? (
+                <div className="flex gap-3 py-1.5">{row}</div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onShow(id)}
+                  className="-mx-2 flex min-h-11 w-[calc(100%+1rem)] cursor-pointer gap-3 rounded-[8px] border-0 bg-transparent px-2 py-1.5 text-left text-ink hover:bg-sunken"
+                >
+                  {row}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }

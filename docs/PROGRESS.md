@@ -150,10 +150,10 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] One line in the Harness block of every session's instructions
   - [x] P5's threat-model pass has the injection test (added in part F)
   - [x] Tests, break-checks, DESIGN.md, this file, commit
-- [ ] Step 8. UI: plan history and diff
-  - [ ] The version list in the Planner's ⋯ popover: time, cost, "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate (the rate in a tooltip is optional), and the first sentence of the summary or the message sent
-  - [ ] An older version, read-only, with a diff against the current one: changed fields from `diffPlans`, line diffs of the prompt and briefs drawn like file diffs
-  - [ ] Tests, break-checks, this file, commit
+- [x] Step 8. UI: plan history and diff
+  - [x] The version list in the Planner's ⋯ popover: time, cost, "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate (the rate in a tooltip is optional), and the first sentence of the summary or the message sent
+  - [x] An older version, read-only, with a diff against the current one: changed fields from `diffPlans`, line diffs of the prompt and briefs drawn like file diffs
+  - [x] Tests, break-checks, DESIGN.md, this file, commit
 - [ ] Step 9. Final check
   - [ ] All checks and `docker compose build`
   - [ ] Headless Chromium on the production build with the fake API and the CSP
@@ -164,23 +164,19 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
 
 ## Now
 
-- Done: steps 0 to 7, the fixes and parts A to G before step 8. The user's browser checks: part B (2026-12-13: all 8 passed, with the real token), C and D (2026-12-13: all 9 passed). E, F and G are not checked yet; the user does them together with step 8.
+- Done: steps 0 to 8, the fixes and parts A to G before step 8. The user's browser checks: part B (2026-12-13: all 8 passed, with the real token), C and D (2026-12-13: all 9 passed), E, F and G (2026-12-13: all 11 passed). Step 8 is not checked in a browser yet.
 - In progress: none.
-- Next: step 8, its own commit; what was read for it is under "Notes for step 8".
+- Next: step 9, the last one of this phase.
 - Decisions not in DESIGN.md: none.
 - Open:
+  - Step 9 needs a headless Chromium, and this machine has none now (no Playwright cache, no system package). Installing one is for the user to approve.
+  - Nobody has seen the classifier judge a read of another workspace: the agent refuses on its own, which a prompt injection could override.
+  - Saved output of MCP tools was not tested; the file names are from the CLI's code.
   - Auto-accept works with the user's real token on ordinary commands; nobody has seen the classifier block a real command yet, nor how much weight it gives the Host containment entry.
   - Until P5, Bash in a session with auto-accept on can read other workspaces and the container's files when the classifier lets it, and Bash and `WebFetch` can send data out (DESIGN.md, under the Security table). File tools cannot leave the workspace any more.
   - Bash can still open other sessions' folders when the path is not written in full; the ways are listed under the Security table of DESIGN.md, for P5.
   - Real summaries of the thinking have been seen only in the user's browser check, not in tests: the tests use a fake API.
   - Another open tab sees saved plan edits only on its next read (no broadcast), as decided.
-
-## Notes for step 8
-
-- `docs/ui/Main.dc.html` lines 149 to 152 draw the list: v2 is plain text ("14:35, $0.07 ส่วนใหญ่อ่านจาก cache"), v1 is a button ("14:33, $0.17, กดเพื่อเทียบ diff กับ v2").
-- A version's `message` is what the Planner was sent, not only what the user typed. A revise starts with "Revise the plan.", then "Feedback from the user:", answers and card edits (`buildRevisionMessage` in `apps/app/src/planner/input.ts`), and a message without a waiting plan starts with "There is no plan yet:" (`buildRedraftMessage`). Its first sentence is that fixed English, so it needs stripping if the message is shown.
-- `Intl.Segmenter('th', { granularity: 'sentence' })` in Node: Thai without punctuation stays one sentence, a newline and "? " end one, "v1.5" and "README.md" do not, but "1. " of a numbered list and "e.g. " count as a sentence.
-- `ChangeView` (`apps/web/src/components/change-view.tsx`) draws the lines of `diffLines` as they are: `LineDiff` has the same type names.
 
 ## Stop points
 
@@ -499,3 +495,15 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - A code block with such a path has no colours: they would cut the path into pieces.
   - Approval cards and the input of an opened row keep the real path, so that the user sees exactly what runs.
 - Not looked at in a browser.
+
+### Step 8
+- Web only: app already sent everything the list needs (step 4). No change to the API, the database or a prompt.
+- Files: `apps/web/src/lib/plan-history.ts` (new: what a version says, the changes between two plans, the line diff with hunks, `usePlanHistory()`), `src/components/plan-version.tsx` (new: the old version's card), `src/components/planner-strip.tsx` (the list in ⋯), `planner-panel.tsx`, `plan-card.tsx` (`TextSection` can be read-only, shared words), `change-view.tsx` (`wrap`), `cards/card.tsx` (`takeFocus`), `src/pages/task-view.tsx`; tests `test/plan-history.test.tsx` (new), `test/change-view.test.tsx`; `docs/DESIGN.md` ("ประวัติแผน", "คลิกที่นับเป็นสอง"), this file.
+- Tests: typecheck and lint pass; 1,098 tests pass in 59 files (1,076 in 58 before). Each of 48 breaks made a test fail, then the file was restored. One survived first (`readOnly` on the old prompt; its value could not change anyway) and got an assertion.
+- Found on the way: a click in the list closes the popover over the Plan card, so the second half of a double click could have confirmed or cancelled the plan. The whole panel rests for the same 500 ms after a switch.
+- Decisions made on the way (all in DESIGN.md under "ประวัติแผน"):
+  - The list shows the first sentence of the summary, never the message sent, whose frame is the harness's English.
+  - The old version opens in the panel, in place of the Plan card, not in the popover.
+  - Both versions are compared as their cards showed them (`edited ?? plan`).
+  - Anything new from the Planner brings the current plan back.
+- Not looked at in a browser: this machine has no Chromium now. Only the built CSS was checked for the new classes of the wrapped diff.

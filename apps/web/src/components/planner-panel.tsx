@@ -1,9 +1,11 @@
 import { Square } from 'lucide-react';
+import type { ReactNode, SyntheticEvent } from 'react';
 import { Link } from 'react-router';
 import type { TaskDetail } from '@harness/shared';
 import { errorText, plannerErrorText } from '@/lib/error-text.ts';
 import { formatClock, formatReset } from '@/lib/format.ts';
 import type { PlanEdits } from '@/lib/plan-edits.ts';
+import type { PlanHistory } from '@/lib/plan-history.ts';
 import { useTaskAction } from '@/lib/queries.ts';
 import { useNow } from '@/lib/use-now.ts';
 import { Card, CardButtons, CardHint, CardText } from './cards/card.tsx';
@@ -11,15 +13,56 @@ import { focusPlannerComposer } from './composer.tsx';
 import { EmptyState } from './empty-state.tsx';
 import { Lamp } from './lamp.tsx';
 import { PlanCard } from './plan-card.tsx';
+import { PlanVersionCard } from './plan-version.tsx';
 import { Button } from './ui/button.tsx';
 
 /**
  * What the page shows with the Planner selected (DESIGN.md "Plan card"): the draft at work, the
- * plan that waits, a first draft that stopped or failed, or how planning ended. `edits` belong to
- * the proposed plan; null without one.
+ * plan that waits, a first draft that stopped or failed, or how planning ended; or the older
+ * version picked in ⋯ instead. `edits` belong to the proposed plan; null without one.
  */
-export function PlannerPanel({ detail, edits, onApproved }: { detail: TaskDetail; edits: PlanEdits | null; onApproved: (sessionId: string) => void }) {
+export function PlannerPanel({
+  detail,
+  edits,
+  history,
+  onApproved,
+}: {
+  detail: TaskDetail;
+  edits: PlanEdits | null;
+  history: PlanHistory;
+  onApproved: (sessionId: string) => void;
+}) {
   const { planner, plans } = detail;
+  const { older, show, cooldown } = history;
+  const [current] = plans;
+  // The list of versions lies over the panel and closes with the click that picks one, so a second
+  // click would land on what is under it, such as ยืนยันแผน (DESIGN.md "คลิกที่นับเป็นสอง").
+  const hold = (e: SyntheticEvent) => {
+    if (!cooldown.active()) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  const panel = (body: ReactNode) => (
+    <section
+      aria-label="Planner"
+      onClickCapture={hold}
+      onKeyDownCapture={(e) => {
+        if (e.key === 'Enter') hold(e);
+      }}
+      className="flex flex-1 flex-col gap-4"
+    >
+      {body}
+    </section>
+  );
+  if (older && current) {
+    return panel(
+      <>
+        {planner.state === 'drafting' ? <DraftingLine detail={detail} /> : null}
+        <PlanVersionCard key={older.id} version={older} current={current} onBack={() => show(current.id)} />
+      </>,
+    );
+  }
+
   const proposed = edits ? plans.find((p) => p.id === edits.planId) : undefined;
   let body;
   switch (planner.state) {
@@ -53,11 +96,7 @@ export function PlannerPanel({ detail, edits, onApproved }: { detail: TaskDetail
       body = <NoPlanCard detail={detail} />;
       break;
   }
-  return (
-    <section aria-label="Planner" className="flex flex-1 flex-col gap-4">
-      {body}
-    </section>
-  );
+  return panel(body);
 }
 
 /** "กำลังร่างแผน… mm:ss" with Stop, which is Stop task (DESIGN.md "Planner"). */

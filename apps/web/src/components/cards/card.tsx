@@ -22,6 +22,7 @@ export function Card({
   title,
   aside,
   first = false,
+  takeFocus = false,
   onPrimary,
   error,
   children,
@@ -30,6 +31,8 @@ export function Card({
   title: string;
   aside?: ReactNode;
   first?: boolean;
+  /** The user just opened this card: it takes the focus from whatever has it, and its top is in view. */
+  takeFocus?: boolean;
   /** Missing or null: Ctrl+Enter does nothing. */
   onPrimary?: (() => void) | null;
   error?: unknown;
@@ -40,6 +43,12 @@ export function Card({
   useEffect(() => {
     if (first && focusIsFree()) ref.current?.focus({ preventScroll: true });
   }, [first]);
+  useEffect(() => {
+    const card = ref.current;
+    if (!takeFocus || !card) return;
+    card.focus({ preventScroll: true });
+    if (card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'start' });
+  }, [takeFocus]);
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;

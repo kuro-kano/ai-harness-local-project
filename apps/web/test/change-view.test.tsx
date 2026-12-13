@@ -41,6 +41,14 @@ describe('ChangeView', () => {
     expect(container.textContent).toBe('same\n- old\n+ new\n\n');
   });
 
+  it('wraps prose when asked, and only then', () => {
+    const pre = (wrap?: boolean) => render(<ChangeView {...change(false)} wrap={wrap} />).container.querySelector('pre')!;
+    expect(pre(true)).toHaveClass('whitespace-pre-wrap');
+    expect(pre(true).querySelector('code')).not.toHaveClass('w-max');
+    expect(pre()).not.toHaveClass('whitespace-pre-wrap');
+    expect(pre().querySelector('code')).toHaveClass('w-max');
+  });
+
   it('counts changed lines only', () => {
     expect(changeCount([change(false), change(true)])).toBe('+4 −2');
   });

@@ -8,6 +8,7 @@ import { plannerErrorText } from '@/lib/error-text.ts';
 import { estimateTokens, formatReset, formatTime, formatUsd, modelLabel, parseUsd, usdInputText } from '@/lib/format.ts';
 import { answerOf, usePlanEditsState } from '@/lib/plan-edits.ts';
 import type { AnswerDraft, PlanEdits } from '@/lib/plan-edits.ts';
+import { RUN_TEXT, afterText } from '@/lib/plan-history.ts';
 import { useAnswerPlanner, useApprovePlan, useTaskAction } from '@/lib/queries.ts';
 import { cn } from '@/lib/utils.ts';
 import { AutoAcceptSwitch } from './auto-accept-switch.tsx';
@@ -263,10 +264,10 @@ function SessionsTable({
                 disabled={disabled}
                 onChange={(e) => setWorker(w.key, { run: e.target.value === 'manual' ? 'manual' : 'auto' })}
               >
-                <option value="auto">เริ่มเอง</option>
-                <option value="manual">รอฉันกด</option>
+                <option value="auto">{RUN_TEXT.auto}</option>
+                <option value="manual">{RUN_TEXT.manual}</option>
               </NativeSelect>
-              {w.depends_on.length > 0 ? <div className="mt-0.5 text-small whitespace-nowrap text-muted">หลัง {w.depends_on.join(', ')} ส่ง report</div> : null}
+              {w.depends_on.length > 0 ? <div className="mt-0.5 text-small whitespace-nowrap text-muted">{afterText(w.depends_on)}</div> : null}
             </SessionRow>
           ))}
         </tbody>
@@ -405,8 +406,8 @@ function BudgetInput({ label, value, disabled, onChange }: { label: string; valu
   );
 }
 
-/** Main's prompt or a worker's brief: folded, with its size, and editable in place. */
-function TextSection({ label, text, disabled, onChange }: { label: string; text: string; disabled: boolean; onChange: (text: string) => void }) {
+/** Main's prompt or a worker's brief: folded, with its size, and editable in place. Without `onChange` it is only read. */
+export function TextSection({ label, text, disabled = false, onChange }: { label: string; text: string; disabled?: boolean; onChange?: (text: string) => void }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   return (
@@ -429,10 +430,11 @@ function TextSection({ label, text, disabled, onChange }: { label: string; text:
             rows={8}
             value={text}
             disabled={disabled}
-            onChange={(e) => onChange(e.target.value)}
+            readOnly={!onChange}
+            onChange={(e) => onChange?.(e.target.value)}
             className="resize-y bg-code px-4 py-3 font-mono text-small leading-[1.6]"
           />
-          <CardHint>แก้ได้ในที่ บันทึกเป็นแผนที่แก้แล้วโดยไม่ต้องให้ Planner ร่างใหม่</CardHint>
+          {onChange ? <CardHint>แก้ได้ในที่ บันทึกเป็นแผนที่แก้แล้วโดยไม่ต้องให้ Planner ร่างใหม่</CardHint> : null}
         </div>
       ) : null}
     </div>
