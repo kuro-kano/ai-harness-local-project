@@ -13,6 +13,7 @@ import type { Transcript } from '@/lib/transcript.ts';
 import { cn } from '@/lib/utils.ts';
 import { AutoAcceptSwitch } from './auto-accept-switch.tsx';
 import { ChangeView, changeCount } from './change-view.tsx';
+import { FreshButton } from './fresh-button.tsx';
 import { Lamp } from './lamp.tsx';
 import { Meter } from './meter.tsx';
 import { SESSION_STATUS_TEXT } from './session-line.tsx';
@@ -211,9 +212,10 @@ function SessionDetails({ session, transcript, asks }: Props) {
       {canResume || canStop ? (
         <div className="flex flex-wrap gap-2">
           {canResume ? (
-            <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('resume')}>
+            // Dimmed only by its own request: the stop it takes the place of may still wait.
+            <FreshButton variant="outline" disabled={action.isPending && action.variables === 'resume'} onClick={() => action.mutate('resume')}>
               ทำต่อ
-            </Button>
+            </FreshButton>
           ) : null}
           {canStop ? (
             <Button variant="danger" disabled={action.isPending} onClick={() => action.mutate('interrupt')}>

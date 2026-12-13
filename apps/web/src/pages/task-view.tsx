@@ -6,6 +6,7 @@ import type { TaskDetail } from '@harness/shared';
 import { CardTray } from '@/components/cards/card-tray.tsx';
 import { Composer, PlannerComposer } from '@/components/composer.tsx';
 import { EmptyState } from '@/components/empty-state.tsx';
+import { FreshButton } from '@/components/fresh-button.tsx';
 import { PlannerPanel } from '@/components/planner-panel.tsx';
 import { PlannerStrip } from '@/components/planner-strip.tsx';
 import { PLANNER_NODE, SessionLine } from '@/components/session-line.tsx';
@@ -82,9 +83,10 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
               หยุดงาน
             </Button>
           ) : closable ? (
-            <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('done')}>
+            // Dimmed only by its own request: the stop it takes the place of may still wait.
+            <FreshButton variant="outline" disabled={action.isPending && action.variables === 'done'} onClick={() => action.mutate('done')}>
               ปิดงาน
-            </Button>
+            </FreshButton>
           ) : null}
         </div>
       </header>

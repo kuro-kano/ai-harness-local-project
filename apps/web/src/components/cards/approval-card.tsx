@@ -1,4 +1,5 @@
 import type { PendingApproval } from '@harness/shared';
+import type { Cooldown } from '@/lib/cooldown.ts';
 import { formatTime } from '@/lib/format.ts';
 import { useDecide } from '@/lib/queries.ts';
 import { askText } from '@/lib/tools.ts';
@@ -10,15 +11,31 @@ type ToolCard = Extract<PendingApproval, { kind: 'tool' }>;
 
 /**
  * Allow once, always for this agent, deny (DESIGN.md "การ์ด approval"). Without `alwaysRules`
- * there is no "always". With `defaultToNo` Deny has the focus and Ctrl+Enter does not allow.
+ * there is no "always", and with `defaultToNo` Ctrl+Enter does not allow. The approval cards of a
+ * session share `cooldown`: after an answer on one of them, a click or a key that lands on the next
+ * one does nothing for a moment, so no call is answered unread.
  */
-export function ApprovalCard({ card, who, agent, first }: { card: ToolCard; who: string; agent: string; first: boolean }) {
+export function ApprovalCard({
+  card,
+  who,
+  agent,
+  first,
+  cooldown,
+}: {
+  card: ToolCard;
+  who: string;
+  agent: string;
+  first: boolean;
+  cooldown: Cooldown;
+}) {
   const decide = useDecide(card.id);
   const { toolName, input, description, decisionReason, blockedPath, alwaysRules, defaultToNo } = card.request;
   // Until the card is gone, so that a second press cannot answer twice.
   const busy = decide.isPending || decide.isSuccess;
   const answer = (decision: 'allow_once' | 'allow_always' | 'deny') => {
-    if (!busy) decide.mutate({ kind: 'tool', decision });
+    if (busy || cooldown.active()) return;
+    cooldown.start();
+    decide.mutate({ kind: 'tool', decision });
   };
   const why = toolName === 'Bash' && typeof input.description === 'string' ? input.description : description;
 
@@ -54,7 +71,7 @@ export function ApprovalCard({ card, who, agent, first }: { card: ToolCard; who:
             อนุญาตเสมอสำหรับ {agent}
           </Button>
         ) : null}
-        <Button variant={defaultToNo ? 'outline' : 'ghost'} data-initial-focus={defaultToNo ? '' : undefined} disabled={busy} onClick={() => answer('deny')}>
+        <Button variant={defaultToNo ? 'outline' : 'ghost'} disabled={busy} onClick={() => answer('deny')}>
           ไม่อนุญาต
         </Button>
       </CardButtons>

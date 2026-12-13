@@ -1,10 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionEventDto, WsEvent } from '@harness/shared';
-import { AUTO_ACCEPT_COOLDOWN_MS } from '@/components/auto-accept-switch.tsx';
+import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
 import { useUi } from '@/stores/ui.ts';
 import { assistant, calls as answered, created, event, session, taskDetail, textBlock, thinkingBlock, toolBlock, toolResult, updated } from './events.ts';
-import { errorResponse, renderApp, signedInApi, stopTheClock } from './utils.tsx';
+import { errorResponse, renderApp, signedInApi, stopTheClock, untilItTakesClicks } from './utils.tsx';
 
 /** WS /ws, played by the test. */
 class FakeSocket {
@@ -365,7 +365,7 @@ describe('auto-accept', () => {
     const clock = stopTheClock();
     await clock.user.click(toggle());
     expect(toggle()).toBeChecked();
-    await clock.pass(AUTO_ACCEPT_COOLDOWN_MS);
+    await clock.pass(CLICK_COOLDOWN_MS);
     // What the turn reported when it began is out of date.
     expect(details.getByText('auto')).toBeInTheDocument();
     expect(details.queryByText('acceptEdits')).not.toBeInTheDocument();
@@ -399,7 +399,7 @@ describe('auto-accept', () => {
     await user.dblClick(toggle());
     expect(toggle()).toBeChecked();
     // The answer is in, so only the time holds it now.
-    await pass(AUTO_ACCEPT_COOLDOWN_MS - 1);
+    await pass(CLICK_COOLDOWN_MS - 1);
     expect(sent()).toEqual([{ enabled: true }]);
     await user.click(toggle());
     toggle().focus();
@@ -421,7 +421,7 @@ describe('auto-accept', () => {
     const { user, pass, sent } = await openToggle(() => new Promise((resolve) => (release = () => resolve({ ok: true }))));
     const atRest = toggle().className;
     await user.click(toggle());
-    await pass(10 * AUTO_ACCEPT_COOLDOWN_MS);
+    await pass(10 * CLICK_COOLDOWN_MS);
     await user.click(toggle());
     expect(toggle()).toBeChecked();
     expect(toggle()).toBeEnabled();
@@ -471,6 +471,107 @@ describe('auto-accept', () => {
   });
 });
 
+describe('a button that takes the place of the one that was clicked', () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** A running session with its details open and the clock stopped. Stop interrupts it; `stopped` holds the answer back. */
+  const openRunning = async (status: 'interrupted' | 'idle', stopped: () => unknown = () => ({ ok: true })) => {
+    let now: 'running' | 'interrupted' | 'idle' = 'running';
+    const stop = () => {
+      now = status;
+      return stopped();
+    };
+    const { user, calls } = await openTask([], {
+      'GET /tasks/t1': () => taskDetail({ status: now }),
+      'POST /tasks/t1/stop': stop,
+      'POST /sessions/s1/interrupt': stop,
+      'POST /tasks/t1/done': { ok: true },
+      'POST /sessions/s1/resume': { ok: true },
+    });
+    await user.click(screen.getByRole('button', { name: 'รายละเอียดของ main' }));
+    const details = within(await screen.findByRole('dialog'));
+    return { ...stopTheClock(), details, posts: () => calls.filter((c) => c.method === 'POST').map((c) => c.path) };
+  };
+
+  /** Nothing the user does to `button` sends anything until the time is up, and it does not look held. */
+  const isHeld = async (button: HTMLElement, { user, pass, posts }: Awaited<ReturnType<typeof openRunning>>) => {
+    const before = posts();
+    await user.click(button);
+    await pass(CLICK_COOLDOWN_MS - 1);
+    expect(button).toBeEnabled();
+    await user.click(button);
+    button.focus();
+    await user.keyboard('{Enter}');
+    await user.keyboard(' ');
+    await pass(0);
+    expect(posts()).toEqual(before);
+    const held = button.className;
+    await pass(1);
+    expect(button).toBeEnabled();
+    expect(button.className).toBe(held);
+  };
+
+  it('ปิดงาน ignores clicks and keys for 500 ms after it took the place of หยุดงาน', async () => {
+    const view = await openRunning('idle');
+    const { user, pass, posts } = view;
+    await user.click(screen.getByRole('button', { name: 'หยุดงาน' }));
+    await pass(0);
+    const close = screen.getByRole('button', { name: 'ปิดงาน' });
+    await isHeld(close, view);
+    await user.click(close);
+    await pass(0);
+    expect(posts()).toEqual(['/tasks/t1/stop', '/tasks/t1/done']);
+  });
+
+  it.each([
+    ['ปิดงาน', 'หยุดงาน', 'idle'],
+    ['ทำต่อ', 'หยุด session นี้', 'interrupted'],
+  ] as const)('%s does not look disabled when it appears before the stop is answered', async (name, stop, status) => {
+    let release!: () => void;
+    const view = await openRunning(status, () => new Promise((resolve) => (release = () => resolve({ ok: true }))));
+    await view.user.click(screen.getByRole('button', { name: stop }));
+    // The connection comes back, so the page reads the task before the answer is in.
+    FakeSocket.last.connect();
+    FakeSocket.last.drop();
+    await view.pass(1000);
+    FakeSocket.last.connect();
+    await view.pass(0);
+    const buttons = name === 'ทำต่อ' ? view.details : screen;
+    await isHeld(buttons.getByRole('button', { name }), view);
+    expect(view.posts()).toHaveLength(1);
+    release();
+    await view.pass(0);
+    expect(view.posts()).toHaveLength(1);
+  });
+
+  it('ทำต่อ in the details ignores them after it took the place of หยุด session นี้', async () => {
+    const view = await openRunning('interrupted');
+    const { user, pass, posts, details } = view;
+    await user.click(details.getByRole('button', { name: 'หยุด session นี้' }));
+    await pass(0);
+    const resume = details.getByRole('button', { name: 'ทำต่อ' });
+    await isHeld(resume, view);
+    await user.click(resume);
+    await pass(0);
+    expect(posts()).toEqual(['/sessions/s1/interrupt', '/sessions/s1/resume']);
+  });
+
+  it('so does ทำต่อ on the card of the stopped session, also with Ctrl+Enter', async () => {
+    const view = await openRunning('interrupted');
+    const { user, pass, posts } = view;
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'หยุดงาน' }));
+    await pass(0);
+    const card = screen.getByRole('article', { name: /หยุดอยู่/ });
+    card.focus();
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    await isHeld(within(card).getByRole('button', { name: 'ทำต่อ' }), view);
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    await pass(0);
+    expect(posts()).toEqual(['/tasks/t1/stop', '/sessions/s1/resume']);
+  });
+});
+
 describe('composer and task actions', () => {
   it('sends with Enter, starts a new line with Shift+Enter, and waits for the input method', async () => {
     const { user, calls } = await openTask([], { 'POST /sessions/s1/messages': { ok: true } });
@@ -517,7 +618,9 @@ describe('composer and task actions', () => {
     await user.click(screen.getByRole('button', { name: 'รายละเอียดของ main' }));
     await user.click(await screen.findByRole('button', { name: 'หยุด session นี้' }));
     await user.click(screen.getByRole('button', { name: 'หยุดงาน' }));
-    await user.click(await screen.findByRole('button', { name: 'ปิดงาน' }));
+    const close = await screen.findByRole('button', { name: 'ปิดงาน' });
+    await untilItTakesClicks();
+    await user.click(close);
     await waitFor(() => expect(calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual(['/sessions/s1/interrupt', '/tasks/t1/stop', '/tasks/t1/done']));
   });
 });

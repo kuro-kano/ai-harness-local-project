@@ -6,7 +6,7 @@ import { errorText, plannerErrorText } from '@/lib/error-text.ts';
 import { formatClock, formatDuration, formatReset, formatTime } from '@/lib/format.ts';
 import { taskDetail } from './events.ts';
 import { OUT_OF_TURNS, composer, failed, openTask, planning, plannerNode, setUpPlanning, version } from './planning.ts';
-import { errorResponse, mockApi } from './utils.tsx';
+import { errorResponse, mockApi, untilItTakesClicks } from './utils.tsx';
 
 /** The Planner in the task view (DESIGN.md "Plan card", "Planner"). The card's own parts are in plan-card.test.tsx. */
 
@@ -173,7 +173,9 @@ describe('after planning', () => {
     const { user } = openTask(taskDetail({ status: 'idle' }, { task: { ...taskDetail().task, status: 'idle' } }), {
       'POST /tasks/t1/done': () => errorResponse(409, 'task_cancelled', 'The task was cancelled.'),
     });
-    await user.click(await screen.findByRole('button', { name: 'ปิดงาน' }));
+    const close = await screen.findByRole('button', { name: 'ปิดงาน' });
+    await untilItTakesClicks();
+    await user.click(close);
     expect(await screen.findByRole('alert')).toHaveTextContent('งานนี้ยกเลิกแล้ว ปิดงานไม่ได้');
   });
 

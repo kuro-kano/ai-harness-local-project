@@ -1,13 +1,15 @@
 import { screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PendingApproval, SessionDto, ToolApprovalRequest } from '@harness/shared';
 import { taskDetail } from './events.ts';
-import { errorResponse, renderApp, settingsResponse, signedInApi } from './utils.tsx';
+import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
+import { errorResponse, renderApp, settingsResponse, signedInApi, stopTheClock, untilItTakesClicks } from './utils.tsx';
 
 const base = { id: 'a1', taskId: 't1', sessionId: 's1', createdAt: 0 };
-const toolCard = (request: Partial<ToolApprovalRequest> = {}, id = 'a1'): PendingApproval => ({
+const toolCard = (request: Partial<ToolApprovalRequest> = {}, id = 'a1', sessionId = 's1'): PendingApproval => ({
   ...base,
   id,
+  sessionId,
   kind: 'tool',
   request: {
     toolUseId: `call-${id}`,
@@ -23,14 +25,19 @@ const toolCard = (request: Partial<ToolApprovalRequest> = {}, id = 'a1'): Pendin
   },
 });
 
-/** The Task view with these cards. An answered card disappears, like in app. */
-async function show(cards: PendingApproval[], sessionOverrides: Partial<SessionDto> = { status: 'waiting' }, extra: Parameters<typeof signedInApi>[0] = {}) {
+/** The Task view with these cards. An answered card disappears, like in app. The `later` ones wait for `arrive`. */
+async function show(
+  cards: PendingApproval[],
+  sessionOverrides: Partial<SessionDto> = { status: 'waiting' },
+  extra: Parameters<typeof signedInApi>[0] = {},
+  later: PendingApproval[] = [],
+) {
   let pending = cards;
   const calls = signedInApi({
     'GET /tasks/t1': () => taskDetail(sessionOverrides, { pendingApprovals: pending }),
     'GET /sessions/s1/events': { events: [], hasMore: false },
     ...Object.fromEntries(
-      cards.map((c) => [
+      [...cards, ...later].map((c) => [
         `POST /approvals/${c.id}`,
         () => {
           pending = pending.filter((p) => p.id !== c.id);
@@ -44,7 +51,11 @@ async function show(cards: PendingApproval[], sessionOverrides: Partial<SessionD
   const view = renderApp('/tasks/t1');
   const tray = within(await screen.findByRole('region', { name: 'การ์ด' }));
   const posts = () => calls.filter((c) => c.method === 'POST').map(({ path, body }) => ({ path, body }));
-  return { ...view, tray, posts };
+  const arrive = () => {
+    pending = [...pending, ...later];
+    return view.refresh();
+  };
+  return { ...view, tray, posts, arrive };
 }
 
 const answered = (body: object, id = 'a1') => ({ path: `/approvals/${id}`, body });
@@ -83,10 +94,10 @@ describe('approval card', () => {
     await waitFor(() => expect(posts()).toEqual([answered({ kind: 'tool', decision: 'allow_once' })]));
   });
 
-  it('defaultToNo: Deny has the focus and Ctrl+Enter does not allow, wherever the focus is', async () => {
+  it('defaultToNo: the card has the focus, so no single key answers, and Ctrl+Enter does not allow, wherever the focus is', async () => {
     const { tray, posts, user } = await show([toolCard({ defaultToNo: true })]);
-    expect(tray.getByRole('button', DENY)).toHaveFocus();
-    await user.keyboard('{Control>}{Enter}{/Control}');
+    expect(tray.getByRole('article')).toHaveFocus();
+    await user.keyboard('{Enter} {Control>}{Enter}{/Control}');
     tray.getByRole('button', ALLOW).focus();
     await user.keyboard('{Control>}{Enter}{/Control}');
     tray.getByRole('button', ALWAYS).focus();
@@ -97,11 +108,13 @@ describe('approval card', () => {
     await waitFor(() => expect(posts()).toEqual([answered({ kind: 'tool', decision: 'deny' })]));
   });
 
-  it('Ctrl+Enter answers one card, and the next one gets the focus', async () => {
+  it('Ctrl+Enter answers one card, and the next one gets the focus itself, not its buttons', async () => {
     const { tray, posts, user } = await show([toolCard(), toolCard({ defaultToNo: true, input: { command: 'rm -rf dist' } }, 'a2')]);
     await user.keyboard('{Control>}{Enter}{/Control}');
     await waitFor(() => expect(tray.getAllByRole('article')).toHaveLength(1));
-    expect(tray.getByRole('button', DENY)).toHaveFocus();
+    expect(tray.getByRole('article')).toHaveFocus();
+    await untilItTakesClicks();
+    await user.keyboard('{Enter} ');
     expect(posts()).toEqual([answered({ kind: 'tool', decision: 'allow_once' })]);
   });
 
@@ -128,6 +141,91 @@ describe('approval card', () => {
     await refresh();
     expect(await screen.findByRole('article')).toBeInTheDocument();
     expect(composer).toHaveFocus();
+  });
+});
+
+describe('a click that the mouse registers twice', () => {
+  afterEach(() => vi.useRealTimers());
+  const second = (sessionId?: string) => toolCard({ input: { command: 'rm -rf dist' } }, 'a2', sessionId);
+  const cardOf = (tray: { getByRole: typeof screen.getByRole }, name: string | RegExp) => within(tray.getByRole('article', { name }));
+
+  it.each([
+    [ALLOW, 'allow_once'],
+    [ALWAYS, 'allow_always'],
+    [DENY, 'deny'],
+  ])('after %o no answer of the session takes clicks or keys for 500 ms, and none looks disabled', async (button, decision) => {
+    const { tray, posts } = await show([toolCard(), second()]);
+    const { user, pass } = stopTheClock();
+    const first = [answered({ kind: 'tool', decision })];
+    await user.click(tray.getAllByRole('button', button)[0]!);
+    await pass(0);
+    // The second card has taken the place of the first.
+    expect(tray.getAllByRole('article')).toHaveLength(1);
+    expect(posts()).toEqual(first);
+    const looks = () => tray.getAllByRole('button').map((b) => b.className);
+    const held = looks();
+    const press = async () => {
+      for (const name of [ALLOW, ALWAYS, DENY]) {
+        const b = tray.getByRole('button', name);
+        expect(b).toBeEnabled();
+        await user.click(b);
+        b.focus();
+        await user.keyboard('{Enter}');
+        await user.keyboard(' ');
+      }
+      tray.getByRole('article').focus();
+      await user.keyboard('{Control>}{Enter}{/Control}');
+      await pass(0);
+    };
+    await press();
+    await pass(CLICK_COOLDOWN_MS - 1);
+    await press();
+    expect(posts()).toEqual(first);
+
+    await pass(1);
+    expect(looks()).toEqual(held);
+    await user.click(tray.getByRole('button', DENY));
+    await pass(0);
+    expect(posts()).toEqual([...first, answered({ kind: 'tool', decision: 'deny' }, 'a2')]);
+  });
+
+  it('also while the first answer is on its way', async () => {
+    const { tray, posts } = await show([toolCard(), second()], { status: 'waiting' }, { 'POST /approvals/a1': () => new Promise(() => {}) });
+    const { user, pass } = stopTheClock();
+    await user.click(tray.getAllByRole('button', ALLOW)[0]!);
+    await user.click(tray.getAllByRole('button', ALLOW)[1]!);
+    await pass(CLICK_COOLDOWN_MS);
+    expect(posts()).toEqual([answered({ kind: 'tool', decision: 'allow_once' })]);
+    // The time is up, not the request: an answer that hangs does not hold the other cards.
+    await user.click(tray.getAllByRole('button', ALLOW)[1]!);
+    await pass(0);
+    expect(posts()).toHaveLength(2);
+  });
+
+  it('does not answer a card that comes after the last one is gone', async () => {
+    const { tray: _, posts, arrive } = await show([toolCard()], { status: 'waiting' }, {}, [second()]);
+    const { user, pass } = stopTheClock();
+    await user.click(screen.getByRole('button', ALLOW));
+    await pass(100);
+    expect(screen.queryByRole('article')).not.toBeInTheDocument();
+    await arrive();
+    await pass(100);
+    await user.click(screen.getByRole('button', ALLOW));
+    await pass(0);
+    expect(posts()).toHaveLength(1);
+    await pass(CLICK_COOLDOWN_MS);
+    await user.click(screen.getByRole('button', ALLOW));
+    await pass(0);
+    expect(posts()).toHaveLength(2);
+  });
+
+  it('leaves the cards of other sessions alone', async () => {
+    const { tray, posts } = await show([toolCard(), second('s2')]);
+    const { user, pass } = stopTheClock();
+    await user.click(cardOf(tray, /^main coder/).getByRole('button', ALLOW));
+    await user.click(cardOf(tray, /^session/).getByRole('button', ALLOW));
+    await pass(0);
+    expect(posts()).toHaveLength(2);
   });
 });
 
@@ -231,6 +329,7 @@ describe('cards of a session that stopped', () => {
 
   it('interrupted: resume', async () => {
     const { tray, posts, user } = await show([], { status: 'interrupted' });
+    await untilItTakesClicks();
     await user.click(tray.getByRole('button', { name: 'ทำต่อ' }));
     await waitFor(() => expect(posts().map((p) => p.path)).toEqual(['/sessions/s1/resume']));
   });

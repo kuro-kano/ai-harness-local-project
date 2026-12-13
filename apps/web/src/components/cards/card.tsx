@@ -14,8 +14,8 @@ function focusIsFree(): boolean {
 
 /**
  * The frame of every card (docs/ui States.dc.html). Ctrl+Enter inside it presses the main button.
- * The first card takes the focus when that is free: itself, so that no single key answers it, or
- * the element marked `data-initial-focus`.
+ * The first card takes the focus when that is free: itself and never one of its buttons, so that
+ * no single key answers it.
  */
 export function Card({
   lamp,
@@ -38,7 +38,7 @@ export function Card({
   const id = useId();
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (first && focusIsFree()) (ref.current?.querySelector<HTMLElement>('[data-initial-focus]') ?? ref.current)?.focus({ preventScroll: true });
+    if (first && focusIsFree()) ref.current?.focus({ preventScroll: true });
   }, [first]);
 
   const onKeyDown = (e: KeyboardEvent) => {

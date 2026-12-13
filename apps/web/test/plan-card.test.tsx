@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { Plan, PlanVersionDto, SavePlanEditsRequest, TaskDetail } from '@harness/shared';
-import { AUTO_ACCEPT_COOLDOWN_MS } from '@/components/auto-accept-switch.tsx';
+import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
 import { formatReset, formatTime } from '@/lib/format.ts';
 import { EDIT_SAVE_DELAY_MS } from '@/lib/plan-edits.ts';
 import { taskDetail } from './events.ts';
@@ -330,7 +330,7 @@ describe('the edits, stored on app', () => {
       const { user, pass, toggle, saved } = await open();
       await user.dblClick(toggle('main'));
       expect(toggle('main')).toBeChecked();
-      await pass(AUTO_ACCEPT_COOLDOWN_MS - 1);
+      await pass(CLICK_COOLDOWN_MS - 1);
       await user.click(toggle('main'));
       toggle('main').focus();
       await user.keyboard('{Enter}');
@@ -363,7 +363,7 @@ describe('the edits, stored on app', () => {
       expect(saved()).toEqual([[], ['main']]);
 
       const atRest = toggle('w1').className;
-      await pass(10 * AUTO_ACCEPT_COOLDOWN_MS);
+      await pass(10 * CLICK_COOLDOWN_MS);
       await user.click(toggle('main'));
       expect(toggle('main')).toBeChecked();
       expect(toggle('main')).toBeEnabled();

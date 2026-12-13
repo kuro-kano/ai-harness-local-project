@@ -7,6 +7,7 @@ import { vi } from 'vitest';
 import { SETTINGS_DEFAULTS } from '@harness/shared';
 import type { HealthResponse, Settings, SettingsResponse, UsageSummary } from '@harness/shared';
 import { routes } from '@/App.tsx';
+import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
 
 export type FakeRequest = { method: string; path: string; body: unknown };
 type Route = unknown | ((req: FakeRequest) => unknown);
@@ -134,6 +135,9 @@ export function stopTheClock() {
   const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
   return { user, pass };
 }
+
+/** Waits until a button that has just appeared takes clicks (DESIGN.md "คลิกที่นับเป็นสอง"). With real timers. */
+export const untilItTakesClicks = () => act(() => new Promise<void>((resolve) => void setTimeout(resolve, CLICK_COOLDOWN_MS)));
 
 export function renderWithClient(ui: ReactElement) {
   return render(<QueryClientProvider client={testQueryClient()}>{ui}</QueryClientProvider>);

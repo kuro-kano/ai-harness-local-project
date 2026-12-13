@@ -134,6 +134,21 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
   - [x] The request sends the target state (it did already, in both places)
   - [x] Report only: which other one-click controls a double click can fire twice
   - [x] Tests with fake timers, break-checks, DESIGN.md, this file, commit
+- [x] Before step 8: part E, double clicks on a button that takes another's place (asked by the user 2026-12-13; its own commit)
+  - [x] One shared mechanism with the 500 ms of part D: after an answer on an approval card, the answers of every approval card of that session; ปิดงาน and ทำต่อ after they appear; no disabled look
+  - [x] Focus never goes to an approval card's buttons by itself
+  - [x] Tests with fake timers, break-checks, DESIGN.md, this file, commit
+- [ ] Before step 8: part F, the runner's hook (asked by the user 2026-12-13; its own commit)
+  - [ ] File tools of sessions on Ollama stay in the workspace too, without a card
+  - [ ] The harness's refusals show as refused ("ถูกปฏิเสธ" and the reason), not as a hook error
+  - [ ] Report: how the hook finds other sessions' folders in Bash commands, and whether a glob, a variable or cd gets past it; into the Security table and the P5 prompt
+  - [ ] The injection test in P5's threat-model pass
+  - [ ] Tests, break-checks, DESIGN.md, this file, commit
+- [ ] Before step 8: part G, long tool output saved to a file (asked by the user 2026-12-13; its own commit)
+  - [ ] A chip instead of the path, on the tool row and in the agent's text; opens the file as plain text in a new tab
+  - [ ] A new RPC to the runner that reads only the session's own `tool-results`, with a size cap
+  - [ ] One line in the Harness block of every session's instructions
+  - [ ] Tests, break-checks, DESIGN.md, this file, commit
 - [ ] Step 8. UI: plan history and diff
   - [ ] The version list in the Planner's ⋯ popover: time, cost, "ส่วนใหญ่อ่านจาก cache" above a 50% cache hit rate (the rate in a tooltip is optional), and the first sentence of the summary or the message sent
   - [ ] An older version, read-only, with a diff against the current one: changed fields from `diffPlans`, line diffs of the prompt and briefs drawn like file diffs
@@ -443,3 +458,13 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file 
   - Confirm, Approve, Deny, Send and both Stop buttons are disabled a moment after the first click (TanStack Query tells React on a zero timer), so a second click 20 ms later does nothing. Only two clicks in the same instant send twice, which a mouse hardly does. App then refuses the second one, or ignores it (หยุดงาน), except Send: the message would be sent twice.
   - The second click can act when app has answered in between and something else has taken the place of the button: the next approval card's Approve or Deny (with two cards waiting: the second call answered unread), ปิดงาน in the place of หยุดงาน, ทำต่อ in the place of หยุด session นี้.
   - auto/manual in the Plan card is a select: a second click closes its list. It sends the chosen value, never "the other one".
+
+### Before step 8, part E: double clicks on a button that takes another's place
+- Asked by the user 2026-12-13, from part D's report: the second click of a double click landed on the next approval card, on ปิดงาน after หยุดงาน and on ทำต่อ after หยุด session นี้.
+- Files, web: `src/lib/cooldown.ts` (new: `CLICK_COOLDOWN_MS`, was `AUTO_ACCEPT_COOLDOWN_MS`; `useCooldown()`, `useFreshCooldown()`, `useCooldowns()`), `src/components/fresh-button.tsx` (new), `src/components/auto-accept-switch.tsx`, `src/components/cards/approval-card.tsx`, `card-tray.tsx`, `card.tsx` and `session-cards.tsx`, `src/components/session-strip.tsx`, `src/pages/task-view.tsx`; tests `test/cards.test.tsx`, `test/live.test.tsx`, `test/plan-card.test.tsx`, `test/planner.test.tsx`, `test/utils.tsx` (`untilItTakesClicks()`).
+- Files, docs: `docs/DESIGN.md` ("คลิกที่นับเป็นสอง", "การ์ด approval"), this file.
+- Tests: typecheck and lint pass; 1,038 tests pass in 55 files (1,027 before). Each of 17 breaks made a test fail, then the file was restored. One survived first (ทำต่อ dimmed while the stop still waited) and got a test.
+- Decisions made on the way (in DESIGN.md):
+  - The 500 ms of the approval cards start at the click, not at app's answer, and also hold a card that comes after the last one is gone. Ctrl+Enter is held too. Cards of other sessions are not.
+  - No approval card puts the focus on a button any more, also not the first one with `defaultToNo`, which started on Deny: the card's frame takes it. The SDK's text says to open such a prompt on its decline option; its purpose, that no single key approves, still holds.
+  - ทำต่อ is also the button on the card of a stopped session, so that one waits 500 ms too, with its Ctrl+Enter. ปิดงาน and ทำต่อ dim only for their own request, not for the stop that still waits.

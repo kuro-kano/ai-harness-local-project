@@ -1,4 +1,5 @@
 import type { PlanLimitWindow, SessionDto } from '@harness/shared';
+import { useFreshCooldown } from '@/lib/cooldown.ts';
 import { SESSION_ERROR_TEXT } from '@/lib/error-text.ts';
 import { formatReset } from '@/lib/format.ts';
 import { useSessionAction, useSettings } from '@/lib/queries.ts';
@@ -59,14 +60,18 @@ export function ErrorCard({ session, who }: Props) {
   );
 }
 
-/** Stopped by the user, or by a restart. */
+/** Stopped by the user, or by a restart. Right after it appears it ignores clicks and Ctrl+Enter, like the ทำต่อ in ⋯. */
 export function InterruptedCard({ session, who }: Props) {
   const action = useSessionAction(session.id);
+  const cooldown = useFreshCooldown();
+  const resume = () => {
+    if (!cooldown.active()) action.mutate('resume');
+  };
   return (
-    <Card lamp="hold" title={`${who} หยุดอยู่`} onPrimary={() => action.mutate('resume')} error={action.error}>
+    <Card lamp="hold" title={`${who} หยุดอยู่`} onPrimary={resume} error={action.error}>
       <CardText>งานที่ทำแล้วเก็บไว้ครบ กดทำต่อ หรือส่งข้อความเพื่อสั่งใหม่</CardText>
       <CardButtons>
-        <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('resume')}>
+        <Button variant="outline" disabled={action.isPending} onClick={resume}>
           ทำต่อ
         </Button>
       </CardButtons>
