@@ -162,20 +162,19 @@ Approved plan: `/home/kaano/.claude/plans/pasted-content-id-039a-contin-modular-
     - [x] Two layout bugs in a narrow window found and fixed
   - [x] The Definition of done on the built images with the fake API, by a script
   - [x] Final DESIGN.md touches
-- [ ] The run with a real token, and the browser check of step 8: the user's
+- [x] The run with a real token, and the browser check of step 8: the user's. The user reported on 2026-12-14 that all passed (see the first point under "Open")
 
 After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, this file is updated, and the step is committed on `phase-2` (only its files: never `.env`, never `agents/`, nothing pushed). A contract change updates its callers and test helpers in the same commit.
 
 ## Now
 
-- Done: steps 0 to 9, the fixes and parts A to G before step 8. The user's browser checks: part B (2026-12-13: all 8 passed, with the real token), C and D (2026-12-13: all 9 passed), E, F and G (2026-12-13: all 11 passed). Step 8 was checked here in headless Chromium, not by the user yet.
-- In progress: none.
-- Next: the user's run with the real token. Then Phase 3, in a new session with its own progress file.
-- Decisions not in DESIGN.md: none.
+- Done: steps 0 to 9, the fixes and parts A to G before step 8. The user's browser checks: part B (2026-12-13: all 8 passed, with the real token), C and D (2026-12-13: all 9 passed), E, F and G (2026-12-13: all 11 passed), step 8 and the run with the real token (reported 2026-12-14: all passed).
+- In progress: none. Phase 2 is done.
+- Next: Phase 3, on branch `phase-3`, with its own progress file.
+- Decisions not in DESIGN.md: one, of 2026-12-14. `coder` keeps `acceptEdits`, where Claude Code runs `rm -rf <folder>`, `mv` and the like inside the workspace without a card (DESIGN.md "ความต่างของ SDK" row 34). Step 1 of Phase 3 writes it into the Security table.
 - Open:
-  - For the user to decide: `coder` runs with `acceptEdits`, where Claude Code runs `rm -rf <folder>`, `mv` and the like inside the workspace without a card, also with auto-accept off (DESIGN.md "ความต่างของ SDK" row 34). Nothing was changed. `permission_mode: default` would ask for them, and also for every edit.
+  - The user's containers on port 3000 still run images from before step 8: they started at 18:40 on 2026-12-13, and the page they serve has no plan history (checked 2026-12-14, with the newest image as the control). So a check of step 8 on port 3000 did not show step 8. `docker compose up -d` takes the new images.
   - The user's `agents/coder/AGENT.md` still has the old comment on its `permission_mode` line; only the template for new installs was corrected.
-  - The user's running containers are from 18:39 on 2026-12-13, before step 8: their UI has no plan history. `docker compose up -d` takes the new images.
   - Nobody has seen the classifier judge a read of another workspace: the agent refuses on its own, which a prompt injection could override.
   - Saved output of MCP tools was not tested; the file names are from the CLI's code.
   - Auto-accept works with the user's real token on ordinary commands; nobody has seen the classifier block a real command yet, nor how much weight it gives the Host containment entry.
