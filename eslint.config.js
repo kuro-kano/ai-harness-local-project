@@ -5,7 +5,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', 'apps/app/drizzle/**', 'data/**', 'workspaces/**', 'sessions/**'],
+    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', 'apps/app/drizzle/**', 'data/**', 'workspaces/**', 'sessions/**', 'checks/out/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -32,6 +32,12 @@ export default tseslint.config(
   },
   {
     files: ['**/test/**', '**/*.test.{ts,tsx}', 'vitest.setup.ts'],
+    rules: { 'no-console': 'off' },
+  },
+  {
+    // Scripts run by hand. They print their results, and parts of them run inside the page (page.evaluate).
+    files: ['checks/**/*.mjs'],
+    languageOptions: { globals: { ...globals.browser } },
     rules: { 'no-console': 'off' },
   },
 );

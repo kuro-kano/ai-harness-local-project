@@ -1,0 +1,28 @@
+# The throwaway stack: the built images and the repo's compose.yaml, with a fake Anthropic API and Ollama.
+services:
+  fake:
+    image: harness-runner
+    command: ["node", "/check/fake-api.mjs"]
+    entrypoint: []
+    healthcheck: { disable: true }
+    volumes: ["./fake:/fake", "${CHECK_DIR}:/check:ro"]
+    networks:
+      internal: { aliases: [api.anthropic.com, ollama.fake] }
+    user: "1000:1000"
+  app:
+    image: harness-app
+    build: !reset null
+    environment:
+      OLLAMA_URL: http://ollama.fake:11434
+      NODE_EXTRA_CA_CERTS: /ca/cert.pem
+    volumes: ["./fake:/ca:ro"]
+    depends_on: [fake]
+    restart: "no"
+  runner:
+    image: harness-runner
+    build: !reset null
+    environment:
+      NODE_EXTRA_CA_CERTS: /ca/cert.pem
+    volumes: ["./fake:/ca:ro"]
+    networks: !override [internal]
+    restart: "no"

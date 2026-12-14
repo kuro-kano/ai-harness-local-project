@@ -16,3 +16,4 @@ config
 .git
 .claude
 docs
+checks

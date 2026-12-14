@@ -10,6 +10,9 @@ dist/
 coverage/
 .vite/
 
+# the throwaway stack, screenshots and logs of the check scripts
+checks/out/
+
 # bind-mount folders: keep the folder, ignore what runs put in it
 data/*
 !data/.gitkeep

@@ -58,15 +58,15 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
 
 ## Steps
 
-- [ ] Step 0. Check scripts into the repo
-  - [ ] `checks/` with `stack.sh`, `override.yaml`, `lib.mjs`, `fake-api.mjs`, `dod.mjs`, `ui.mjs`, `accept-edits.mjs` and `sheets.mjs` from `/home/kaano/harness-p2-step9/`, a short README, and no phase in the names
-  - [ ] The fixed password goes: the scripts read `HARNESS_PASSWORD` from the env, and `stack.sh fresh` makes a random one for each throwaway stack
-  - [ ] The three absolute paths (`/home/kaano/harness` in `stack.sh`, `ui.mjs`, `sheets.mjs`) are relative to the script
-  - [ ] `fake-api.mjs` logs at most the first 8 characters of a token, not counting `Bearer `. `dod.mjs:42` compares a longer start and changes with it: `sk-ant-a` is an API key, `sk-ant-o` the plan token
-  - [ ] Before the commit: a search for passwords, tokens, keys, names and absolute paths, in the files and again in what is staged; the result in this file
-  - [ ] Output in `checks/out/`, ignored by git and ESLint; `checks/` in `.dockerignore`; console and browser globals allowed there in `eslint.config.js`
-  - [ ] Proof on freshly built images: the same results as in Phase 2 (`dod.mjs` 100 of 100, `ui.mjs` 54 of 54)
-  - [ ] The old folder stays: the user deletes it
+- [x] Step 0. Check scripts into the repo
+  - [x] `checks/` with `stack.sh`, `override.yaml`, `lib.mjs`, `fake-api.mjs`, `dod.mjs`, `ui.mjs`, `accept-edits.mjs` and `sheets.mjs` from `/home/kaano/harness-p2-step9/`, a short README, and no phase in the names
+  - [x] The fixed password goes: the scripts read `HARNESS_PASSWORD` from the env, and `stack.sh fresh` makes a random one for each throwaway stack
+  - [x] The three absolute paths (`/home/kaano/harness` in `stack.sh`, `ui.mjs`, `sheets.mjs`) are relative to the script
+  - [x] `fake-api.mjs` logs at most the first 8 characters of a token, not counting `Bearer `. `dod.mjs:42` compares a longer start and changes with it: `sk-ant-a` is an API key, `sk-ant-o` the plan token
+  - [x] Before the commit: a search for passwords, tokens, keys, names and absolute paths, in the files and again in what is staged; the result in this file
+  - [x] Output in `checks/out/`, ignored by git and ESLint; `checks/` in `.dockerignore`; console and browser globals allowed there in `eslint.config.js`
+  - [x] Proof on freshly built images: the same results as in Phase 2 (`dod.mjs` 100 of 100, `ui.mjs` 54 of 54)
+  - [x] The old folder stays, untouched: the user deletes it
 - [ ] Step 1. Decisions into DESIGN.md, reviewer and coder
   - [ ] DESIGN.md, in Thai: everything under "Decisions of 2026-12-14", the Security row for `acceptEdits`, the lamp table, the closed "Open item" lines of the P3 prompt
   - [ ] `apps/app/assets/agents/reviewer/AGENT.md`: `dontAsk`, and a description that no longer promises tests (the Planner reads it). It takes the test results from its brief, says whose they are, and says when there are none
@@ -143,12 +143,12 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan, version 4, approved by the user; the Phase 2 log closed; `main` fast-forwarded to `phase-2`; this file.
+- Done: the plan (version 4, approved) and step 0.
 - In progress: none.
-- Next: step 0, in a fresh session.
+- Next: step 1, in a fresh session.
 - Decisions not in DESIGN.md: all of "Decisions of 2026-12-14". Step 1 writes them there. The details of the user's additions go in with the step that builds them.
 - Open:
-  - The user's containers on port 3000 still run images from before Phase 2's step 8: they started at 18:40 on 2026-12-13, and the page they serve has no plan history (checked twice on 2026-12-14). So a check of step 8 on port 3000 did not show step 8. `docker compose up -d` takes the new images.
+  - The user said on 2026-12-14 that the stack on port 3000 runs the current build and that the browser check of Phase 2's step 8 passed there. Step 0 built the images again from the same code (every layer from the cache), so the tags have a new id: the next `docker compose up -d` will probably make the two containers new. Nothing in them changes.
   - The user's `agents/coder/AGENT.md` still has the old comment on its `permission_mode` line; only the template was corrected. Step 1 does it.
   - Until P5, Bash can open other sessions' folders when the path is not written in full (the ways are listed under the Security table of DESIGN.md). With auto-accept on, Bash can also read other workspaces when the classifier lets it, and Bash and `WebFetch` can send data out.
   - Nobody has seen the classifier judge a read of another workspace, or block a real command.
@@ -213,3 +213,24 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 ### Planning
 - Files: this file. On `phase-2`, before the fast-forward: the Phase 2 log closed (0917841). On `phase-3`: 3f807ed had the first version of the plan, this file now has version 4.
 - Tests, the baseline before any code change (2026-12-14, on 3f807ed): typecheck and lint pass; 1,098 tests pass in 59 files, none skipped. The check scripts were not run; step 0 does that from their new place.
+
+### Step 0: Check scripts into the repo
+- Files: `checks/` (new: `README.md`, `stack.sh`, `override.yaml`, `lib.mjs`, `fake-api.mjs`, `dod.mjs`, `ui.mjs`, `sheets.mjs`, `accept-edits.mjs`), `.gitignore`, `.dockerignore`, `eslint.config.js`, this file.
+- How to run them: `checks/README.md`. Each of `dod.mjs` and `ui.mjs` needs a fresh stack, and gets the password with `node --env-file=checks/out/stack/env`.
+- Changed on the way in, besides what the plan names:
+  - The stack's folder is always `checks/out/stack`. The old scripts took it from an env var `STACK`, and `fresh` runs `rm -rf` on `data`, `agents`, `workspaces` and `sessions` in there: a wrong value could have deleted the user's own folders.
+  - `stack.sh` takes the six names of `.env.example` out of the environment before it calls compose, because compose prefers the shell's variables to `--env-file`. Tried with a marker in the shell: it is not in the stack's config; without this it is.
+  - `up` has `--pull never`, the env file of the stack is readable by its owner only, and the compose project is `harness-check`.
+  - Section titles that only made sense with the Phase 2 log ("step 8", "part E") say what they are about. No check was added, taken out or made weaker; `dod.mjs:42` compares the 8 characters exactly.
+- The search for passwords, tokens, keys, names and absolute paths, before the commit:
+  - In the files, and again in exactly what was staged: no password, token or key with a value, no name or email address, no path of this machine, no random string of 32 characters or more.
+  - What it does find: `sk-ant-oat01-fake-` and `sk-ant-api03-fake-` in `stack.sh`, whose random part is made at run time; `sk-ant-a` and `sk-ant-o` as the prefixes that are compared; variable names; paths inside the containers.
+  - The same search on the old scripts does find the fixed password and the absolute paths, so it works.
+  - This file is in the commit too. It names the repo's folder, the old scripts' folder and the plan file with their full paths, as it did before this step, and so the user's login name. No secret is in it.
+- The request log of the fake API after a whole `dod.mjs`: 149 requests, the longest credential has 8 characters, and none of the stack's five secrets is in the file, also not its first 12 characters.
+- Images: `docker compose build`. Every layer came from the cache, because no code has changed since Phase 2's step 9, so these are the same layers that Phase 2 was checked on. The build context has no `checks/`, `agents/` or `.env` (looked at with a throwaway build).
+- Proof, on the throwaway stack on port 3900: `dod.mjs` 100 of 100, `ui.mjs` 54 of 54 with the same 113 screenshots by name. `sheets.mjs` works. `accept-edits.mjs` gives what DESIGN.md row 34 of the SDK table says; `cp package.json /sessions/x.json`, which the row does not name, shows no card because the harness refuses it.
+- Broken once: with 40 characters in the log again, `dod.mjs` has 98 of 100, and the two that fail are the two token checks.
+- Tests: typecheck and lint pass; 1,098 tests pass in 59 files.
+- The user's stack: the same two containers, not restarted. The throwaway stack is down and its folder deleted; the logs and screenshots of these runs are in `checks/out/`.
+- Seen with this Docker (29.7.2, containerd image store): a build removes the record of the image that a running container came from. Such a container still restarts, stops and starts; tried on a tiny container, not on the user's.
