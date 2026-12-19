@@ -1,8 +1,8 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR, RpcError } from '@harness/shared';
-import type { SnapshotInfo } from '@harness/shared';
-import { approvals, events, sessions, tasks, workspaces } from '../src/db/schema.ts';
+import type { ListedSnapshot } from '@harness/shared';
+import { approvals, events, restores, sessions, tasks, workspaces } from '../src/db/schema.ts';
 import { newId } from '../src/ids.ts';
 import { browser, connectRunner, login, startHarness, waitUntil } from './helpers.ts';
 import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
@@ -160,10 +160,11 @@ describe('a snapshot before a turn', () => {
 });
 
 describe('the undo screen', () => {
-  const info = (id: string, sessionId: string | null, overrides: Partial<SnapshotInfo> = {}): SnapshotInfo => ({ id, takenAt: Number(id), sessionId, files: 3, skipped: [], skippedCount: 0, ...overrides });
+  const next = { first: 'a.ts', deleted: 0, changed: 1, added: 0 };
+  const info = (id: string, sessionId: string | null, overrides: Partial<ListedSnapshot> = {}): ListedSnapshot => ({ id, takenAt: Number(id), sessionId, files: 3, skipped: [], skippedCount: 0, next, differs: 2, ...overrides });
 
   it('lists the snapshots with the session and the task that each came before', async () => {
-    const list: SnapshotInfo[] = [];
+    const list: ListedSnapshot[] = [];
     await boot({ snapshots: { list: () => list } });
     const { taskId, sessionId } = await start(addWorkspace('demo'));
     const main = { id: sessionId, role: 'main', key: 'main', taskId, taskTitle: 'Fix the bug' };
@@ -173,11 +174,67 @@ describe('the undo screen', () => {
       info('1766150000001', sessionId, { skipped: [{ path: 'big.bin', reason: 'size', bytes: 60_000_000 }], skippedCount: 1 }),
     );
     expect((await call('GET', '/workspaces/demo/snapshots')).body).toEqual({
-      snapshots: [{ ...list[0], session: null }, { ...list[1], session: null }, { ...list[2], session: main }],
+      snapshots: [
+        { ...list[0], session: null, message: null, restore: null },
+        { ...list[1], session: null, message: null, restore: null },
+        // The message came after a snapshot of that time, so it did not begin this turn.
+        { ...list[2], session: main, message: null, restore: null },
+      ],
       busy: [main],
     });
     await play(sessionId, INIT, SUCCESS);
     expect((await call('GET', '/workspaces/demo/snapshots')).body.busy).toEqual([]);
+  });
+
+  it('names the message that began the turn of each one', async () => {
+    const list: ListedSnapshot[] = [];
+    await boot({ snapshots: { list: () => list } });
+    const workspace = addWorkspace('demo');
+    const { sessionId } = await start(workspace);
+    const other = await start(workspace);
+    h.ctx.db.delete(events).run();
+    const T = 1766150000000;
+    const say = (id: string, seq: number, at: number, payloadJson: object, type = 'harness.message') => h.ctx.db.insert(events).values({ sessionId: id, seq, type, payloadJson, createdAt: T + at }).run();
+    say(sessionId, 1, 0, { origin: 'plan', text: 'You are to build it.', planVersion: 2 });
+    say(sessionId, 2, 10, { origin: 'user', text: `  make\n\n hello.py ${'x'.repeat(185)}\u{1F600}${'y'.repeat(50)}`, restored: { from: ['before turn 1'], files: [{ path: 'a', change: 'deleted' }], total: 1 } });
+    say(other.sessionId, 1, 15, { origin: 'user', text: 'of another session' });
+    say(sessionId, 3, 18, { text: 'not a message' }, 'assistant');
+    say(sessionId, 4, 20, { origin: 'harness', text: 'Budget raised. Continue.' });
+    list.push(...[25, 19, 5].map((at) => info(String(T + at), sessionId)), info(String(T), other.sessionId));
+    const body = (await call('GET', '/workspaces/demo/snapshots')).body as { snapshots: { message: object | null }[] };
+    expect(body.snapshots.map((s) => s.message)).toEqual([
+      { origin: 'harness', text: 'Budget raised. Continue.' },
+      // One line of 200 characters, without half of the one that takes two.
+      { origin: 'user', text: `make hello.py ${'x'.repeat(185)}` },
+      { origin: 'plan', text: 'You are to build it.', planVersion: 2 },
+      null,
+    ]);
+  });
+
+  it('says where a restore went, for the snapshot that was saved before it', async () => {
+    const list: ListedSnapshot[] = [];
+    const file = (path: string) => ({ path, before: 'old', after: 'new' });
+    let result = { savedAs: '1766150000003', takenAt: 1766150000001, written: [file('a'), file('b')] };
+    await boot({ snapshots: { list: () => list, restore: () => result } });
+    addWorkspace('demo');
+    addWorkspace('other');
+    const restore = (name = 'demo') => post(`/workspaces/${name}/snapshots/1766150000001/restore`, { paths: ['a'] });
+    const shown = async () => ((await call('GET', '/workspaces/demo/snapshots')).body as { snapshots: { restore: object | null }[] }).snapshots.map((s) => s.restore);
+    list.push(info('1766150000004', null), info('1766150000003', null), info('1766150000001', null));
+    expect((await restore()).status).toBe(200);
+    expect(await shown()).toEqual([null, { to: 1766150000001, files: 2 }, null]);
+
+    // The files were as in that snapshot again, so the next restore has no other one. The last counts.
+    result = { ...result, takenAt: 1766150000000, written: [file('a')] };
+    await restore();
+    expect(await shown()).toEqual([null, { to: 1766150000000, files: 1 }, null]);
+    // One of another workspace, one that changed nothing, and one from before this was stored.
+    result = { ...result, savedAs: '1766150000004' };
+    await restore('other');
+    result = { ...result, written: [] };
+    await restore();
+    h.ctx.db.update(restores).set({ savedAs: null, restoredTo: null }).where(eq(restores.savedAs, '1766150000003')).run();
+    expect(await shown()).toEqual([null, null, null]);
   });
 
   it('compares and restores', async () => {

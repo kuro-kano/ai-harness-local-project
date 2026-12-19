@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Effort, SessionPermissionMode } from '../enums.ts';
 import { SessionConfig } from '../session-config.ts';
-import { RestorePaths, RestoreResult, SnapshotChanges, SnapshotId, SnapshotInfo } from '../snapshots.ts';
+import { ListedSnapshot, RestorePaths, RestoreResult, SnapshotChanges, SnapshotId } from '../snapshots.ts';
 import { WorkspaceName } from '../workspace.ts';
 
 /**
@@ -76,8 +76,8 @@ export const runnerApi = {
      * nothing reads the workspace any more. The newest one again when nothing has changed since.
      */
     'snapshot.take': { params: z.strictObject({ workspace: WorkspaceName, sessionId: z.string().min(1) }), result: z.strictObject({ id: SnapshotId }) },
-    /** Newest first. */
-    'snapshot.list': { params: z.strictObject({ workspace: WorkspaceName }), result: z.strictObject({ snapshots: z.array(SnapshotInfo) }) },
+    /** Newest first. It looks at the files of the workspace, so it can take as long as a snapshot (TIMEOUT). */
+    'snapshot.list': { params: z.strictObject({ workspace: WorkspaceName }), result: z.strictObject({ snapshots: z.array(ListedSnapshot) }) },
     /** What changed since. INVALID_PARAMS for a snapshot that is not there (any more). */
     'snapshot.compare': { params: SnapshotRef, result: SnapshotChanges },
     /** Saves the files as they are, then brings back the ones named. Paths that have not changed are left alone. */

@@ -4,6 +4,7 @@ import type { RestoreNotice, SessionDto } from '@harness/shared';
 import { currentActivity } from '@/lib/activity.ts';
 import { SESSION_ERROR_TEXT } from '@/lib/error-text.ts';
 import { formatReset, formatTime } from '@/lib/format.ts';
+import { harnessText, planPromptText } from '@/lib/message-text.ts';
 import { SavedOutputsContext, savedSizes } from '@/lib/saved-output.ts';
 import type { SavedOutputs } from '@/lib/saved-output.ts';
 import { isShownAsTodo } from '@/lib/todos.ts';
@@ -105,15 +106,6 @@ const Note = ({ children }: { children: ReactNode }) => (
   <p className="m-0 flex min-h-9 items-center border-y border-hair text-small text-muted">{children}</p>
 );
 
-/** What the messages that app sends by itself mean. The agent reads them in English. */
-function harnessText(text: string): string {
-  if (text.startsWith('Budget raised')) return 'เพิ่ม budget แล้ว ให้ทำต่อ';
-  if (text.startsWith('The plan usage limit has reset')) return 'limit ของ plan reset แล้ว ให้ทำต่อ';
-  if (text.endsWith('was waiting for approval and did not run.')) return 'ให้ทำต่อจากที่ค้างไว้ คำสั่งที่รออนุมัติไม่ได้รัน';
-  if (text.startsWith('The session was interrupted')) return 'ให้ทำต่อจากที่ค้างไว้';
-  return text;
-}
-
 const RESTORED: Record<RestoreNotice['files'][number]['change'], string> = { brought_back: 'เอากลับมา', changed_back: 'เปลี่ยนกลับ', deleted: 'ลบ' };
 
 /** What went to the session in front of the message: the files that the user has restored since the one before. */
@@ -151,7 +143,7 @@ const Entry = memo(function Entry({ item, name, agent }: { item: Other; name: st
         );
       }
       return (
-        <Said who={item.origin === 'plan' ? `prompt จากแผน v${item.planVersion}` : 'คุณ'} at={item.at}>
+        <Said who={item.origin === 'plan' ? planPromptText(item.planVersion) : 'คุณ'} at={item.at}>
           <p className="m-0 text-body leading-[1.65] [overflow-wrap:anywhere] whitespace-pre-wrap">{item.text}</p>
           {restored}
         </Said>

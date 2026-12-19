@@ -153,12 +153,14 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan (version 4, approved), steps 0 to 2, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and two commits after it: `gitFiles()`, and the notice to the sessions after a restore. The user's browser check of step 2 passed on 2026-12-19; the notice comes from its one finding.
+- Done: the plan (version 4, approved), steps 0 to 2, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and three commits after it: `gitFiles()`, the notice to the sessions after a restore, and the list of points on the restore page. The user's browser checks of step 2 and of the notice passed on 2026-12-19; the notice and the list come from what the user found there.
 - In progress: nothing.
-- Next: the user looks at the notice in the browser, on images built with it. Then step 3, in a fresh session.
+- Next: the user looks at the list of points in the browser, on app and runner images built together. Then step 3, in a fresh session.
 - Decisions not in DESIGN.md: none.
 - Open:
-  - The images on this machine and the user's two containers have step 2 since 2026-12-19, not what came after it.
+  - The images on this machine and the user's two containers are from 2026-12-19 23:05, after 2fea72f, so they have the notice and migration 0006, and not the list of points. App and runner have to be built together, because the answer of `snapshot.list` has new fields (`next`, `differs`) that app insists on. Migration 0007 adds two columns when the new app starts.
+  - Restores from before migration 0007 have no record of where they went. Their points say "เก็บไว้ก่อนย้อนไฟล์" and what changed after them. A restore that changed no file, or ended with an error, has none either.
+  - Turns that begin with the same files share one point, and it shows the time and the message of the first of them (DESIGN.md "เก็บเมื่อไหร่"). When the first turn only read and the second one wrote, the row carries the message of the first. To show the last one, app would have to store which point each turn got; not decided.
   - The auto mode classifier blocked one command on 2026-12-19, with the reason "Undermining Oversight": download Debian's `git_2.39.5-0+deb12u3_amd64.deb`, check it against Debian's index, and run it in a `bwrap` sandbox in place of the system's git. It was to run the hostile tests with 2.39.5 without Docker. Not repeated, nothing was downloaded, and not needed any more: they ran in the runner image.
   - The restore notice (both written down under "แจ้ง session หลังย้อนไฟล์" in DESIGN.md): a restore that ends with an error is not told to the sessions, because app does not know what it wrote; and a message such as `/compact` is no command for Claude Code when the notice stands in front of it.
   - After Stop the status is `interrupted` a moment before Claude Code has ended the turn (gap 4), so a restore is possible in that moment. Nothing is lost, because a restore saves the files first. Step 5 makes `writersIn()` use the same "the turn is really over" as the lock.
@@ -347,3 +349,26 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - In the runner image (git 2.39.5, uid 1000, no network, a copy as before, deleted afterwards): `snapshots.test.ts` and `snapshot-git.test.ts`, 36 of 36.
 - Images: not built. The user's two containers run step 2 without this and without the fix of `gitFiles()`. Both images have to be built together, because the answer of `snapshot.restore` has new fields. Migration 0006 runs when the new app starts; it only adds a table and a column.
 - Tests: typecheck and lint pass; 1,193 tests pass in 64 files, with git 2.53. `checks/dod.mjs` and `checks/ui.mjs` were not run (step 9 runs them).
+
+### After step 2: the list of points on the restore page (2026-12-20)
+- Files, new: `apps/app/drizzle/0007_restored_to.sql` with its snapshot, `apps/web/src/lib/message-text.ts` (the wording of messages that the user did not type, moved out of `transcript.tsx`).
+- Files, changed: in `packages/shared`: `snapshots.ts`, `api.ts`, `rpc/methods.ts`. In `apps/runner`: `snapshots.ts`, `test/snapshots.test.ts`. In `apps/app`: `db/schema.ts`, `drizzle/meta/_journal.json`, `services/restores.ts`, `services/undo.ts`, `test/db.test.ts`, `test/helpers.ts`, `test/undo.test.ts`. In `apps/web`: `components/transcript.tsx`, `lib/format.ts`, `pages/undo.tsx`, `test/live.test.tsx`, `test/undo.test.tsx`. `docs/DESIGN.md` (written first, "รายการจุด"), this file.
+- Measured before building, on a copy of `demo` (the largest of the three: 25 files, 8 points), git 2.53, medians:
+
+  | What | 8 points | 50 points |
+  | --- | --- | --- |
+  | The list as it was, no comparison | 7 ms | 8 ms |
+  | A git call per pair and a full comparison per point | 289 ms | 1,753 ms |
+  | One look at the files, two `diff-tree --stdin` | 39 ms | 53 ms |
+
+  So nothing is stored per point: the third way is computed on every load.
+- Measured when finished: natively 33 ms with the 8 real points and the database, 37 ms with 50 points. In the runner image (git 2.39.5, node 24.24) 29 ms and 37 ms. The code of this repo (339 files) with 50 points: 54 ms in both; with all its files deleted 42 and 38 ms.
+- No new runner method. `snapshot.list` now looks at the workspace, in the same line as snapshots and restores and with the same 30 seconds.
+- Found in the user's data: the two points of 22:38 do not have the same files, `hello-world.py` changed between them. Neighbours with the same files only exist when the files that could not be saved are different ones, because a snapshot with the same files is not taken twice. So the fold will rarely be seen.
+- Choices that the user did not name, all in DESIGN.md: the first file is the first in the order of the page (deleted, changed, added); a file is shown by its name, the path is in the title; a message that the user did not type is named as in the transcript and has no quotes; a point that a turn and a restore share is shown as the restore's; the name of the workspace, which was in the old subtitle, stands beside the title.
+- Hostile workspaces: the 10 programs with the list in it, and the three partial clones (`uploadpack`, `core.sshCommand`, `ext::`) for a snapshot, the list, a comparison and a restore. Each has its positive control with plain git; no marker appeared.
+- Broken once: 44 changes, one at a time, in a copy of the repo. 43 are caught; the other one changes nothing in what the code does. Three needed better tests first: a file that is too large by now in the newest row, folding by the wrong number, and the number at the end of a row.
+- Seen in a real browser (Chromium, light and dark, 1360 and 420 px), with the real app, the real snapshot code and a played Claude: three days, a fold, a restore with and without a record. For each of the 10 rows the number at its end is the number of files that a click shows. The chosen row has a 1 px border in `--ink` and no background under the mouse. No console error, nothing wider than the window. The script is `checks/out/points-look.ts` (git ignores that folder).
+- Migration 0007 ran on a copy of the user's database, which has 0006 already, and the list was read from it. Its one restore, of 23:07, has no record of where it went. The copy is deleted.
+- In the runner image (uid 1000, no network, a copy of the repo without `.env`, deleted afterwards): `snapshots.test.ts`, `snapshot-git.test.ts` and `workspace.test.ts`, 82 of 82. The user's containers were not touched.
+- Tests: typecheck and lint pass; 1,211 tests pass in 64 files, with git 2.53. `checks/dod.mjs` and `checks/ui.mjs` were not run (step 9 runs them).

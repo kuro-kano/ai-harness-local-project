@@ -670,8 +670,9 @@ describe('the undo screen', () => {
   it('reads the times and the files again when a session begins or ends a turn', async () => {
     let busy: object[] = [{ id: 's1', role: 'main', key: 'main', taskId: 't1', taskTitle: 'แก้ README' }];
     const id = '1766150000001';
+    const snapshot = { id, takenAt: Number(id), sessionId: null, session: null, message: null, restore: null, files: 1, skipped: [], skippedCount: 0, next: { first: 'a.ts', deleted: 1, changed: 0, added: 0 }, differs: 1 };
     signedInApi({
-      'GET /workspaces/demo/snapshots': () => ({ snapshots: [{ id, takenAt: Number(id), sessionId: null, session: null, files: 1, skipped: [], skippedCount: 0 }], busy }),
+      'GET /workspaces/demo/snapshots': () => ({ snapshots: [snapshot], busy }),
       [`GET /workspaces/demo/snapshots/${id}`]: () => ({ changes: [{ path: busy.length > 0 ? 'a.ts' : 'b.ts', change: 'deleted' }], total: { deleted: 1, changed: 0, added: 0 } }),
     });
     renderApp('/workspaces/demo/undo');

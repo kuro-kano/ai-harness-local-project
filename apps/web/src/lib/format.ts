@@ -50,6 +50,15 @@ export function formatDay(ms: number): string {
   return dayMonth.format(new Date(ms));
 }
 
+/** A heading for the things of one day: "วันนี้", "เมื่อวาน", else "17 ธ.ค." */
+export function formatDayName(ms: number, now = Date.now()): string {
+  const day = new Date(ms).toDateString();
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (day === new Date(now).toDateString()) return 'วันนี้';
+  return day === yesterday.toDateString() ? 'เมื่อวาน' : formatDay(ms);
+}
+
 export function formatBytes(bytes: number | null): string {
   if (bytes == null) return '';
   const gb = bytes / 1024 ** 3;

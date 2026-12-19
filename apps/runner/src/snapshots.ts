@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { z } from 'zod';
 import type { Logger } from 'pino';
 import { RPC_ERROR, RpcError, SNAPSHOTS_KEPT, SNAPSHOT_MAX_CHANGES, SNAPSHOT_MAX_FILE_BYTES, SnapshotInfo, firstSkipped } from '@harness/shared';
-import type { FileChange, RestoreProblem, RestoreResult, SkippedFile, SnapshotChanges, WrittenFile } from '@harness/shared';
+import type { ChangeSummary, FileChange, ListedSnapshot, RestoreProblem, RestoreResult, SkippedFile, SnapshotChanges, WrittenFile } from '@harness/shared';
 import { SNAPSHOTS_FOLDER } from '@harness/shared/session-files';
 import { prepareRepo, snapshotGit } from './snapshot-git.ts';
 import type { SnapshotRepo } from './snapshot-git.ts';
@@ -18,6 +18,8 @@ const LIMIT_MS = 30_000;
 const RESTORE_LIMIT_MS = 5 * 60_000;
 /** Files looked at side by side. */
 const BATCH = 200;
+/** How changes are listed; by path within a kind. */
+const ORDER: readonly FileChange[] = ['deleted', 'changed', 'added'];
 
 /** What a snapshot's commit message holds, as JSON. The time is its name. */
 const Message = SnapshotInfo.omit({ id: true, takenAt: true });
@@ -60,8 +62,37 @@ export class SnapshotService {
     });
   }
 
-  list(workspace: string): Promise<SnapshotInfo[]> {
-    return this.#run(workspace, async (repo) => (await this.#limited((signal) => stored(repo, signal))).map(({ tree: _, ...info }) => info));
+  /**
+   * Newest first, each with what changed after it and how many files are different now. The files are
+   * looked at once and git compares each snapshot only with the next one, so this takes as long as
+   * there are changes, however many snapshots hold the same files.
+   */
+  list(workspace: string): Promise<ListedSnapshot[]> {
+    return this.#run(workspace, (repo) =>
+      this.#limited(async (signal) => {
+        const snapshots = await stored(repo, signal);
+        const [newest] = snapshots;
+        if (!newest) return [];
+        const between = await diffTrees(repo, snapshots.slice(1).map((s, i) => [s.tree, snapshots[i]!.tree] as const), signal);
+        // Every file of every snapshot: a comparison with one of them looks at its files too.
+        const known = new Set(await filesOf(repo, newest.tree, signal));
+        for (const files of between) for (const file of files) known.add(file.path);
+        const now = await this.#capture(repo, [...known], signal);
+        const steps = [...(await diffTrees(repo, [[newest.tree, now.tree]], signal)), ...between];
+
+        // Back in time: what each file that ever changed is now, and which are not like that at this point.
+        const current = new Map<string, string | null>();
+        const different = new Set<string>();
+        return snapshots.map(({ tree: _, ...info }, i) => {
+          for (const { path: file, before, after } of steps[i]!) {
+            if (!current.has(file)) current.set(file, after);
+            if (before === current.get(file)) different.delete(file);
+            else different.add(file);
+          }
+          return { ...info, next: summaryOf(changesIn(steps[i]!, i === 0 ? now.skipped : snapshots[i - 1]!.skipped)), differs: different.size };
+        });
+      }),
+    );
   }
 
   compare(workspace: string, id: string): Promise<SnapshotChanges> {
@@ -69,12 +100,11 @@ export class SnapshotService {
       this.#limited(async (signal) => {
         const snapshot = await find(repo, id, signal);
         const now = await this.#capture(repo, await filesOf(repo, snapshot.tree, signal), signal);
-        const changes = [...(await changesSince(repo, snapshot, now, signal))].map(([file, change]) => ({ path: file, change }));
-        const count = (kind: FileChange) => changes.filter(({ change }) => change === kind).length;
-        const order: FileChange[] = ['deleted', 'changed', 'added'];
+        const changes = await changesSince(repo, snapshot, now, signal);
+        const { first: _, ...total } = summaryOf(changes);
         // Git lists them by path, and the sort keeps that within a kind.
-        changes.sort((a, b) => order.indexOf(a.change) - order.indexOf(b.change));
-        return { changes: changes.slice(0, SNAPSHOT_MAX_CHANGES), total: { deleted: count('deleted'), changed: count('changed'), added: count('added') } };
+        const listed = [...changes].map(([file, change]) => ({ path: file, change })).sort((a, b) => ORDER.indexOf(a.change) - ORDER.indexOf(b.change));
+        return { changes: listed.slice(0, SNAPSHOT_MAX_CHANGES), total };
       }),
     );
   }
@@ -115,7 +145,7 @@ export class SnapshotService {
           savedAs,
           sessionId: snapshot.sessionId,
           takenAt: snapshot.takenAt,
-          written: await writtenSince(repo, now, after, signal),
+          written: (await diffTrees(repo, [[now.tree, after.tree]], signal))[0]!,
         };
       }, RESTORE_LIMIT_MS);
     });
@@ -262,34 +292,57 @@ async function find(repo: SnapshotRepo, id: string, signal: AbortSignal): Promis
 
 const filesOf = async (repo: SnapshotRepo, tree: string, signal: AbortSignal) => namesIn(await snapshotGit(repo, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree], { signal })).names;
 
-/** Compares two trees that git holds: no file of the workspace is read, and no diff program has a say. Two fields per file, the second its path. */
-async function diffTrees(repo: SnapshotRepo, format: '--name-status' | '--raw', from: string, to: string, signal: AbortSignal): Promise<string[]> {
-  const options = ['-r', '-z', '--no-abbrev', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all'];
-  return namesIn(await snapshotGit(repo, ['diff-tree', format, ...options, from, to], { signal })).names;
-}
-
-async function writtenSince(repo: SnapshotRepo, before: Captured, after: Captured, signal: AbortSignal): Promise<WrittenFile[]> {
-  const fields = await diffTrees(repo, '--raw', before.tree, after.tree, signal);
-  const written: WrittenFile[] = [];
-  for (let i = 0; i + 1 < fields.length; i += 2) {
-    // ":100644 100644 <blob> <blob> M", with mode 000000 where there is no file.
-    const [oldMode, newMode, oldBlob, newBlob] = fields[i]!.slice(1).split(' ');
+/**
+ * Compares pairs of trees that git holds, all in one command: no file of the workspace is read, and
+ * no diff program has a say. For each pair every file that is not the same, by path, with its content
+ * on both sides as git's mode and blob id.
+ */
+async function diffTrees(repo: SnapshotRepo, pairs: readonly (readonly [from: string, to: string])[], signal: AbortSignal): Promise<WrittenFile[][]> {
+  if (pairs.length === 0) return [];
+  const options = ['--stdin', '--raw', '-r', '-z', '--no-abbrev', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all'];
+  const input = pairs.map(([from, to]) => `${from} ${to}\n`).join('');
+  const output = (await snapshotGit(repo, ['diff-tree', ...options], { signal, input })).toString('utf8');
+  const diffs: WrittenFile[][] = [];
+  for (let at = 0; at < output.length; ) {
+    // Each pair begins with a line that names it, also when nothing differs.
+    if (output[at] !== ':') {
+      diffs.push([]);
+      at = endOf(output, '\n', at);
+      continue;
+    }
+    // ":100644 100644 <blob> <blob> M", with mode 000000 where there is no file. Then its path.
+    const name = endOf(output, '\0', at);
+    const next = endOf(output, '\0', name);
+    const [oldMode, newMode, oldBlob, newBlob] = output.slice(at + 1, name - 1).split(' ');
     const content = (mode?: string, blob?: string) => (mode === '000000' ? null : `${mode} ${blob}`);
-    written.push({ path: fields[i + 1]!, before: content(oldMode, oldBlob), after: content(newMode, newBlob) });
+    diffs.at(-1)!.push({ path: output.slice(name, next - 1), before: content(oldMode, oldBlob), after: content(newMode, newBlob) });
+    at = next;
   }
-  return written;
+  if (diffs.length !== pairs.length) throw new Error(`git diff-tree compared ${diffs.length} pairs of ${pairs.length}`);
+  return diffs;
 }
 
-async function changesSince(repo: SnapshotRepo, snapshot: Stored, now: Captured, signal: AbortSignal): Promise<Map<string, FileChange>> {
-  const fields = await diffTrees(repo, '--name-status', snapshot.tree, now.tree, signal);
-  // Still there, but not in git: it was skipped.
-  const skipped = new Set(now.skipped.map((file) => file.path));
-  const changes = new Map<string, FileChange>();
-  for (let i = 0; i + 1 < fields.length; i += 2) {
-    const [status, file] = [fields[i]!, fields[i + 1]!];
-    changes.set(file, status === 'A' ? 'added' : status === 'D' && !skipped.has(file) ? 'deleted' : 'changed');
-  }
-  return changes;
+/** Past the next `mark`. */
+function endOf(text: string, mark: string, from: number): number {
+  const at = text.indexOf(mark, from);
+  return at === -1 ? text.length : at + 1;
+}
+
+/** `skipped`: files that are on the later side but not in git. Those have changed, and are not gone. */
+function changesIn(files: readonly WrittenFile[], skipped: readonly SkippedFile[]): Map<string, FileChange> {
+  const there = new Set(skipped.map((file) => file.path));
+  return new Map(files.map(({ path: file, before, after }) => [file, before === null ? 'added' : after === null && !there.has(file) ? 'deleted' : 'changed']));
+}
+
+const changesSince = async (repo: SnapshotRepo, snapshot: Stored, now: Captured, signal: AbortSignal) =>
+  changesIn((await diffTrees(repo, [[snapshot.tree, now.tree]], signal))[0]!, now.skipped);
+
+function summaryOf(changes: ReadonlyMap<string, FileChange>): ChangeSummary {
+  const summary: ChangeSummary = { first: null, deleted: 0, changed: 0, added: 0 };
+  for (const change of changes.values()) summary[change]++;
+  const kind = ORDER.find((change) => summary[change] > 0);
+  for (const [file, change] of changes) if (change === kind && summary.first === null) summary.first = file;
+  return summary;
 }
 
 /** Writes files of a snapshot. Git replaces a file or a link that is there, and does not write through it. */

@@ -10,7 +10,7 @@ import { RPC_ERROR } from '@harness/shared';
 import { snapshotGit } from '../src/snapshot-git.ts';
 import { SnapshotService } from '../src/snapshots.ts';
 import type { SnapshotServiceDeps } from '../src/snapshots.ts';
-import { HOSTILE_PROGRAMS, breakConfig, hostileWorkspace } from './hostile.ts';
+import { FETCH_PROGRAMS, HOSTILE_PROGRAMS, breakConfig, hostileWorkspace, partialClone } from './hostile.ts';
 
 const log = pino({ level: 'silent' });
 const ME = '019b0000-0000-7000-8000-000000000001';
@@ -128,7 +128,8 @@ describe('a snapshot and what changed since', () => {
     const second = await take();
     expect(Number(second)).toBeGreaterThan(Number(first));
     expect(await names()).toEqual([second, first]);
-    expect((await service.list('demo'))[1]).toEqual({ id: first, takenAt: Number(first), sessionId: ME, files: 1, skipped: [], skippedCount: 0 });
+    const next = { first: 'a.ts', deleted: 0, changed: 1, added: 0 };
+    expect((await service.list('demo'))[1]).toEqual({ id: first, takenAt: Number(first), sessionId: ME, files: 1, skipped: [], skippedCount: 0, next, differs: 1 });
   });
 
   it('works for an empty workspace, and for one whose .git is gone', async () => {
@@ -161,6 +162,138 @@ describe('a snapshot and what changed since', () => {
     await expect(service.take('link', ME)).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
     await expect(service.take('../demo', ME)).rejects.toThrow('Invalid workspace name');
     expect(await names()).toEqual([id]);
+  });
+});
+
+describe('the list', () => {
+  const list = async (from = service) => (await from.list('demo')).map(({ next: { first, deleted, changed, added }, differs }) => [first, deleted, changed, added, differs]);
+
+  it('says what changed after each one, and how many files are different now', async () => {
+    expect(await service.list('demo')).toEqual([]);
+    put('src/a.ts', 'one');
+    put('src/b.ts', 'one');
+    put('old.txt', 'one');
+    await take();
+    expect(await list()).toEqual([[null, 0, 0, 0, 0]]);
+    // One kind of change after each of three, and every kind after the last.
+    put('z.ts');
+    put('new/y.ts');
+    await take();
+    put('src/a.ts', 'two');
+    await take();
+    gone('old.txt');
+    await take();
+    gone('src/b.ts');
+    put('src/a.ts', 'three');
+    put('0.ts');
+    expect(await list()).toEqual([
+      // Deleted files come first, although a.ts and 0.ts are before it by path.
+      ['src/b.ts', 1, 1, 1, 3],
+      ['old.txt', 1, 0, 0, 4],
+      ['src/a.ts', 0, 1, 0, 4],
+      ['new/y.ts', 0, 0, 2, 6],
+    ]);
+  });
+
+  it('counts as many files as a comparison with that one finds', async () => {
+    const same = async () => {
+      const points = await service.list('demo');
+      // Asked for one by one, the newest last: each of them looks at files that others do not know.
+      for (const { id, differs } of points.toReversed()) {
+        const { total } = await service.compare('demo', id);
+        expect(total.deleted + total.changed + total.added, id).toBe(differs);
+      }
+      return points.map((point) => point.differs);
+    };
+    put('a.ts', 'one');
+    put('b.ts', 'one');
+    put('kind', 'a file');
+    put('notes.txt', 'one');
+    put('late.txt', 'one');
+    await take();
+    put('a.ts', 'two');
+    gone('kind');
+    put('kind/x.ts');
+    await take();
+    // Back as it was, but for the files of the next line.
+    put('a.ts', 'one');
+    gone('kind');
+    put('kind', 'a file');
+    chmodSync(at('b.ts'), 0o755);
+    // Gone in one snapshot, and there again but ignored: a comparison with the first finds it as it was.
+    gone('notes.txt');
+    await take();
+    put('.gitignore', 'notes.txt\nlate.txt\n');
+    put('notes.txt', 'one');
+    gone('late.txt');
+    expect(await same()).toEqual([3, 6, 3]);
+    // The same again, with a file of the newest snapshot.
+    put('late.txt', 'one');
+    put('kind', 'another');
+    gone('b.ts');
+    symlinkSync('a.ts', at('b.ts'));
+    expect(await same()).toEqual([4, 5, 3]);
+  });
+
+  it('a file that is too large by now has changed, and is not deleted', async () => {
+    service = create({ maxFileBytes: 10 });
+    put('grows.bin', 'small');
+    await take();
+    put('grows.bin', 'x'.repeat(11));
+    // The folder itself says that it is there, and then the next snapshot.
+    expect(await list()).toEqual([['grows.bin', 0, 1, 0, 1]]);
+    await take();
+    expect(await list()).toEqual([[null, 0, 0, 0, 0], ['grows.bin', 0, 1, 0, 1]]);
+    put('grows.bin', 'x'.repeat(12));
+    const ids = await take().then(() => names());
+    expect(ids).toHaveLength(3);
+    // The same files as in the one before: only what could not be saved is not the same.
+    expect(await list()).toEqual([[null, 0, 0, 0, 0], [null, 0, 0, 0, 0], ['grows.bin', 0, 1, 0, 1]]);
+    service = create();
+    gone('grows.bin');
+    expect((await list())[2]).toEqual(['grows.bin', 0, 1, 0, 1]);
+    expect(await changes(ids[2]!)).toEqual({ 'grows.bin': 'deleted' });
+  });
+
+  it('keeps names with line breaks apart', async () => {
+    const tree = (await take().then((id) => git('rev-parse', `refs/snapshots/${id}^{tree}`))).trim();
+    // What git writes between two comparisons, and the start of a file in one.
+    put(`${tree} ${tree}\n:x`);
+    put(':100644\n');
+    await take();
+    put('a.ts');
+    expect(await list()).toEqual([['a.ts', 0, 0, 1, 1], [`${tree} ${tree}\n:x`, 0, 0, 2, 3]]);
+  });
+
+  it('starts as many git processes for many snapshots as for two', async () => {
+    const calls = path.join(root, 'calls');
+    // Without the command that the clean-up runs too, after the answer.
+    const counted = create({ env: gitThat('core.hooksPath=/dev/null', `case "$*" in *for-each-ref*) ;; *) echo x >> '${calls}' ;; esac`) });
+    const started = async () => {
+      rmSync(calls, { force: true });
+      await counted.list('demo');
+      return readFileSync(calls, 'utf8').length;
+    };
+    for (const content of ['one', 'two']) {
+      put('a.ts', content);
+      await take();
+    }
+    const few = await started();
+    for (let i = 0; i < 10; i++) {
+      put('a.ts', `${i}`);
+      await take();
+    }
+    expect(await names()).toHaveLength(12);
+    expect(await started()).toBe(few);
+  });
+
+  it('stops after the limit', async () => {
+    put('a.ts');
+    await take();
+    put('a.ts', 'two');
+    const slow = create({ limitMs: 400, env: gitThat('update-index', 'exec sleep 60') });
+    await expect(slow.list('demo')).rejects.toMatchObject({ code: RPC_ERROR.TIMEOUT });
+    expect(await list()).toEqual([['a.ts', 0, 1, 0, 1]]);
   });
 });
 
@@ -329,13 +462,16 @@ describe('a hostile workspace', () => {
     hostile.put('shown.conv', 'new\n');
     hostile.put('nested/n.txt', 'ten\n');
     gone('removed.txt');
-    expect(await service.list('demo')).toMatchObject([{ id, skipped: [{ path: 'nested/', reason: 'repository' }], skippedCount: 1 }]);
+    const next = { first: 'removed.txt', deleted: 1, changed: 2, added: 0 };
+    expect(await service.list('demo')).toMatchObject([{ id, skipped: [{ path: 'nested/', reason: 'repository' }], skippedCount: 1, next, differs: 3 }]);
     expect(await changes(id)).toEqual({ 'removed.txt': 'deleted', 'filtered.evil': 'changed', 'shown.conv': 'changed' });
     expect(await restore(id, 'removed.txt', 'filtered.evil', 'shown.conv')).toMatchObject({ restored: 3, failed: [] });
     expect({ filtered: read('filtered.evil'), shown: read('shown.conv') }).toEqual(before);
     expect(read('removed.txt')).toBe('removed\n');
     // What is inside the other repository is not restored.
     expect(read('nested/n.txt')).toBe('ten\n');
+    // With the snapshot that the restore took, the list compares snapshots with each other too.
+    expect(await service.list('demo')).toMatchObject([{ sessionId: null, next: { ...next, deleted: 0, added: 1, first: 'filtered.evil' }, differs: 3 }, { id, next, differs: 0 }]);
   }
 
   it('starts none of the programs that it names', async () => {
@@ -354,6 +490,23 @@ describe('a hostile workspace', () => {
     expect(plain.stderr).toContain('bad config line');
     await everything(hostile);
     expect(hostile.ran()).toEqual([]);
+  });
+
+  it.each(FETCH_PROGRAMS)('fetches nothing for a partial clone that names a program for it (%s)', async (how) => {
+    const clone = partialClone(root, dir, how);
+    // Plain git starts it, with the command that lists the files here too.
+    clone.git('-c', 'core.fsmonitor=false', 'ls-files', '--cached', '--others', '--exclude-standard');
+    expect(clone.ran()).toBe(true);
+    clone.clear();
+    const id = await take();
+    expect(await filesIn(id)).toEqual(['README.md', 'src/a.ts']);
+    gone('src/a.ts');
+    put('README.md', 'two');
+    expect(await service.list('demo')).toMatchObject([{ id, next: { first: 'src/a.ts', deleted: 1, changed: 1, added: 0 }, differs: 2 }]);
+    expect(await changes(id)).toEqual({ 'src/a.ts': 'deleted', 'README.md': 'changed' });
+    expect(await restore(id, 'src/a.ts', 'README.md')).toMatchObject({ restored: 2, failed: [] });
+    expect((await service.list('demo')).map((point) => point.differs)).toEqual([2, 0]);
+    expect(clone.ran()).toBe(false);
   });
 
   it('goes on with a folder that becomes a repository, or that has one without a commit', async () => {
@@ -476,7 +629,7 @@ describe('the limits', () => {
     // The answer came when git was gone, and the lock that it left is no problem for the next one.
     expect(() => process.kill(Number(readFileSync(pid, 'utf8')), 0)).toThrow('ESRCH');
     expect(existsSync(path.join(gitDir, 'index.lock'))).toBe(true);
-    expect(await names(slow)).toEqual([first]);
+    expect(await names()).toEqual([first]);
     const second = await take();
     expect(await names()).toEqual([second, first]);
     expect(await git('cat-file', 'blob', `refs/snapshots/${second}:a.ts`)).toBe('two');

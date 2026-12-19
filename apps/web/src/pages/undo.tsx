@@ -1,13 +1,16 @@
 import { ArrowLeft } from 'lucide-react';
 import { useId, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { SNAPSHOT_MAX_CHANGES } from '@harness/shared';
-import type { FileChange, RestoreProblem, RestoreResponse, SkippedFile, SnapshotDto, SnapshotSession, SnapshotsResponse } from '@harness/shared';
+import type { ChangeSummary, FileChange, RestoreProblem, RestoreResponse, SkippedFile, SnapshotDto, SnapshotMessage, SnapshotSession, SnapshotsResponse } from '@harness/shared';
 import { EmptyState } from '@/components/empty-state.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { errorText } from '@/lib/error-text.ts';
-import { formatBytes, formatUpdated, sessionName } from '@/lib/format.ts';
+import { formatBytes, formatDayName, formatTime, formatUpdated, sessionName } from '@/lib/format.ts';
+import { harnessText, planPromptText } from '@/lib/message-text.ts';
 import { useRestore, useSnapshotChanges, useSnapshots } from '@/lib/queries.ts';
+import { cn } from '@/lib/utils.ts';
 
 const count = (n: number) => n.toLocaleString('en-US');
 
@@ -32,9 +35,12 @@ export function UndoPage() {
           <ArrowLeft aria-hidden="true" className="size-4" />
           {task ? 'กลับไปที่งาน' : 'กลับไปที่ workspace'}
         </Link>
-        <h1 className="m-0 font-condensed text-title font-semibold tracking-[-0.015em]">ย้อนไฟล์</h1>
+        <div className="flex flex-wrap items-baseline gap-x-3">
+          <h1 className="m-0 font-condensed text-title font-semibold tracking-[-0.015em]">ย้อนไฟล์</h1>
+          <code className="font-mono text-muted [overflow-wrap:anywhere]">{name}</code>
+        </div>
         <p className="mt-1.5 mb-0 max-w-[72ch] text-muted">
-          ไฟล์ใน <code className="font-mono [overflow-wrap:anywhere]">{name}</code> ถูกเก็บไว้ก่อนทุก turn ของ session ที่แก้ไฟล์ได้ เลือกเวลา แล้วเลือกไฟล์ที่จะเอากลับมาเป็นเหมือนตอนนั้น
+          เลือกจุดเวลา แล้วเลือกไฟล์ที่จะเอากลับไปเป็นแบบตอนนั้น ระบบเก็บจุดไว้ก่อนทุก turn ที่แก้ไฟล์ได้ และก่อนทุกครั้งที่ย้อนไฟล์
         </p>
       </header>
       {list.isPending ? <p className="m-0 text-muted">กำลังโหลด…</p> : null}
@@ -46,7 +52,7 @@ export function UndoPage() {
       {list.data?.snapshots.length === 0 ? <EmptyState title="ยังไม่มีจุดย้อน">จุดแรกจะมาก่อน turn ถัดไปของ session ที่แก้ไฟล์ได้</EmptyState> : null}
       {list.data && at !== undefined ? (
         <div className="flex flex-wrap items-start gap-8">
-          <Times workspace={name} snapshots={list.data.snapshots} at={at} />
+          <Points workspace={name} snapshots={list.data.snapshots} at={at} />
           <div className="min-w-0 flex-[3_1_480px]">
             <Changes key={`${name} ${at}`} workspace={name} id={at} list={list.data} />
           </div>
@@ -56,36 +62,117 @@ export function UndoPage() {
   );
 }
 
-/** What came after it. A snapshot of a session that is gone has only its time. */
-function cause({ sessionId, session }: SnapshotDto): string {
-  if (sessionId === null) return 'ก่อนย้อนไฟล์';
-  return session ? `ก่อน turn ของ ${sessionName(session)}` : 'ก่อน turn ของ session ที่ลบไปแล้ว';
+const VERB: Record<FileChange, string> = { deleted: 'ลบ', changed: 'แก้', added: 'เพิ่ม' };
+const changesIn = ({ deleted, changed, added }: ChangeSummary) => deleted + changed + added;
+
+/** What choosing the point undoes. It names nobody: what the user changed outside the harness is in there too. */
+function headingOf({ takenAt, next, restore }: SnapshotDto): string {
+  if (restore) return `ก่อนย้อนไปจุด ${formatUpdated(restore.to, takenAt)}`;
+  const total = changesIn(next);
+  if (total === 0 || next.first === null) return 'ไม่มีไฟล์เปลี่ยนหลังจุดนี้';
+  const only = (['deleted', 'changed', 'added'] as const).find((kind) => next[kind] === total);
+  const name = next.first.split('/').at(-1);
+  return `ก่อน${only ? VERB[only] : 'เปลี่ยน'} ${name}${total > 1 ? ` และอีก ${count(total - 1)} ไฟล์` : ''}`;
 }
 
-function Times({ workspace, snapshots, at }: { workspace: string; snapshots: SnapshotDto[]; at: string }) {
-  const [params] = useSearchParams();
-  const to = (id: string) => {
-    const next = new URLSearchParams(params);
-    next.set('at', id);
-    return `/workspaces/${encodeURIComponent(workspace)}/undo?${next}`;
+/** When it was taken, and for what. */
+function noteOf({ takenAt, sessionId, session, message, restore }: SnapshotDto): string {
+  const parts = [formatTime(takenAt)];
+  if (restore) parts.push(`ย้อน ${count(restore.files)} ไฟล์`, 'เลือกเพื่อยกเลิกการย้อนครั้งนั้น');
+  else if (sessionId === null) parts.push('เก็บไว้ก่อนย้อนไฟล์');
+  else if (!session) parts.push('session ที่ลบไปแล้ว');
+  else parts.push(`${sessionName(session)} ในงาน ${session.taskTitle}`, ...(message ? [messageText(message)] : []));
+  return parts.join(' · ');
+}
+
+/** In quotes only what the user typed. */
+function messageText({ origin, text, planVersion }: SnapshotMessage): string {
+  if (origin === 'plan') return planPromptText(planVersion);
+  return origin === 'harness' ? harnessText(text) : `“${text}”`;
+}
+
+/** Points in a row with the same files: the newest, and the others. */
+function withSameFiles(snapshots: readonly SnapshotDto[]): { newest: SnapshotDto; same: SnapshotDto[] }[] {
+  const groups: { newest: SnapshotDto; same: SnapshotDto[] }[] = [];
+  for (const snapshot of snapshots) {
+    const last = groups.at(-1);
+    if (last && changesIn(snapshot.next) === 0) last.same.push(snapshot);
+    else groups.push({ newest: snapshot, same: [] });
+  }
+  return groups;
+}
+
+/** The list, newest first, with a heading for every day. */
+function Points({ workspace, snapshots, at }: { workspace: string; snapshots: SnapshotDto[]; at: string }) {
+  const id = useId();
+  // Only what the user has clicked. Else the others are there when the chosen one is among them.
+  const [opened, setOpened] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const days: { day: string; name: string; rows: ReactNode[] }[] = [];
+  const add = (takenAt: number, row: ReactNode) => {
+    const day = new Date(takenAt).toDateString();
+    if (days.at(-1)?.day !== day) days.push({ day, name: formatDayName(takenAt), rows: [] });
+    days.at(-1)!.rows.push(row);
   };
-  return (
-    <nav aria-label="จุดย้อน" className="flex max-h-[70vh] min-w-0 flex-[1_1_240px] flex-col gap-0.5 overflow-y-auto">
-      {snapshots.map((snapshot) => (
-        <Link
-          key={snapshot.id}
-          to={to(snapshot.id)}
-          replace
-          aria-current={snapshot.id === at ? 'true' : undefined}
-          className="flex min-h-11 flex-none flex-col justify-center rounded-[8px] px-3 py-1.5 text-ink no-underline hover:bg-sunken hover:text-ink aria-[current=true]:bg-sunken"
+  const point = (snapshot: SnapshotDto) => add(snapshot.takenAt, <Point key={snapshot.id} workspace={workspace} snapshot={snapshot} chosen={snapshot.id === at} />);
+  for (const { newest, same } of withSameFiles(snapshots)) {
+    point(newest);
+    if (same.length === 0) continue;
+    const open = opened.get(newest.id) ?? same.some((snapshot) => snapshot.id === at);
+    add(
+      newest.takenAt,
+      <li key={`${newest.id} same`}>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpened(new Map([...opened, [newest.id, !open]]))}
+          className="min-h-9 cursor-pointer rounded-[8px] border-0 bg-transparent px-3 text-left text-small text-muted hover:text-ink hover:underline"
         >
-          <span>
-            <span className="font-semibold tabular-nums">{formatUpdated(snapshot.takenAt)}</span> {cause(snapshot)}
-          </span>
-          {snapshot.session ? <span className="truncate text-small text-muted">{snapshot.session.taskTitle}</span> : null}
-        </Link>
+          +{count(same.length)} จุดที่ไฟล์เหมือนกัน
+        </button>
+      </li>,
+    );
+    if (open) same.forEach(point);
+  }
+  return (
+    <nav aria-label="จุดย้อน" className="flex max-h-[70vh] min-w-0 flex-[2_1_340px] flex-col gap-4 overflow-y-auto">
+      {days.map(({ day, name, rows }, i) => (
+        <section key={day}>
+          <h2 id={`${id}-${i}`} className="sticky top-0 m-0 bg-surface px-3 pb-1 text-small font-semibold text-muted">
+            {name}
+          </h2>
+          <ul aria-labelledby={`${id}-${i}`} className="m-0 flex list-none flex-col gap-0.5 p-0">
+            {rows}
+          </ul>
+        </section>
       ))}
     </nav>
+  );
+}
+
+function Point({ workspace, snapshot, chosen }: { workspace: string; snapshot: SnapshotDto; chosen: boolean }) {
+  const [params] = useSearchParams();
+  const to = new URLSearchParams(params);
+  to.set('at', snapshot.id);
+  const note = noteOf(snapshot);
+  return (
+    <li>
+      <Link
+        to={`/workspaces/${encodeURIComponent(workspace)}/undo?${to}`}
+        replace
+        aria-current={chosen ? 'true' : undefined}
+        className={cn('flex min-h-11 items-center gap-3 rounded-[8px] border px-3 py-1.5 text-ink no-underline hover:text-ink', chosen ? 'border-ink' : 'border-transparent hover:bg-sunken')}
+      >
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="font-medium [overflow-wrap:anywhere]" title={snapshot.restore ? undefined : (snapshot.next.first ?? undefined)}>
+            {headingOf(snapshot)}
+          </span>
+          <span className="truncate text-small text-muted tabular-nums" title={note}>
+            {note}
+          </span>
+        </span>
+        <span className="flex-none text-small text-muted tabular-nums">{snapshot.differs === 0 ? 'เหมือนตอนนี้' : `ต่าง ${count(snapshot.differs)} ไฟล์`}</span>
+      </Link>
+    </li>
   );
 }
 

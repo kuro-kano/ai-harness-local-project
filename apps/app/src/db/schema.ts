@@ -130,6 +130,9 @@ export const restores = sqliteTable(
     sessionId: text('session_id'),
     turn: integer('turn'),
     filesJson: text('files_json', { mode: 'json' }).$type<WrittenFile[]>().notNull(),
+    /** The snapshot that holds the files as they were before it, and when the one was taken that it went to. Null in rows from before migration 0007. */
+    savedAs: text('saved_as'),
+    restoredTo: integer('restored_to'),
     createdAt: integer('created_at').notNull().default(now),
   },
   (t) => [index('restores_workspace_idx').on(t.workspaceId, t.id)],

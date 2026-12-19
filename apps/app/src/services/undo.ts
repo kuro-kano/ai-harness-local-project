@@ -1,8 +1,8 @@
-import { eq, inArray } from 'drizzle-orm';
-import { RPC_ERROR, RpcError } from '@harness/shared';
-import type { RestoreResponse, SnapshotChangesResponse, SnapshotSession, SnapshotsResponse } from '@harness/shared';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import { HARNESS_EVENT, HarnessMessageEvent, RPC_ERROR, RpcError } from '@harness/shared';
+import type { RestoreResponse, SnapshotChangesResponse, SnapshotMessage, SnapshotSession, SnapshotsResponse } from '@harness/shared';
 import type { Db } from '../db/client.ts';
-import { sessions, tasks, workspaces } from '../db/schema.ts';
+import { events, sessions, tasks, workspaces } from '../db/schema.ts';
 import { HttpError } from '../http-error.ts';
 import type { SessionManager } from '../sessions/manager.ts';
 import type { RestoresService } from './restores.ts';
@@ -13,6 +13,8 @@ import { runnerError } from './workspaces.ts';
 const READ_TIMEOUT_MS = 120_000;
 /** A restore looks at the files twice, and has 5 minutes to write them. */
 const RESTORE_TIMEOUT_MS = 10 * 60_000;
+/** Of a message on the list, which shows one line. */
+const MESSAGE_MAX_CHARS = 200;
 
 /**
  * The undo screen (DESIGN.md "ย้อนไฟล์ (undo)"). The runner has the snapshots; app knows whose turn
@@ -23,9 +25,9 @@ export class UndoService {
   readonly #db: Db;
   readonly #runner: Pick<RunnerHub, 'request'>;
   readonly #sessions: Pick<SessionManager, 'writersIn'>;
-  readonly #restores: Pick<RestoresService, 'run'>;
+  readonly #restores: Pick<RestoresService, 'run' | 'bySnapshot'>;
 
-  constructor(deps: { db: Db; runner: Pick<RunnerHub, 'request'>; sessions: Pick<SessionManager, 'writersIn'>; restores: Pick<RestoresService, 'run'> }) {
+  constructor(deps: { db: Db; runner: Pick<RunnerHub, 'request'>; sessions: Pick<SessionManager, 'writersIn'>; restores: Pick<RestoresService, 'run' | 'bySnapshot'> }) {
     this.#db = deps.db;
     this.#runner = deps.runner;
     this.#sessions = deps.sessions;
@@ -39,8 +41,16 @@ export class UndoService {
     });
     const known = this.#describe(snapshots.flatMap((s) => s.sessionId ?? []));
     const busy = this.#describe(this.#sessions.writersIn(workspaceId).map((s) => s.id));
+    const messages = this.#messages([...known.keys()]);
+    const restored = this.#restores.bySnapshot(workspaceId);
     return {
-      snapshots: snapshots.map((s) => ({ ...s, session: (s.sessionId !== null && known.get(s.sessionId)) || null })),
+      snapshots: snapshots.map((s) => ({
+        ...s,
+        session: (s.sessionId !== null && known.get(s.sessionId)) || null,
+        // It was stored before the snapshot was taken. A later turn that found the same files has the same snapshot.
+        message: messages.findLast((m) => m.sessionId === s.sessionId && m.at <= s.takenAt)?.message ?? null,
+        restore: restored.get(s.id) ?? null,
+      })),
       busy: [...busy.values()],
     };
   }
@@ -74,6 +84,20 @@ export class UndoService {
     return row.id;
   }
 
+  /** Everything that was sent to these sessions, oldest first. */
+  #messages(ids: readonly string[]): { sessionId: string; at: number; message: SnapshotMessage }[] {
+    return this.#db
+      .select({ sessionId: events.sessionId, at: events.createdAt, payload: events.payloadJson })
+      .from(events)
+      .where(and(inArray(events.sessionId, [...ids]), eq(events.type, HARNESS_EVENT.message)))
+      .orderBy(asc(events.id))
+      .all()
+      .map(({ sessionId, at, payload }) => {
+        const { restored: _, text, ...message } = HarnessMessageEvent.parse(payload);
+        return { sessionId, at, message: { ...message, text: firstLine(text) } };
+      });
+  }
+
   #describe(ids: readonly string[]): Map<string, SnapshotSession> {
     const rows = this.#db
       .select({ id: sessions.id, role: sessions.role, key: sessions.key, taskId: tasks.id, taskTitle: tasks.title })
@@ -84,6 +108,9 @@ export class UndoService {
     return new Map(rows.map((row) => [row.id, row]));
   }
 }
+
+/** The start of a text, on one line. Not half of a character that takes two. */
+const firstLine = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, MESSAGE_MAX_CHARS).replace(/[\uD800-\uDBFF]$/, '');
 
 /** `missing`: what it means that the runner refuses the parameters. The names themselves are valid. */
 function toHttpError(error: unknown, missing: 'workspace_folder_missing' | 'snapshot_not_found'): HttpError {

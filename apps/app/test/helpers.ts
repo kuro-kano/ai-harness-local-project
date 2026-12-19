@@ -6,7 +6,7 @@ import { pino } from 'pino';
 import type { Logger } from 'pino';
 import type { WebSocket } from 'ws';
 import { JsonRpcPeer, RPC_ERROR, RUNNER_CHANNEL_PATH, RpcError, appApi, runnerApi } from '@harness/shared';
-import type { AppApi, AuthStatusResult, RestoreResult, RunnerApi, SessionConfig, SnapshotChanges, SnapshotInfo, ToolResultFile, WorkspaceCreateResult, WorkspaceScanResult, WsEvent } from '@harness/shared';
+import type { AppApi, AuthStatusResult, ListedSnapshot, RestoreResult, RunnerApi, SessionConfig, SnapshotChanges, ToolResultFile, WorkspaceCreateResult, WorkspaceScanResult, WsEvent } from '@harness/shared';
 import type { AppConfig } from '../src/config.ts';
 import { createHarness } from '../src/harness.ts';
 import type { Harness } from '../src/harness.ts';
@@ -156,7 +156,7 @@ export type FakeRunnerOptions = {
   onSnapshot?: (workspace: string, sessionId: string) => void | Promise<void>;
   /** Answers snapshot.list, compare and restore; throw to refuse one. */
   snapshots?: {
-    list?: (workspace: string) => SnapshotInfo[];
+    list?: (workspace: string) => ListedSnapshot[];
     compare?: (workspace: string, id: string) => SnapshotChanges;
     restore?: (workspace: string, id: string, paths: string[]) => Partial<RestoreResult> | Promise<Partial<RestoreResult>>;
   };

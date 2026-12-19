@@ -40,13 +40,28 @@ export const firstSkipped = (skipped: readonly SkippedFile[]) => skipped.slice(0
 export const FileChange = z.enum(['deleted', 'changed', 'added']);
 export type FileChange = z.infer<typeof FileChange>;
 
+const ChangeCounts = z.strictObject({ deleted: z.number().int(), changed: z.number().int(), added: z.number().int() });
+
 export const SnapshotChanges = z.strictObject({
   /** Deleted files first, then changed, then added ones, by path. */
   changes: z.array(z.strictObject({ path: z.string(), change: FileChange })).max(SNAPSHOT_MAX_CHANGES),
   /** Of every kind, also those beyond the limit. */
-  total: z.strictObject({ deleted: z.number().int(), changed: z.number().int(), added: z.number().int() }),
+  total: ChangeCounts,
 });
 export type SnapshotChanges = z.infer<typeof SnapshotChanges>;
+
+/** The first file in the order of SnapshotChanges, and how many there are. No file: null and zeros. */
+export const ChangeSummary = ChangeCounts.extend({ first: z.string().nullable() });
+export type ChangeSummary = z.infer<typeof ChangeSummary>;
+
+/** A snapshot on the list, with what it is good for. */
+export const ListedSnapshot = SnapshotInfo.extend({
+  /** What choosing it undoes: the changes from it to the next snapshot, and from the newest one to the files now. */
+  next: ChangeSummary,
+  /** Files that are not as they are now: as many as a comparison finds. */
+  differs: z.number().int().nonnegative(),
+});
+export type ListedSnapshot = z.infer<typeof ListedSnapshot>;
 
 /**
  * Why a file was not restored: what stands there now is in no snapshot, so it would be lost

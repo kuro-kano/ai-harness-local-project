@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, isNotNull, lt, sql } from 'drizzle-orm';
 import { RESTORE_NOTICE_MAX_PATHS } from '@harness/shared';
 import type { RestoreNotice, RestoreResult, WrittenFile } from '@harness/shared';
 import { dataBlock, visible } from '../data-block.ts';
@@ -25,7 +25,8 @@ export class RestoresService {
   run(workspaceId: string, restore: () => Promise<RestoreResult>): Promise<RestoreResult> {
     const result = restore().then((done) => {
       if (done.written.length > 0) {
-        this.#db.insert(restores).values({ workspaceId, sessionId: done.sessionId, turn: this.#turnAfter(done), filesJson: done.written }).run();
+        const { sessionId, written: filesJson, savedAs, takenAt: restoredTo } = done;
+        this.#db.insert(restores).values({ workspaceId, sessionId, turn: this.#turnAfter(done), filesJson, savedAs, restoredTo }).run();
       }
       return done;
     });
@@ -65,6 +66,20 @@ export class RestoresService {
         if (last !== undefined) this.#db.update(sessions).set({ restoresSeen: last }).where(eq(sessions.id, sessionId)).run();
       },
     };
+  }
+
+  /**
+   * For the undo screen: the snapshots that hold the files as they were before a restore, with when the
+   * one was taken that it went to and how many files it changed. Of several restores, the last.
+   */
+  bySnapshot(workspaceId: string): Map<string, { to: number; files: number }> {
+    const rows = this.#db
+      .select({ id: restores.savedAs, to: restores.restoredTo, files: sql<number>`json_array_length(${restores.filesJson})` })
+      .from(restores)
+      .where(and(eq(restores.workspaceId, workspaceId), isNotNull(restores.savedAs)))
+      .orderBy(asc(restores.id))
+      .all();
+    return new Map(rows.map(({ id, to, files }) => [id!, { to: to!, files }]));
   }
 
   /** The turn that a snapshot came before: Claude Code sends system/init at the start of every one. */

@@ -15,7 +15,7 @@ import { Plan, PlanValidationContext } from './plan.ts';
 import { PlannerError, PlannerState } from './planner.ts';
 import { WorkspaceScanResult } from './rpc/methods.ts';
 import { SettingsSchema } from './settings.ts';
-import { RestoreNotice, RestorePaths, RestoreResult, SnapshotChanges, SnapshotInfo } from './snapshots.ts';
+import { ListedSnapshot, RestoreNotice, RestorePaths, RestoreResult, SnapshotChanges } from './snapshots.ts';
 import { WorkspaceName } from './workspace.ts';
 
 /** Request and response bodies of the browser ↔ app REST API. Times are epoch milliseconds. */
@@ -63,8 +63,23 @@ export type WorkspaceScanResponse = z.infer<typeof WorkspaceScanResponse>;
 export const SnapshotSession = z.object({ id: z.string(), role: SessionRole, key: z.string().nullable(), taskId: z.string(), taskTitle: z.string() });
 export type SnapshotSession = z.infer<typeof SnapshotSession>;
 
-/** `session`: whose turn came after it. Null for one that a restore took (`sessionId` is null too), and for a session that is gone. */
-export const SnapshotDto = SnapshotInfo.extend({ session: SnapshotSession.nullable() });
+/** What a turn began with, as in HarnessMessageEvent. */
+export const SnapshotMessage = z.object({
+  origin: z.enum(['user', 'harness', 'plan']),
+  /** On one line, and only its start. */
+  text: z.string(),
+  planVersion: z.number().int().positive().optional(),
+});
+export type SnapshotMessage = z.infer<typeof SnapshotMessage>;
+
+export const SnapshotDto = ListedSnapshot.extend({
+  /** Whose turn came after it. Null for one that a restore took (`sessionId` is null too), and for a session that is gone. */
+  session: SnapshotSession.nullable(),
+  /** What that turn began with. Null without a session. */
+  message: SnapshotMessage.nullable(),
+  /** The restore that came after it: when the snapshot was taken that it went to, and how many files it changed. Null also when that was not recorded. */
+  restore: z.object({ to: z.number().int(), files: z.number().int().positive() }).nullable(),
+});
 export type SnapshotDto = z.infer<typeof SnapshotDto>;
 
 /** GET /api/workspaces/:name/snapshots: newest first. `busy`: who is writing there now, so that nothing can be restored. */

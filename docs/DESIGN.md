@@ -429,19 +429,36 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - env ของ git สร้างใหม่ทั้งหมด (`PATH`, `HOME` ที่ชี้โฟลเดอร์ของ harness, `LANG` และ `GIT_*` ที่ helper ตั้งเอง) ตัวแปร `GIT_*` ของ runner เช่น `GIT_EXTERNAL_DIFF` จึงไปไม่ถึง git
 - `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` และ `GIT_ATTR_NOSYSTEM=1`: ไม่อ่าน config ของระบบหรือของ user
 - `-c core.fsmonitor=false`, `-c core.hooksPath=/dev/null`, `GIT_NO_LAZY_FETCH=1` และ `GIT_ALLOW_PROTOCOL` ว่าง: ไม่มี fsmonitor, hook หรือการดึง object ที่ขาด
-- การเทียบใช้ `diff-tree` ระหว่าง tree สองอันที่ git ของ harness เก็บ พร้อม `--no-ext-diff`, `--no-textconv` และ `--ignore-submodules=all` ไม่ใช้ `git diff` หรือ `git status`
+- การเทียบใช้ `diff-tree --stdin` ระหว่าง tree สองอันที่ git ของ harness เก็บ (หลายคู่ในคำสั่งเดียวได้) พร้อม `--no-ext-diff`, `--no-textconv` และ `--ignore-submodules=all` ไม่ใช้ `git diff` หรือ `git status`
 - **repository ที่ซ้อนอยู่ใน workspace**: ไม่บันทึกเป็น gitlink เพราะเมื่อมี gitlink `git status` เข้าไปรัน git ในนั้น และรัน filter แบบ clean ของมันแม้ตั้ง `core.fsmonitor=false` (วัด 2026-12-19 กับ git 2.53) helper ตั้ง `diff.ignoreSubmodules=all` และ `submodule.recurse=false` ไว้อีกชั้น
-- test ใช้ workspace ที่ตั้งกับดัก 10 แบบ (fsmonitor, hook, filter แบบ clean และ smudge, `diff.external`, textconv, `GIT_EXTERNAL_DIFF`, การดึง object ของ partial clone, fsmonitor และ filter ของ repository ที่ซ้อน) แต่ละแบบเขียน marker ของตัวเอง git ปกติรันครบทั้ง 10 แบบ ส่วน snapshot, การเทียบ และการกู้คืนไม่รันเลย
+- test ใช้ workspace ที่ตั้งกับดัก 10 แบบ (fsmonitor, hook, filter แบบ clean และ smudge, `diff.external`, textconv, `GIT_EXTERNAL_DIFF`, การดึง object ของ partial clone, fsmonitor และ filter ของ repository ที่ซ้อน) แต่ละแบบเขียน marker ของตัวเอง git ปกติรันครบทั้ง 10 แบบ ส่วน snapshot, รายการจุด, การเทียบ และการกู้คืนไม่รันเลย และ partial clone ทั้ง 3 แบบของ `workspace.scan` (`uploadpack`, `core.sshCommand`, `ext::`) ก็เช่นกัน
 
 **Symlink**: เก็บตัว link ไม่ตาม link และไม่เก็บเนื้อหาของปลายทาง การกู้คืนไม่เขียน ไม่แก้ และไม่ลบอะไรนอก workspace: โฟลเดอร์ที่กลายเป็น link ถูกแทนด้วยโฟลเดอร์จริง, ลบ link ที่เพิ่มมาลบแค่ link และ link เดิมกลับมาเป็น link
 
 **กู้คืน** (หน้า "ย้อนไฟล์" ที่ `/workspaces/<ชื่อ>/undo` เปิดจากปุ่ม ⋯ ของ session)
 
-- เลือกเวลา แล้วเห็นไฟล์ที่ต่างจากตอนนั้น 3 กลุ่ม: ถูกลบ (เลือกไว้ให้แล้ว), ถูกแก้ และเพิ่มใหม่ (เลือก = ลบ และหน้าจอบอกจำนวนที่จะถูกลบ) แสดงไม่เกิน 2,000 ไฟล์ต่อครั้ง
+- คำอธิบายใต้หัวหน้า: "เลือกจุดเวลา แล้วเลือกไฟล์ที่จะเอากลับไปเป็นแบบตอนนั้น ระบบเก็บจุดไว้ก่อนทุก turn ที่แก้ไฟล์ได้ และก่อนทุกครั้งที่ย้อนไฟล์" ชื่อ workspace อยู่ข้างหัวหน้า
+- เลือกจุด (ดู "รายการจุด") แล้วเห็นไฟล์ที่ต่างจากตอนนั้น 3 กลุ่ม: ถูกลบ (เลือกไว้ให้แล้ว), ถูกแก้ และเพิ่มใหม่ (เลือก = ลบ และหน้าจอบอกจำนวนที่จะถูกลบ) แสดงไม่เกิน 2,000 ไฟล์ต่อครั้ง
 - **เก็บไฟล์ของตอนนี้เป็น snapshot ใหม่ก่อนเสมอ** จึงย้อนการย้อนได้ ถ้าเก็บไม่ได้ ไม่กู้คืนอะไร
 - แทนที่หรือลบเฉพาะสิ่งที่ snapshot ใหม่นั้นเก็บไว้แล้ว ไฟล์ที่เก็บไม่ได้ (เช่น ใหญ่เกิน) หรือโฟลเดอร์ที่ยังมีไฟล์ที่ไม่ได้เก็บ ซึ่งขวางที่ของไฟล์ที่จะกลับมา จึงอยู่เหมือนเดิม และหน้าจอบอกชื่อกับเหตุผล ต้องเช็คเองเพราะ `git checkout-index --force` ลบทั้งโฟลเดอร์ที่ขวาง (วัดแล้ว)
 - ผลมาจากการดูไฟล์จริงอีกครั้งหลังเขียน ไม่ใช่จากที่ git บอก มีเวลา 5 นาที
 - **ไม่ให้กู้คืนระหว่างที่ session ที่เขียนได้อยู่กลาง turn ใน workspace นั้น** ไม่ว่าของงานไหน (409 `workspace_busy`) turn ที่เริ่มระหว่างกู้คืนรอจนเสร็จ เพราะ snapshot ของมันต่อคิวอยู่
+
+**รายการจุด** (ตัดสินใจ 2026-12-20 หลัง user ลองจริง: ทุกแถวขึ้น "ก่อน turn ของ main" เหมือนกัน จึงไม่รู้ว่าเลือกแล้วได้อะไรคืน)
+
+- **หัวแถวบอกว่าเลือกแล้วย้อนอะไร** จากไฟล์ที่ต่างกันระหว่างจุดนี้กับจุดถัดไป (จุดใหม่สุดเทียบกับไฟล์ตอนนี้):
+  - แบบเดียวกันทั้งหมด: "ก่อนเพิ่ม hello-world.py", "ก่อนแก้ app.ts และอีก 2 ไฟล์", "ก่อนลบ old.txt"
+  - หลายแบบปนกัน: "ก่อนเปลี่ยน app.ts และอีก 3 ไฟล์"
+  - ไม่มีอะไรต่าง: "ไม่มีไฟล์เปลี่ยนหลังจุดนี้"
+  - ไฟล์ที่ขึ้นชื่อคือตัวแรกตามลำดับของหน้าจอ (ถูกลบ, ถูกแก้, เพิ่มใหม่ แล้วเรียงตาม path) แสดงแค่ชื่อไฟล์ path เต็มอยู่ใน `title`
+  - ไม่บอกว่า session ไหนเป็นคนเปลี่ยน เพราะการแก้จากนอก harness ระหว่างสองจุดอยู่ใน diff เดียวกัน
+- **บรรทัดที่สอง** สี `--muted` บรรทัดเดียว ตัดด้วย …: เวลา, session, งาน แล้วข้อความที่เริ่ม turn นั้น เช่น "22:40 · main ในงาน Hello demo · “สร้างไฟล์ hello-world.py หน่อย”" ข้อความที่ user ไม่ได้พิมพ์ใช้คำเดียวกับ transcript และไม่มีเครื่องหมายคำพูด ("prompt จากแผน v1", "ให้ทำต่อจากที่ค้างไว้") ข้อความคือ `harness.message` ล่าสุดของ session นั้นที่ไม่ใหม่กว่าจุด และ app ส่งไม่เกิน 200 ตัวอักษรแรก จุดของ session ที่ลบไปแล้วมีแค่เวลากับ "session ที่ลบไปแล้ว"
+- **จุดที่การย้อนเก็บไว้**: หัวแถว "ก่อนย้อนไปจุด 22:38" (มีวันที่ด้วยเมื่อเป็นคนละวันกับแถว) บรรทัดที่สอง "22:39 · ย้อน 3 ไฟล์ · เลือกเพื่อยกเลิกการย้อนครั้งนั้น" จุดที่ไปและจำนวนไฟล์มาจาก `restores` เมื่อไฟล์ตอนย้อนเหมือนจุดล่าสุดอยู่แล้ว การย้อนไม่เก็บจุดใหม่ (ดู "เก็บเมื่อไหร่") จุดของ turn นั้นจึงเป็นจุดก่อนย้อนด้วย และแสดงแบบนี้ ถ้าไม่มีบันทึก (ย้อนก่อนมี migration 0007, ย้อนแล้วไม่มีไฟล์ไหนเปลี่ยน หรือจบด้วย error) หัวแถวเป็นแบบปกติ และบรรทัดที่สองคือ "22:39 · เก็บไว้ก่อนย้อนไฟล์"
+- **ท้ายแถว** "เหมือนตอนนี้" หรือ "ต่าง N ไฟล์" นับด้วยกติกาและข้อยกเว้นเดียวกับการกู้คืน ตัวเลขจึงเท่ากับจำนวนไฟล์ที่เห็นเมื่อเลือกจุดนั้น
+- **จุดที่ติดกันและไฟล์เหมือนกัน** ยุบรวมในจุดใหม่สุดของกลุ่ม พร้อมปุ่ม "+N จุดที่ไฟล์เหมือนกัน" ซึ่งกางแถวที่เหลือ กลุ่มที่มีจุดที่เลือกอยู่กางเอง เกิดได้เฉพาะเมื่อรายชื่อไฟล์ที่เก็บไม่ได้ต่างกัน เพราะไฟล์ที่เหมือนเดิมทุกอย่างไม่เก็บซ้ำ
+- **หัวข้อวัน** เหนือแถว: วันนี้, เมื่อวาน แล้วเป็นวันที่ เช่น "17 ธ.ค."
+- **แถวที่เลือก** มีกรอบ 1px `--ink` แบบ node ที่เลือกใน session line และไม่มีพื้นของ hover แม้ชี้อยู่
+- **คิดทุกครั้งที่เปิด ไม่เก็บสรุปไว้** runner เทียบทุกจุดกับจุดถัดไปในคำสั่งเดียว ดูไฟล์ตอนนี้ครั้งเดียว แล้วไล่จากจุดใหม่ไปเก่าเพื่อนับไฟล์ที่ต่างจากตอนนี้ งานจึงโตตามจำนวนไฟล์ที่เปลี่ยน ไม่ใช่จำนวนจุดคูณจำนวนไฟล์ วัด 2026-12-20 ใน image ของ runner กับ `demo` ซึ่งใหญ่สุดใน 3 workspace (25 ไฟล์): 8 จุด 29 ms และ 50 จุด 37 ms กับโค้ดของ repo นี้ (339 ไฟล์) 50 จุด 54 ms ส่วนรายการแบบเดิมที่ไม่เทียบอะไรใช้ 8 ms และถ้ารัน git แยกทุกจุด 50 จุดใช้ 1.75 วินาที (สองค่านี้วัดนอก image) ทั้งรายการมีเวลา 30 วินาทีและต่อคิวเดียวกับ snapshot
 
 **แจ้ง session หลังย้อนไฟล์** (ตัดสินใจ 2026-12-19 หลัง user ลองจริง: `coder` ยังเชื่อว่าไฟล์เป็นอย่างที่ตัวเองทิ้งไว้)
 
@@ -665,7 +682,7 @@ UI ออกแบบเป็นแผงควบคุม: ไฟสถาน
 | New task | ช่องพิมพ์งาน, workspace, budget ของงาน, Planner effort (xhigh หรือ high พร้อมคำอธิบายสั้นๆ), สวิตช์ "ข้าม Planner" (ค่าเริ่มต้นจาก Settings) ที่แสดงช่องเลือก agent เฉพาะเมื่อเปิด, ปุ่ม "ร่างแผน" หรือ "เริ่มงาน" และรายการ agent ใต้ฟอร์ม แนบไฟล์ยังไม่ทำ และค่าร่างแผนเฉลี่ยมาพร้อมหน้า Usage ของ P4 |
 | Agents | รายการ agent, แก้ AGENT.md ใน Monaco พร้อม validate |
 | Workspaces | สร้าง/ลบ, ดู summary, แก้ `CLAUDE.md` |
-| ย้อนไฟล์ | เปิดจากปุ่ม ⋯ ของ session: จุดย้อนของ workspace เรียงใหม่สุดก่อน, ไฟล์ที่ต่างจากตอนนั้น (ถูกลบ, ถูกแก้, เพิ่มใหม่) ให้เลือก, ปุ่มย้อน และสิ่งที่เก็บไม่ได้ (ดู "ย้อนไฟล์ (undo)") |
+| ย้อนไฟล์ | เปิดจากปุ่ม ⋯ ของ session: จุดย้อนของ workspace แบ่งตามวัน ใหม่สุดก่อน แต่ละแถวบอกว่าเลือกแล้วย้อนอะไรและต่างจากตอนนี้กี่ไฟล์, ไฟล์ที่ต่างจากตอนนั้น (ถูกลบ, ถูกแก้, เพิ่มใหม่) ให้เลือก, ปุ่มย้อน และสิ่งที่เก็บไม่ได้ (ดู "ย้อนไฟล์ (undo)") |
 | Usage | การใช้ limit 5 ชั่วโมงและรายสัปดาห์, เดือนนี้, กราฟ 14 วัน, แยกตาม model หรือ agent, แยกตามงาน, token ที่อ่านจาก cache, token ของ Ollama |
 | Settings | Claude auth (subscription หรือ API key), budget, Planner effort, concurrency, Ollama models, MCP servers, theme, รหัสผ่าน (อ่านอย่างเดียว: มาจาก `HARNESS_PASSWORD` ใน `.env` แก้แล้ว restart) และ Writer ต่อ workspace (อ่านอย่างเดียว: 1 เพราะ write lock อาศัยค่านี้) |
 | First-run | เช็ค Claude auth และ Ollama, เลือก Ollama model, สร้าง workspace แรก |
@@ -836,7 +853,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama/mock: mock ใช้ใน test เท่านั้น), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash (ของ Gateway ล้างเมื่อ process จบ ดู "อายุของ token"), config\_json (SessionConfig ตอนเริ่ม ไม่มี env และ token เก็บ MCP server แค่ชื่อ), auto\_accept (ดู "อนุมัติอัตโนมัติ" ค่าเริ่มต้นปิด), restores\_seen (แถวสุดท้ายของ `restores` ที่ session รู้แล้ว), created\_at |
 | `events` | id, session\_id, seq, type, payload\_json, created\_at (SDK message ที่ normalize แล้ว ไม่เก็บ delta และไม่เก็บ `system/thinking_tokens` ซึ่งเป็นตัวนับระหว่างคิดที่ไม่มีใครอ่าน แถวเก่ายังอยู่ ผลลัพธ์ของ tool ตัดที่ 32 KB `tool_use_result` ที่ใหญ่กว่านั้นไม่เก็บ ยกเว้นของการแก้ไฟล์ที่ตัดเนื้อหาทั้งไฟล์ออกแล้วเหลือ patch ไม่เกิน 32 KB) |
 | `mailbox` | id, task\_id, from\_session, to\_session, type (brief/instruction/report/question/answer/approval\_result), body\_json, created\_at, delivered\_at |
-| `restores` | id (เลขเพิ่มขึ้น), workspace\_id, session\_id และ turn (turn ที่ snapshot เก็บไว้ก่อน ว่าง = snapshot ที่การย้อนครั้งก่อนเก็บ หรือไม่รู้ turn), files\_json (path, เนื้อหาก่อนและหลัง), created\_at ดู "แจ้ง session หลังย้อนไฟล์" |
+| `restores` | id (เลขเพิ่มขึ้น), workspace\_id, session\_id และ turn (turn ที่ snapshot เก็บไว้ก่อน ว่าง = snapshot ที่การย้อนครั้งก่อนเก็บ หรือไม่รู้ turn), files\_json (path, เนื้อหาก่อนและหลัง), saved\_as (id ของจุดที่เก็บไว้ก่อนย้อน) และ restored\_to (เวลาของจุดที่ย้อนไป) ซึ่งว่างในแถวที่เก่ากว่า migration 0007, created\_at ดู "แจ้ง session หลังย้อนไฟล์" และ "รายการจุด" |
 | `approvals` | id, session\_id, kind (tool/question/plan\_delta/budget), request\_json, decision\_json, created\_at, decided\_at |
 | `permission_rules` | id, agent, rule, decision (allow/deny), created\_at |
 | `usage` | id, task\_id, session\_id (ว่าง = Planner, local job หรือการเช็ค limit), kind (session / planner / local\_job / limits\_check: ใครทำ call นี้ เพราะ session\_id ที่ว่างอย่างเดียวบอกไม่ได้ ตัวเลขของ Planner นับเฉพาะ `planner` migration 0003 เติมแถวเก่า: ไม่มี session แต่มี task เป็น `planner` ไม่มีทั้งคู่เป็น `limits_check`), source (gateway = Gateway นับเอง / sdk = จาก message ของ Agent SDK), provider, model, input, cache\_write\_5m, cache\_write\_1h, cache\_read, output, web\_searches, cost\_usd (โหมด subscription = ราคาเทียบ API), created\_at |
@@ -844,7 +861,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `workspaces` | id, name, summary, tree\_hash, updated\_at |
 | `settings` | key, value\_json |
 
-ใช้ Drizzle migrations ตั้งแต่ P0 และรันอัตโนมัติตอน start ส่วน migration 0001 (P1) เพิ่ม `sessions.config_json` และ `usage.source` 0002 (P2) เพิ่ม field ของ Planner ใน `tasks` 0003 (P2) เพิ่ม `usage.kind` 0004 (P2) เพิ่ม `tasks.planner_finished_at` 0005 (P2) เพิ่ม `sessions.auto_accept` กับ `plans.auto_accept_json` และ 0006 (P3) เพิ่ม `restores` กับ `sessions.restores_seen`
+ใช้ Drizzle migrations ตั้งแต่ P0 และรันอัตโนมัติตอน start ส่วน migration 0001 (P1) เพิ่ม `sessions.config_json` และ `usage.source` 0002 (P2) เพิ่ม field ของ Planner ใน `tasks` 0003 (P2) เพิ่ม `usage.kind` 0004 (P2) เพิ่ม `tasks.planner_finished_at` 0005 (P2) เพิ่ม `sessions.auto_accept` กับ `plans.auto_accept_json` 0006 (P3) เพิ่ม `restores` กับ `sessions.restores_seen` และ 0007 (P3) เพิ่ม `restores.saved_as` กับ `restores.restored_to`
 
 ### Browser ↔ app
 
@@ -871,7 +888,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `POST /api/agents/validate` | ตรวจ AGENT.md โดยไม่บันทึก ตอบ error และ warning พร้อมเลขบรรทัด |
 | `GET/POST/DELETE /api/workspaces` | จัดการ workspace (`DELETE` ยังไม่ทำใน P1) |
 | `GET /api/workspaces/:name/scan` | file tree และ `CLAUDE.md` จาก runner ตอบ 503 เมื่อ runner offline และ 404 เมื่อไม่มี workspace (`workspace_not_found`) หรือโฟลเดอร์หายไป (`workspace_folder_missing`) |
-| `GET /api/workspaces/:name/snapshots` | จุดย้อนของ workspace ใหม่สุดก่อน ตอบ `{ snapshots, busy }`: แต่ละจุดมีเวลา, session กับงานที่ตามมา (ว่าง = เก็บก่อนกู้คืน หรือ session ถูกลบแล้ว), จำนวนไฟล์ และไฟล์ที่เก็บไม่ได้ ส่วน `busy` คือ session ที่เขียนได้และอยู่กลาง turn |
+| `GET /api/workspaces/:name/snapshots` | จุดย้อนของ workspace ใหม่สุดก่อน ตอบ `{ snapshots, busy }`: แต่ละจุดมีเวลา, session กับงานที่ตามมา (ว่าง = เก็บก่อนกู้คืน หรือ session ถูกลบแล้ว), `message` ที่เริ่ม turn นั้น, `restore` (เวลาของจุดที่ย้อนไปและจำนวนไฟล์ ว่าง = ไม่ใช่จุดก่อนย้อน หรือไม่มีบันทึก), `next` กับ `differs` จาก `snapshot.list`, จำนวนไฟล์ และไฟล์ที่เก็บไม่ได้ ตอบ 504 `snapshot_timeout` เมื่อดูไฟล์ไม่เสร็จใน 30 วินาที ส่วน `busy` คือ session ที่เขียนได้และอยู่กลาง turn |
 | `GET /api/workspaces/:name/snapshots/:id` | ไฟล์ที่ต่างจากตอนนั้น ไม่เกิน 2,000 พร้อมจำนวนจริงของแต่ละกลุ่ม 404 `snapshot_not_found` และ 504 `snapshot_timeout` เมื่อเกิน 30 วินาที |
 | `POST /api/workspaces/:name/snapshots/:id/restore` | body `{ paths }` ตอบ `{ restored, failed, savedAs }` (`failed` มี path กับเหตุผล `unsaved`, `folder` หรือ `failed`) ตอบ 409 `workspace_busy` ดู "ย้อนไฟล์ (undo)" |
 | `GET /api/usage`, `GET/PUT /api/settings`, `GET /api/health` | อื่นๆ |
@@ -885,7 +902,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 
 | ทิศทาง | Method |
 | --- | --- |
-| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `snapshot.take(workspace, sessionId)`, `snapshot.list(workspace)`, `snapshot.compare(workspace, id)` และ `snapshot.restore(workspace, id, paths)` (ตอบด้วยว่า snapshot เป็นของ session ไหน และแต่ละไฟล์ก่อนกับหลัง ดู "ย้อนไฟล์ (undo)"), `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
+| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `snapshot.take(workspace, sessionId)`, `snapshot.list(workspace)` (แต่ละจุดมี `next`: ไฟล์แรกและจำนวนที่ถูกลบ ถูกแก้ และเพิ่มจนถึงจุดถัดไปหรือถึงตอนนี้ และ `differs`: จำนวนไฟล์ที่ต่างจากตอนนี้), `snapshot.compare(workspace, id)` และ `snapshot.restore(workspace, id, paths)` (ตอบด้วยว่า snapshot เป็นของ session ไหน และแต่ละไฟล์ก่อนกับหลัง ดู "ย้อนไฟล์ (undo)"), `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
 | runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir, sessionsDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ |
 | runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath, suppressAlwaysAllowRule, defaultToNo ให้การ์ด), `harness.call(id, tool, args)` จาก harness tools |
 
