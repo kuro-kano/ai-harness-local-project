@@ -116,5 +116,42 @@ export function hostileWorkspace(root: string, dir: string) {
 /** Every program of the workspace, as `control()` returns them. */
 export const HOSTILE_PROGRAMS = ['clean', 'env-external-diff', 'external-diff', 'fetch', 'fsmonitor', 'hook', 'nested-clean', 'nested-fsmonitor', 'smudge', 'textconv'];
 
+/** How the remote of a partial clone names the program that a fetch starts. */
+export const FETCH_PROGRAMS = ['remote.origin.uploadpack', 'core.sshCommand', 'an ext:: address'] as const;
+
+/**
+ * A partial clone with a sparse index whose `hidden/` is missing from its objects. `ls-files` has to
+ * look in there, so plain git fetches it, with a program that the config names. No setting of
+ * `hostileWorkspace()` makes `ls-files` do that.
+ */
+export function partialClone(root: string, dir: string, how: (typeof FETCH_PROGRAMS)[number]) {
+  const marker = path.join(root, 'fetched');
+  const program = path.join(root, 'fetch.sh');
+  writeFileSync(program, `#!/bin/sh\necho ran > '${marker}'\nexit 1\n`, { mode: 0o755 });
+  const git = (...args: string[]) => {
+    const env = { PATH: process.env.PATH, HOME: path.join(root, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+    const result = spawnSync('git', args, { cwd: dir, env, encoding: 'utf8' });
+    if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+    return result.stdout;
+  };
+  for (const file of ['README.md', 'src/a.ts', 'hidden/b.ts']) {
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    writeFileSync(path.join(dir, file), file);
+  }
+  git('init', '--quiet');
+  git('add', '.');
+  git('-c', 'user.name=x', '-c', 'user.email=x@localhost', 'commit', '--quiet', '-m', 'x');
+  const folder = git('rev-parse', 'HEAD:hidden').trim();
+  git('sparse-checkout', 'set', '--cone', '--sparse-index', 'src');
+  rmSync(path.join(dir, '.git', 'objects', folder.slice(0, 2), folder.slice(2)));
+  const settings: Record<(typeof FETCH_PROGRAMS)[number], Record<string, string>> = {
+    'remote.origin.uploadpack': { 'remote.origin.url': `file://${root}`, 'remote.origin.uploadpack': program },
+    'core.sshCommand': { 'remote.origin.url': 'ssh://localhost/x', 'core.sshCommand': program },
+    'an ext:: address': { 'remote.origin.url': `ext::${program}`, 'protocol.ext.allow': 'always' },
+  };
+  for (const [name, value] of Object.entries({ 'remote.origin.promisor': 'true', ...settings[how] })) git('config', name, value);
+  return { git, ran: () => existsSync(marker), clear: () => rmSync(marker, { force: true }) };
+}
+
 /** An invalid line: any git that reads the config stops with "bad config line". */
 export const breakConfig = (dir: string) => writeFileSync(path.join(dir, '.git', 'config'), '[core\nbroken\n');

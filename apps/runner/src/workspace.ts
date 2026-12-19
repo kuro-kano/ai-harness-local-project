@@ -4,6 +4,7 @@ import path from 'node:path';
 import { RPC_ERROR, RpcError, WorkspaceName } from '@harness/shared';
 import type { WorkspaceCreateResult, WorkspaceScanResult } from '@harness/shared';
 import type { ExecFn } from './claude-cli.ts';
+import { GIT_SETTINGS, gitEnv } from './git-env.ts';
 import { readStart } from './read-start.ts';
 
 const HARNESS_IGNORE = '.harness/';
@@ -95,15 +96,23 @@ export async function scanWorkspace(root: string, name: string, deps: ScanDeps):
  * - only a real `.git` folder: a `gitdir:` file or a symlink could name another repository;
  * - GIT_DIR and GIT_WORK_TREE are that folder and the workspace, whatever core.worktree says
  *   (`-c core.worktree` does not override the repository's value, the environment does);
- * - `core.fsmonitor=false`: the one setting `ls-files` would run a program for;
+ * - the settings and the environment of git-env.ts: no fsmonitor, which `ls-files` would run, and no
+ *   fetch of a folder that a partial clone with a sparse index does not have, which would run the
+ *   program that its remote names;
  * - no system or global config, and nothing written to the index.
+ *
+ * HOME and XDG_CONFIG_HOME stay the runner's, because the user's ignore file is found through them.
  */
 async function gitFiles(dir: string, { exec, env }: ScanDeps): Promise<string[] | null> {
   const gitDir = path.join(dir, '.git');
   if (!(await lstat(gitDir).catch(() => null))?.isDirectory()) return null;
   const git = (args: readonly string[]) =>
-    exec('git', ['-c', `safe.directory=${dir}`, '-c', 'core.fsmonitor=false', '-C', dir, 'ls-files', '-z', ...args], {
-      env: { ...env, GIT_DIR: gitDir, GIT_WORK_TREE: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0' },
+    exec('git', ['-c', `safe.directory=${dir}`, ...GIT_SETTINGS, '-C', dir, 'ls-files', '-z', ...args], {
+      env: {
+        ...gitEnv({ gitDir, workTree: dir, searchPath: env.PATH, home: env.HOME }),
+        ...(env.XDG_CONFIG_HOME !== undefined && { XDG_CONFIG_HOME: env.XDG_CONFIG_HOME }),
+        GIT_OPTIONAL_LOCKS: '0',
+      },
       timeoutMs: 15_000,
     });
   try {

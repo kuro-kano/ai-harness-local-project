@@ -153,14 +153,13 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan (version 4, approved), steps 0 to 2, and two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`).
-- In progress: nothing.
-- Next: the user checks step 2 in the browser. Then step 3, in a fresh session.
-- Decisions not in DESIGN.md: `gitFiles()` stays unchanged in step 2; the user decides before step 3 whether to fix it in a commit of its own (see "Open"). The additions of 2026-12-19 are in "ย้อนไฟล์ (undo)" and the Security table.
+- Done: the plan (version 4, approved), steps 0 to 2, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and the fix of `gitFiles()` after it. The user's browser check of step 2 passed on 2026-12-19, with one finding: after a restore the session does not know that its files changed.
+- In progress: the restore notice (asked for by the user on 2026-12-19, in a commit of its own).
+- Next: step 3, in a fresh session.
+- Decisions not in DESIGN.md: none.
 - Open:
-  - The images on this machine have step 2 since 2026-12-19, but the user's two containers still run the code before it, until the user recreates them.
+  - The images on this machine and the user's two containers have step 2 since 2026-12-19, not what came after it.
   - The auto mode classifier blocked one command on 2026-12-19, with the reason "Undermining Oversight": download Debian's `git_2.39.5-0+deb12u3_amd64.deb`, check it against Debian's index, and run it in a `bwrap` sandbox in place of the system's git. It was to run the hostile tests with 2.39.5 without Docker. Not repeated, nothing was downloaded, and not needed any more: they ran in the runner image.
-  - `gitFiles()` (the file list for the Planner) can run a program that the workspace's config names: in a partial clone with a sparse index and a missing folder object, `ls-files` starts `remote.<name>.uploadpack`. An empty `GIT_ALLOW_PROTOCOL` stopped it. Not changed in step 2, by the user's decision. The user decides before step 3 whether to fix it in a commit of its own. Undo does not use it.
   - After Stop the status is `interrupted` a moment before Claude Code has ended the turn (gap 4), so a restore is possible in that moment. Nothing is lost, because a restore saves the files first. Step 5 makes `writersIn()` use the same "the turn is really over" as the lock.
   - Git of every agent runs programs that the workspace's `.git/config` names (`core.fsmonitor`, `diff.external`, textconv, clean filters), without a card, also for the reviewer. What protects today is that nobody writes that file without a card: `coder` in `acceptEdits` got one for each of 25 commands (not tried with auto-accept on), and the reviewer's `--output` is refused. DESIGN.md has it in the Security table.
   - Idea to evaluate later, not to build now (the user, 2026-12-19): `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` in each session's environment, to turn off `core.fsmonitor` and `diff.external`. It would not cover textconv and clean filters, because the repository chooses the names of those settings.
@@ -324,3 +323,11 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - The measurements come from `checks/out/undo-measure.ts` (git ignores that folder): `node undo-measure.ts <repo with built packages/shared> <empty folder to use, it is deleted first> <copy of the repo, without .env>`.
 - Images: `docker compose build`, app and runner. The user's two containers were not stopped, restarted or recreated.
 - Tests, run again just before the commit: typecheck and lint pass; 1,165 tests pass in 63 files, with git 2.53. Not run on these images: `checks/dod.mjs` and `checks/ui.mjs` (step 9 runs them).
+
+### After step 2: gitFiles() runs no program of a partial clone (2026-12-19)
+- Files: `apps/runner/src/git-env.ts` (new: the settings and the environment that `snapshot-git.ts` had), `apps/runner/src/snapshot-git.ts`, `apps/runner/src/workspace.ts`, `apps/runner/test/hostile.ts`, `apps/runner/test/workspace.test.ts`, `docs/DESIGN.md`, this file.
+- The list stays the same: the same answer as before on this repo and on the user's three workspaces, compared side by side. `HOME` and `XDG_CONFIG_HOME` still reach this git, because the user's own ignore file is found through them. One difference in theory: a partial clone with a sparse index that lacks a folder, and whose remote does answer. Git listed that folder's files after fetching it, and leaves them out now.
+- The prepared partial clone was not among the 10 programs (their `fetch` needs `cat-file`). Plain git starts its program from both `ls-files` commands of the scan, in three ways: `remote.<name>.uploadpack`, `core.sshCommand` and an `ext::` address. An empty `GIT_ALLOW_PROTOCOL` and `GIT_NO_LAZY_FETCH=1` each stop all three.
+- Broken once, in a copy: with the old `gitFiles()` the three partial clone cases fail, also with only the two fetch settings gone; six more changes. Only `safe.directory` has no failing test, as before: with `GIT_DIR` set, git 2.39.5 and 2.53 do not check the owner.
+- In the runner image (git 2.39.5, node 24.24, uid 1000, no network, a copy of the repo without `.env` and without the contents of `data`, `config`, `workspaces` and `sessions`, deleted afterwards): `workspace.test.ts`, `snapshot-git.test.ts` and `snapshots.test.ts`, 71 of 71, no marker. The user's containers were not touched.
+- Tests: typecheck and lint pass; 1,172 tests pass in 63 files, with git 2.53.

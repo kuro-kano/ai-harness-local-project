@@ -423,7 +423,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - ข้ามโฟลเดอร์เหล่านี้ทุกระดับ ไม่ว่า `.gitignore` หรือ git ของ workspace จะว่าอย่างไร (`SKIPPED_FOLDERS` ใน `workspace.ts` รายการเดียวกับ `workspace.scan`): `.git`, `.harness`, `node_modules`, `.pnpm-store`, `.venv`, `venv`, `__pycache__`, `.tox`, `.next`, `.nuxt`, `.turbo`, `.gradle`, `.mypy_cache`, `.pytest_cache` และ `.ruff_cache` ส่วน `dist`, `build`, `target` และ `vendor` เก็บ เว้นแต่ถูก ignore เพราะอาจมีไฟล์ที่คนเขียน
 - ข้ามไฟล์ที่ใหญ่กว่า 50 MB, ไฟล์ที่อ่านไม่ได้ และชื่อที่ git เก็บไม่ได้ ทุกตัวขึ้นชื่อพร้อมเหตุผลในหน้าจอ
 
-**git ไม่รันอะไรจาก workspace** (ตัดสินใจ 2026-12-19 ตามที่ user ขอ) agent เขียนทุกอย่างใน workspace ได้ รวม `.git` ทุกคำสั่ง git ของ undo จึงผ่าน helper เดียว (`apps/runner/src/snapshot-git.ts`):
+**git ไม่รันอะไรจาก workspace** (ตัดสินใจ 2026-12-19 ตามที่ user ขอ) agent เขียนทุกอย่างใน workspace ได้ รวม `.git` ทุกคำสั่ง git ของ undo จึงผ่าน helper เดียว (`apps/runner/src/snapshot-git.ts` ส่วน setting และ env อยู่ใน `git-env.ts` ซึ่ง `workspace.scan` ใช้ด้วย):
 
 - ไม่รัน git กับ `.git` ของ workspace เลย: `GIT_DIR` คือโฟลเดอร์ของ harness และ `GIT_WORK_TREE` คือ workspace `.git/config` ที่มีบรรทัดผิดทำให้ git ปกติจบด้วย "bad config line" แต่ undo ทำงานได้ครบ (มี test)
 - env ของ git สร้างใหม่ทั้งหมด (`PATH`, `HOME` ที่ชี้โฟลเดอร์ของ harness, `LANG` และ `GIT_*` ที่ helper ตั้งเอง) ตัวแปร `GIT_*` ของ runner เช่น `GIT_EXTERNAL_DIFF` จึงไปไม่ถึง git
@@ -871,13 +871,14 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 - **`workspace.scan`** ตอบ path ของไฟล์เรียงตามลำดับ ไม่เกิน 2,000 ไฟล์ (เกินแล้ว `truncated`) ข้าม `.git`, `.harness`, `node_modules` และโฟลเดอร์อื่นใน `SKIPPED_FOLDERS` ทุกระดับ (รายการเต็มดู "ย้อนไฟล์ (undo)") และไม่ตาม symlink
   - รายการคือสิ่งที่ git เห็นใน workspace (ตัดสินใจ 2026-12-11 เพื่อไม่ให้ `dist`, `.venv` และโฟลเดอร์ที่ ignore อื่นกิน 300 path ของ Planner และจำนวนไฟล์ต่อโฟลเดอร์): `git ls-files --cached --others --exclude-standard` ลบไฟล์ที่ track แต่ลบไปแล้ว (`--deleted`) จึงได้ไฟล์ที่ track (แม้ถูก ignore) และไฟล์ที่ไม่ track ที่ `.gitignore` ทุกระดับและ `.git/info/exclude` ไม่ ignore repository ที่ยังไม่มี commit ก็ได้ไฟล์ครบ เพราะไฟล์ที่ไม่ track มาจาก `--others`
   - ใช้ git เฉพาะเมื่อ `.git` เป็นโฟลเดอร์จริง ถ้าเป็นไฟล์ `gitdir:` หรือ symlink ไล่โฟลเดอร์แทน เพราะสองแบบนั้นชี้ไป repository อื่นได้ (วัดแล้ว: ไฟล์ `gitdir:` ทำให้ `ls-files` แสดงชื่อไฟล์ใน index ของ repository อื่นที่ตั้ง skip-worktree ไว้)
-  - config ของ repo เป็นของ agent เขียนได้ และ git อ่านมันเสมอ (`GIT_DIR` ที่ตั้งเองข้ามการเช็คเจ้าของ วัดแล้วกับ git 2.39.5 ใน image ของ runner และ 2.53) runner จึงรัน `git -c safe.directory=<โฟลเดอร์> -c core.fsmonitor=false -C <โฟลเดอร์> ls-files -z …` ด้วย env:
+  - config ของ repo เป็นของ agent เขียนได้ และ git อ่านมันเสมอ (`GIT_DIR` ที่ตั้งเองข้ามการเช็คเจ้าของ วัดแล้วกับ git 2.39.5 ใน image ของ runner และ 2.53) runner จึงรัน `git -c safe.directory=<โฟลเดอร์> … -C <โฟลเดอร์> ls-files -z …` ด้วย setting และ env ชุดเดียวกับ git ของ undo (`apps/runner/src/git-env.ts` ตัดสินใจ 2026-12-19) env สร้างใหม่ทั้งหมด ตัวแปร `GIT_*` ของ runner จึงไปไม่ถึง git:
     - `GIT_DIR=<โฟลเดอร์>/.git` และ `GIT_WORK_TREE=<โฟลเดอร์>`: ไม่หา repository เอง และไฟล์เป็นของ workspace เสมอแม้ config ตั้ง `core.worktree` ไปที่อื่น (`-c core.worktree` ทับค่านั้นไม่ได้ env ทับได้ วัดแล้ว)
     - `GIT_CONFIG_NOSYSTEM=1` และ `GIT_CONFIG_GLOBAL=/dev/null`: ไม่อ่าน config ของระบบหรือของ user และ `GIT_OPTIONAL_LOCKS=0`: ไม่เขียน index
-    - `-c core.fsmonitor=false`: setting เดียวที่ทำให้ `ls-files` รันโปรแกรม (วัดแล้ว: git รันโปรแกรมนั้นถ้าไม่มี flag นี้)
+    - `-c core.fsmonitor=false`: ไม่มี flag นี้ `ls-files` รันโปรแกรมใน config (วัดแล้ว)
+    - `GIT_NO_LAZY_FETCH=1` และ `GIT_ALLOW_PROTOCOL` ว่าง: repository ที่ตั้งเป็น partial clone พร้อม sparse index และขาด object ของโฟลเดอร์ ทำให้ `ls-files` ดึง object เอง และรันโปรแกรมที่ config ระบุ ทั้งทาง `remote.<ชื่อ>.uploadpack`, `core.sshCommand` และ address แบบ `ext::` (วัด 2026-12-19 กับ git 2.39.5 และ 2.53: git ปกติรันทั้ง 3 แบบ แต่ละตัวแปรกันได้เอง) โฟลเดอร์ที่ขาดจึงไม่อยู่ในรายการ เหมือนตอนที่ดึงไม่สำเร็จ
+    - ต่างจาก undo ตรงที่อ่าน `.git` ของ workspace และคง `HOME` กับ `XDG_CONFIG_HOME` ของ runner ไว้ เพราะ git หาไฟล์ ignore ของ user (`git/ignore`) จากสองตัวนี้ รายการที่ Planner ได้จึงเหมือนเดิม
     - `safe.directory` ยังส่งไว้สำหรับ git รุ่นที่เช็คเจ้าของแม้ตั้ง `GIT_DIR` เพราะ bind mount อาจเป็นของ user อื่นที่ไม่ใช่ 1000:1000
-    - ยังไม่กัน (วัด 2026-12-19): repository ที่ตั้งเป็น partial clone พร้อม sparse index และขาด object ของโฟลเดอร์ ทำให้ `ls-files` ดึง object เอง และรันโปรแกรมใน `remote.<ชื่อ>.uploadpack` `GIT_ALLOW_PROTOCOL` ว่างกันได้ แต่ยังไม่ได้ใส่ undo ไม่ใช้ `gitFiles()` จึงไม่เกี่ยว
-    - ข้ออื่นมี test ครบ รวม script `core.fsmonitor` ที่เขียน marker ซึ่งต้องไม่เกิด
+    - มี test ครบทุกข้อ รวม workspace ที่ตั้งกับดัก 10 แบบของ undo และ partial clone ทั้ง 3 แบบ ซึ่งไม่มี marker เกิดเลย
   - ถ้า git ตอบไม่ได้ (ไม่ใช่ repository, git ปฏิเสธ repository หรือไม่มี git) หรือ `.git` ไม่ใช่โฟลเดอร์จริง runner ไล่โฟลเดอร์ทุกไฟล์ (ข้ามโฟลเดอร์ชุดเดียวกัน) รายการจึงไม่ว่างเพราะ git ปฏิเสธ (มี test) ปกติ workspace เป็น repository เสมอ เพราะ `workspace.create` รัน `git init`
   - Planner ไม่ได้รายการทั้งหมด: input ของ Planner ตัดเหลือ 300 path ที่ตื้นที่สุด พร้อม "…and N more" และจำนวนไฟล์ของแต่ละโฟลเดอร์ชั้นบนสุด (ดู "วางแผน" ข้อ 3)
   - `treeHash` คือ SHA-256 ของ path ทั้งหมดรวมที่เกิน 2,000 จึงเปลี่ยนเมื่อเพิ่ม ลบ หรือเปลี่ยนชื่อไฟล์ ไม่ใช่เมื่อแก้เนื้อหา app เก็บไว้ใน `workspaces.tree_hash` ทุกครั้งที่ scan

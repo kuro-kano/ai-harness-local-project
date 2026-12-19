@@ -7,6 +7,7 @@ import { RPC_ERROR } from '@harness/shared';
 import { execProcess } from '../src/claude-cli.ts';
 import type { ExecFn } from '../src/claude-cli.ts';
 import { createWorkspace, ensureGitignore, scanWorkspace, workspacePath } from '../src/workspace.ts';
+import { FETCH_PROGRAMS, HOSTILE_PROGRAMS, breakConfig, hostileWorkspace, partialClone } from './hostile.ts';
 
 let root: string;
 beforeEach(() => {
@@ -280,9 +281,11 @@ describe('scanWorkspace', () => {
       put('dist/x.js');
       put('a.ts');
       // Git's own hook for its ownership check: without safe.directory it refuses the repository.
-      const env = { ...deps().env, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
-      expect(() => execFileSync('git', ['-C', dir, 'ls-files'], { env, stdio: 'pipe' })).toThrow(/dubious ownership/);
-      expect((await scanWorkspace(root, 'demo', { exec: execProcess, env })).files).toEqual(['.gitignore', 'a.ts']);
+      const other = { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+      expect(() => execFileSync('git', ['-C', dir, 'ls-files'], { env: { ...deps().env, ...other }, stdio: 'pipe' })).toThrow(/dubious ownership/);
+      // The runner's own GIT_* variables do not reach git, so it is set on the way.
+      const exec: ExecFn = (file, args, options) => execProcess(file, args, { ...options, env: { ...options.env, ...other } });
+      expect((await scanWorkspace(root, 'demo', { ...deps(), exec })).files).toEqual(['.gitignore', 'a.ts']);
     });
 
     it('walks the folder when git refuses the repository or is missing, never answering an empty list', async () => {
@@ -331,6 +334,41 @@ describe('scanWorkspace', () => {
       expect((await scan()).files).toEqual(['a.ts']);
     });
 
+    it.each(['HOME', 'XDG_CONFIG_HOME'])("follows the user's own ignore file, which git finds through %s", async (name) => {
+      const config = path.join(root, 'config');
+      const ignore = path.join(config, ...(name === 'HOME' ? ['.config'] : []), 'git', 'ignore');
+      mkdirSync(path.dirname(ignore), { recursive: true });
+      writeFileSync(ignore, 'a.ts\n');
+      put('a.ts');
+      put('b.ts');
+      const env = { ...deps().env, [name]: config };
+      expect((await scanWorkspace(root, 'demo', { exec: execProcess, env })).files).toEqual(['b.ts']);
+    });
+
+    it("gives git none of the runner's GIT_* variables", async () => {
+      put('a.ts');
+      const env = { ...deps().env, GIT_INDEX_FILE: '/nowhere/index', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: '/bin/evil', SECRET: 'x' };
+      const seen: NodeJS.ProcessEnv[] = [];
+      const exec: ExecFn = (file, args, options) => (seen.push(options.env), execProcess(file, args, options));
+      expect((await scanWorkspace(root, 'demo', { exec, env })).files).toEqual(['a.ts']);
+      expect(seen).toHaveLength(2);
+      for (const got of seen) {
+        expect(got).toEqual({
+          ...deps().env,
+          LANG: 'C.UTF-8',
+          GIT_DIR: path.join(dir, '.git'),
+          GIT_WORK_TREE: dir,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_ATTR_NOSYSTEM: '1',
+          GIT_NO_LAZY_FETCH: '1',
+          GIT_ALLOW_PROTOCOL: '',
+          GIT_TERMINAL_PROMPT: '0',
+          GIT_OPTIONAL_LOCKS: '0',
+        });
+      }
+    });
+
     it("stays in the workspace when the repository's config names another work tree", async () => {
       const other = path.join(root, 'other');
       mkdirSync(other);
@@ -353,6 +391,35 @@ describe('scanWorkspace', () => {
       rmSync(marker);
       expect((await scan()).files).toEqual(['a.ts']);
       expect(existsSync(marker)).toBe(false);
+    });
+
+    it('runs none of the programs that a hostile workspace names', async () => {
+      const hostile = hostileWorkspace(root, dir);
+      expect(hostile.control()).toEqual(HOSTILE_PROGRAMS);
+      hostile.put('filtered.evil', 'new\n');
+      const env = { ...deps().env, GIT_EXTERNAL_DIFF: hostile.envProgram };
+      const scanned = async () => (await scanWorkspace(root, 'demo', { exec: execProcess, env })).files;
+      const files = ['.gitattributes', 'filtered.evil', 'kept.txt', 'removed.txt', 'shown.conv'];
+      expect(await scanned()).toEqual(files);
+      rmSync(path.join(dir, 'removed.txt'));
+      expect(await scanned()).toEqual(files.filter((file) => file !== 'removed.txt'));
+      // Git refuses this one, so the folder is walked: the nested repository is in the list then.
+      breakConfig(dir);
+      expect(hostile.git(['ls-files']).stderr).toContain('bad config line');
+      expect(await scanned()).toEqual(['.gitattributes', 'filtered.evil', 'kept.txt', 'nested/.gitattributes', 'nested/n.txt', 'shown.conv']);
+      expect(hostile.ran()).toEqual([]);
+    });
+
+    it.each(FETCH_PROGRAMS)('does not fetch a folder that a partial clone does not have (%s)', async (how) => {
+      const clone = partialClone(root, dir, how);
+      // Plain git starts the program, with each of the two commands that the scan runs.
+      for (const args of [['--cached', '--others', '--exclude-standard'], ['--deleted']]) {
+        clone.git('-c', 'core.fsmonitor=false', 'ls-files', ...args);
+        expect(clone.ran()).toBe(true);
+        clone.clear();
+      }
+      expect((await scan()).files).toEqual(['README.md', 'src/a.ts']);
+      expect(clone.ran()).toBe(false);
     });
   });
 });

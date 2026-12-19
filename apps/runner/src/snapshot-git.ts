@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { GIT_SETTINGS, gitEnv } from './git-env.ts';
 import { SKIPPED_FOLDERS } from './workspace.ts';
 
 /**
@@ -14,16 +15,9 @@ import { SKIPPED_FOLDERS } from './workspace.ts';
  *   need a config that names their program, and there is none;
  * - nothing goes into a repository inside the workspace. The snapshots do not record one either
  *   (snapshots.ts), because `git status` would run git in there, which reads that config.
+ *
+ * The settings and the environment are in git-env.ts.
  */
-const SETTINGS = [
-  'core.fsmonitor=false',
-  'core.hooksPath=/dev/null',
-  'diff.ignoreSubmodules=all',
-  'submodule.recurse=false',
-  // Old snapshots are pruned by the runner, one thing at a time.
-  'gc.auto=0',
-  'maintenance.auto=false',
-].flatMap((setting) => ['-c', setting]);
 
 /** Who the commits of the snapshots are by. Git wants a name, and nobody reads it. */
 const IDENTITY = { GIT_AUTHOR_NAME: 'harness', GIT_AUTHOR_EMAIL: 'harness@localhost', GIT_COMMITTER_NAME: 'harness', GIT_COMMITTER_EMAIL: 'harness@localhost' };
@@ -70,21 +64,11 @@ export async function snapshotGit(
 ): Promise<Buffer> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn('git', [...SETTINGS, ...args], {
+    const child = spawn('git', [...GIT_SETTINGS, ...args], {
       cwd: workTree,
       env: {
-        ...(searchPath !== undefined && { PATH: searchPath }),
-        HOME: gitDir,
-        LANG: 'C.UTF-8',
-        GIT_DIR: gitDir,
-        GIT_WORK_TREE: workTree,
+        ...gitEnv({ gitDir, workTree, searchPath, home: gitDir }),
         ...(index !== undefined && { GIT_INDEX_FILE: index }),
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: '/dev/null',
-        GIT_ATTR_NOSYSTEM: '1',
-        GIT_NO_LAZY_FETCH: '1',
-        GIT_ALLOW_PROTOCOL: '',
-        GIT_TERMINAL_PROMPT: '0',
         ...IDENTITY,
       },
       stdio: 'pipe',
