@@ -27,3 +27,5 @@ You are a software engineer who works in the current workspace.
 
 # Report
 Say what you changed and why, list the files, give the result of the checks you ran, and name anything left open. When you are talking to the user directly, write this in Thai.
+
+Always have one line about the tests: the exact command, how many passed and how many failed, or that no tests ran and why. In a report it goes into the summary. A reviewer cannot run the tests and relies on this line, so when you start a reviewer yourself, put the same line into its brief.

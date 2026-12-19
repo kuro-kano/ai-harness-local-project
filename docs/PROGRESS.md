@@ -28,7 +28,7 @@ Asked for on 2026-12-14, before the approval. Rows 1 to 7 came first. Rows 8 to 
 
 ## Decisions of 2026-12-14
 
-Approved by the user with the plan. They are not in DESIGN.md yet: step 1 writes them there.
+Approved by the user with the plan. Step 1 wrote them into DESIGN.md (mostly "Worker, คิว และ write lock" and "ย้อนไฟล์ (undo)").
 
 The user's answers:
 
@@ -67,13 +67,13 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
   - [x] Output in `checks/out/`, ignored by git and ESLint; `checks/` in `.dockerignore`; console and browser globals allowed there in `eslint.config.js`
   - [x] Proof on freshly built images: the same results as in Phase 2 (`dod.mjs` 100 of 100, `ui.mjs` 54 of 54)
   - [x] The old folder stays, untouched: the user deletes it
-- [ ] Step 1. Decisions into DESIGN.md, reviewer and coder
-  - [ ] DESIGN.md, in Thai: everything under "Decisions of 2026-12-14", the Security row for `acceptEdits`, the lamp table, the closed "Open item" lines of the P3 prompt
-  - [ ] `apps/app/assets/agents/reviewer/AGENT.md`: `dontAsk`, and a description that no longer promises tests (the Planner reads it). It takes the test results from its brief, says whose they are, and says when there are none
-  - [ ] `apps/app/assets/agents/coder/AGENT.md`: the summary of its report has the test command and how many passed and failed, or says that no tests ran. When coder is main and starts a reviewer, the same line goes into the brief
-  - [ ] The same edits in the user's `agents/reviewer` and `agents/coder`, not committed (approved with the plan), and the old comment on `permission_mode` in the user's coder corrected
-  - [ ] Contract test "the seeded reviewer": `git diff` and read-only commands run, `npm test` is refused without a card
-  - [ ] The user's OK on the DESIGN.md diff
+- [x] Step 1. Decisions into DESIGN.md, reviewer and coder
+  - [x] DESIGN.md, in Thai: everything under "Decisions of 2026-12-14", the Security row for `acceptEdits`, the lamp table, the closed "Open item" lines of the P3 prompt
+  - [x] `apps/app/assets/agents/reviewer/AGENT.md`: `dontAsk`, and a description that no longer promises tests (the Planner reads it). It takes the test results from its brief, says whose they are, and says when there are none
+  - [x] `apps/app/assets/agents/coder/AGENT.md`: the summary of its report has the test command and how many passed and failed, or says that no tests ran. When coder is main and starts a reviewer, the same line goes into the brief
+  - [x] The same edits in the user's `agents/reviewer` and `agents/coder`, not committed (approved with the plan), and the old comment on `permission_mode` in the user's coder corrected
+  - [x] Contract test "the seeded reviewer": `git diff` and read-only commands run, `npm test` is refused without a card
+  - [x] The user's OK on the DESIGN.md diff (2026-12-19, with two fixes and two open items)
 - [ ] Step 2. Undo (early, because it protects the workspaces while the rest is tested)
   - [ ] Runner, `apps/runner/src/snapshots.ts`: a git folder per workspace in `/sessions/snapshots/`, the files of `gitFiles()` and `walkFiles()` in `workspace.ts`, byte for byte, nothing new when nothing changed; the newest 50 per workspace; files over 50 MB are skipped and named
   - [ ] Git runs nothing from the workspace: one helper for every git call, `gitFiles()` included, with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `-c core.fsmonitor=false`, `-c core.hooksPath=/dev/null`, `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`. Only `ls-files` reads the workspace's `.git`
@@ -143,16 +143,18 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan (version 4, approved) and step 0.
+- Done: the plan (version 4, approved), steps 0 and 1.
 - In progress: none.
-- Next: step 1, in a fresh session.
-- Decisions not in DESIGN.md: all of "Decisions of 2026-12-14". Step 1 writes them there. The details of the user's additions go in with the step that builds them.
+- Next: step 2 (undo), in a fresh session.
+- Decisions not in DESIGN.md: none of "Decisions of 2026-12-14". The details of the user's additions go in with the step that builds them.
 - Open:
+  - The reviewer's `git diff` and `git status` run programs that `.git/config` names, without a card. `coder` in `acceptEdits` cannot write that file without a card. The reviewer can: its rule `Bash(git diff *)` also allows `git diff --output=<file>`, also for `.git/config` and in another workspace. Nothing is fixed yet; DESIGN.md "`npm test` ของ `reviewer`" has the measurements and one way out (drop the rule).
+  - `coder`'s `npm test` still asks in `acceptEdits`, so a `coder` that runs as a background worker can stall on that card. Ways out: turn on auto-accept for that worker, or `coder` reports that no tests ran and why.
   - The user said on 2026-12-14 that the stack on port 3000 runs the current build and that the browser check of Phase 2's step 8 passed there. Step 0 built the images again from the same code (every layer from the cache), so the tags have a new id: the next `docker compose up -d` will probably make the two containers new. Nothing in them changes.
-  - The user's `agents/coder/AGENT.md` still has the old comment on its `permission_mode` line; only the template was corrected. Step 1 does it.
   - Until P5, Bash can open other sessions' folders when the path is not written in full (the ways are listed under the Security table of DESIGN.md). With auto-accept on, Bash can also read other workspaces when the classifier lets it, and Bash and `WebFetch` can send data out.
   - Nobody has seen the classifier judge a read of another workspace, or block a real command.
   - Saved output of MCP tools is not tested; the file names are from the CLI's code.
+  - `apps/runner/test/contract.test.ts` can fail with "Not connected" on a busy machine: the runner drops a connection after 75 seconds without a ping (`connection.ts`), and the fake app (`fake-app.ts`) never pings, so all tests between two restarts of the runner have to fit into 75 seconds. Run the suite without other work next to it. Not fixed; a ping in the fake app would do it, and new contract tests (step 3) make it more likely.
 
 ## Found while planning
 
@@ -200,7 +202,7 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - P3, step 6: New task's list "Agents ที่ Planner เลือกได้" shows only agents that can be main (`plannerAgents()` in `pages/new-task.tsx`), because P2 plans are single. Add the worker agents.
 - P3, step 6: lift the P2 limits (workers in the Planner's schema, the input line "orchestration is not available yet", `maxWorkers`, Confirm with workers). Phase 2 measured with `maxItems: 0` that Claude Code itself refuses an answer with more, so `workers.max_per_plan` can go into the schema the same way (SDK row 20).
 - P3, step 5: a running Planner does not count toward `sessions.max_concurrent` (DESIGN.md "Planner", P3 prompt).
-- P3, step 1, and again P5: the reviewer's `npm test`. P5 looks at it again when the sandbox works (DESIGN.md "`npm test` ของ `reviewer`" and both prompts).
+- P5: the reviewer's `npm test`, looked at again when the sandbox works (DESIGN.md "`npm test` ของ `reviewer`" and the P5 prompt).
 - P4, shortening reports: the `compress` prompt keeps every file path, number and open issue. It has to keep the test command too, because the reviewer needs it. New on 2026-12-14.
 - P4, local jobs: write their usage with `usage.kind = local_job` (migration 0003). The Planner's numbers count only `planner` rows, so a local job that names a task is not charged to the Planner.
 - P4: the "average planner cost" hint in New task, from the Usage data.
@@ -234,3 +236,16 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - Tests: typecheck and lint pass; 1,098 tests pass in 59 files.
 - The user's stack: the same two containers, not restarted. The throwaway stack is down and its folder deleted; the logs and screenshots of these runs are in `checks/out/`.
 - Seen with this Docker (29.7.2, containerd image store): a build removes the record of the image that a running container came from. Such a container still restarts, stops and starts; tried on a tiny container, not on the user's.
+
+### Step 1: Decisions into DESIGN.md, reviewer and coder
+- Files: `docs/DESIGN.md`, `apps/app/assets/agents/reviewer/AGENT.md`, `apps/app/assets/agents/coder/AGENT.md`, `apps/runner/test/contract.test.ts`, `apps/app/test/agents.test.ts` (the table of seeded agents names the reviewer's mode), this file. Not in git: the user's `agents/reviewer/AGENT.md` and `agents/coder/AGENT.md`, now the same as the templates.
+- DESIGN.md: two new sections, "Worker, คิว และ write lock" (gaps 1 to 6, 8 to 10) and "ย้อนไฟล์ (undo)". Gap 7 is under "การ์ด budget", gap 11 under "อนุมัติอัตโนมัติ", the lamp below its table. Lines that said otherwise are corrected where they stood, also in the P3 and P5 prompts.
+- Two lines of the protocol block for main changed with gaps 1 to 3 (an agent for a key outside the plan, a blocked report). No code uses the block yet: step 4 does.
+- Measured with the real CLI in `dontAsk`: `git diff` (also with `--stat` and through a pipe), `git status`, `git log`, `git show`, `ls`, `cat` and `grep` run. `npm test`, `git diff && npm test`, `node -e` and `touch` are refused, without a card.
+- Broken once: with `permission_mode: default` the contract test and the table in `agents.test.ts` fail; with `Bash(npm test *)` in `allow` the contract test fails because the tests ran.
+- After the user's review (2026-12-19): a row for a session that is still in its turn in the table "หลัง restart หรือล่ม", the protocol line on workers that the plan marks manual, and two open items (see "Now").
+- Measured for the first open item, with the real CLI and the seeded agents, in a throwaway test that is not in the repo:
+  - Programs that git ran without a card, for `reviewer` and `coder`: `core.fsmonitor` with `git status` and `git diff`; `diff.external` with `git diff`; with a `.gitattributes`, textconv with `git diff`, `git log -p` and `git show`, and a clean filter with `git diff`. Not at the start of a `coder` session, and not with a message that runs no command.
+  - `coder` got a card for each of 25 commands that would change `.git/config`, `.git` itself, a hook or the config of a nested repository. Not tried: auto-accept on, and a program that the user allowed.
+  - `reviewer`: `git diff --output=` made and overwrote files without a card, also `.git/config` and a file in another workspace. Without the rule `Bash(git diff *)`, `git diff`, `git diff --stat HEAD` and `git diff HEAD | head -20` still run, and `--output` is refused. `git -c …`, `GIT_EXTERNAL_DIFF=…`, `git config` and `>>` are refused with the rule too.
+- Tests, run again after the review: typecheck and lint pass; 1,098 tests pass in 59 files. A first run, next to typecheck, lint and a second vitest, had 2 of them fail with "Not connected" (see "Open"); the run that counts had the machine to itself.

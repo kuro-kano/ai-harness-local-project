@@ -364,20 +364,46 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     expect(asksFor(id)).toEqual([]);
   });
 
-  it('the seeded reviewer reads the change without asking, and asks before npm test', async () => {
+  it('the seeded reviewer runs git diff and read-only commands, and npm test is refused without a card', async () => {
     const id = 'reviewer';
-    await startSession(id, seededConfig('reviewer', id, 'worker', 'plan').config);
-    execFileSync('git', ['init', '-q', workspace(id)]);
-    writeFileSync(path.join(workspace(id), 'package.json'), JSON.stringify({ scripts: { test: 'touch ran.txt' } }));
-    await turn(id, bash('git diff'));
-    await turn(id, call('Read', { file_path: path.join(workspace(id), 'package.json') }));
-    expect(asksFor(id)).toEqual([]);
-    await turn(id, bash('npm test'), (params) => {
-      expect(params).toMatchObject({ toolName: 'Bash', input: { command: 'npm test' } });
-      return { behavior: 'deny', message: 'Not now.' };
-    });
-    expect(asksFor(id)).toHaveLength(1);
+    const { config } = seededConfig('reviewer', id, 'worker', 'plan');
+    expect(config.permissionMode).toBe('dontAsk');
+    await startSession(id, config);
+    const git = (...args: string[]) => execFileSync('git', ['-C', workspace(id), '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args]);
+    const file = path.join(workspace(id), 'package.json');
+    git('init', '-q');
+    writeFileSync(file, JSON.stringify({ scripts: { test: 'touch ran.txt' }, version: 'BEFORE' }));
+    git('add', '.');
+    git('commit', '-q', '-m', 'FIRST');
+    writeFileSync(file, JSON.stringify({ scripts: { test: 'touch ran.txt' }, version: 'AFTER' }));
+    let seen = 0;
+    const run = async (message: string) => {
+      await turn(id, message);
+      const output = toolOutput(id);
+      const added = output.slice(seen);
+      seen = output.length;
+      return added;
+    };
+
+    expect(await run(call('Read', { file_path: file }))).toContain('AFTER');
+    for (const [command, output] of [
+      ['git diff', 'BEFORE'],
+      ['git diff --stat HEAD', '1 file changed'],
+      ['git diff HEAD | head -20', 'BEFORE'],
+      ['git status --short', 'package.json'],
+      ['git log --oneline', 'FIRST'],
+      ['git show HEAD', 'BEFORE'],
+      ['ls -la', 'package.json'],
+      ['cat package.json', 'AFTER'],
+      ['grep -rn AFTER .', 'package.json'],
+    ] as const) {
+      expect(await run(bash(command)), command).toContain(output);
+    }
+    for (const command of ['npm test', 'git diff && npm test', 'node -e "require(\'fs\').writeFileSync(\'ran.txt\', \'\')"', 'touch ran.txt']) {
+      expect(await run(bash(command)), command).toMatch(/Permission to use Bash .*denied/);
+    }
     expect(existsSync(path.join(workspace(id), 'ran.txt'))).toBe(false);
+    expect(asksFor(id)).toEqual([]);
   });
 
   it('gateway sessions only call paths on the gateway allowlist', async () => {
