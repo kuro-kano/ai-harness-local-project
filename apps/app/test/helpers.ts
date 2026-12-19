@@ -158,7 +158,7 @@ export type FakeRunnerOptions = {
   snapshots?: {
     list?: (workspace: string) => SnapshotInfo[];
     compare?: (workspace: string, id: string) => SnapshotChanges;
-    restore?: (workspace: string, id: string, paths: string[]) => RestoreResult;
+    restore?: (workspace: string, id: string, paths: string[]) => Partial<RestoreResult> | Promise<Partial<RestoreResult>>;
   };
   /** Runs before session.* requests are answered; throw to refuse one. */
   onSession?: (method: SessionCall['method'], id: string) => void | Promise<void>;
@@ -229,7 +229,15 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
         });
         peer.handle('snapshot.list', ({ workspace }) => ({ snapshots: options.snapshots?.list?.(workspace) ?? [] }));
         peer.handle('snapshot.compare', ({ workspace, id }) => options.snapshots?.compare?.(workspace, id) ?? { changes: [], total: { deleted: 0, changed: 0, added: 0 } });
-        peer.handle('snapshot.restore', ({ workspace, id, paths }) => options.snapshots?.restore?.(workspace, id, paths) ?? { restored: paths.length, failed: [], savedAs: '1766150000001' });
+        peer.handle('snapshot.restore', async ({ workspace, id, paths }) => ({
+          restored: paths.length,
+          failed: [],
+          savedAs: '1766150000001',
+          sessionId: null,
+          takenAt: Number(id),
+          written: [],
+          ...(await options.snapshots?.restore?.(workspace, id, paths)),
+        }));
         const take = async (call: SessionCall) => {
           runner.calls.push(call);
           await options.onSession?.(call.method, call.id);

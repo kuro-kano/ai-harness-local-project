@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
-import type { Plan, PlannerError, SessionConfigSnapshot } from '@harness/shared';
+import type { Plan, PlannerError, SessionConfigSnapshot, WrittenFile } from '@harness/shared';
 
 /**
  * Every table in DESIGN.md "Data model & interfaces". Times are epoch milliseconds.
@@ -108,12 +108,31 @@ export const sessions = sqliteTable(
     tokenHash: text('token_hash').unique(),
     /** The config of the last start, without env, tokens or MCP definitions. Null before the first start. */
     configJson: text('config_json', { mode: 'json' }).$type<SessionConfigSnapshot>(),
+    /** The last row of `restores` that it was told of. */
+    restoresSeen: integer('restores_seen').notNull().default(0),
     createdAt: integer('created_at').notNull().default(now),
   },
   (t) => [
     index('sessions_task_idx').on(t.taskId),
     uniqueIndex('sessions_task_key_idx').on(t.taskId, t.key),
   ],
+);
+
+/** What the user has restored (DESIGN.md "ย้อนไฟล์ (undo)"), to tell the sessions of the workspace. */
+export const restores = sqliteTable(
+  'restores',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    /** The turn that the snapshot came before. No session: an earlier restore took it. No turn: the session is gone. */
+    sessionId: text('session_id'),
+    turn: integer('turn'),
+    filesJson: text('files_json', { mode: 'json' }).$type<WrittenFile[]>().notNull(),
+    createdAt: integer('created_at').notNull().default(now),
+  },
+  (t) => [index('restores_workspace_idx').on(t.workspaceId, t.id)],
 );
 
 export const events = sqliteTable(

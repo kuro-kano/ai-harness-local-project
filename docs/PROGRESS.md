@@ -153,13 +153,14 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan (version 4, approved), steps 0 to 2, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and the fix of `gitFiles()` after it. The user's browser check of step 2 passed on 2026-12-19, with one finding: after a restore the session does not know that its files changed.
-- In progress: the restore notice (asked for by the user on 2026-12-19, in a commit of its own).
-- Next: step 3, in a fresh session.
+- Done: the plan (version 4, approved), steps 0 to 2, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and two commits after it: `gitFiles()`, and the notice to the sessions after a restore. The user's browser check of step 2 passed on 2026-12-19; the notice comes from its one finding.
+- In progress: nothing.
+- Next: the user looks at the notice in the browser, on images built with it. Then step 3, in a fresh session.
 - Decisions not in DESIGN.md: none.
 - Open:
   - The images on this machine and the user's two containers have step 2 since 2026-12-19, not what came after it.
   - The auto mode classifier blocked one command on 2026-12-19, with the reason "Undermining Oversight": download Debian's `git_2.39.5-0+deb12u3_amd64.deb`, check it against Debian's index, and run it in a `bwrap` sandbox in place of the system's git. It was to run the hostile tests with 2.39.5 without Docker. Not repeated, nothing was downloaded, and not needed any more: they ran in the runner image.
+  - The restore notice (both written down under "แจ้ง session หลังย้อนไฟล์" in DESIGN.md): a restore that ends with an error is not told to the sessions, because app does not know what it wrote; and a message such as `/compact` is no command for Claude Code when the notice stands in front of it.
   - After Stop the status is `interrupted` a moment before Claude Code has ended the turn (gap 4), so a restore is possible in that moment. Nothing is lost, because a restore saves the files first. Step 5 makes `writersIn()` use the same "the turn is really over" as the lock.
   - Git of every agent runs programs that the workspace's `.git/config` names (`core.fsmonitor`, `diff.external`, textconv, clean filters), without a card, also for the reviewer. What protects today is that nobody writes that file without a card: `coder` in `acceptEdits` got one for each of 25 commands (not tried with auto-accept on), and the reviewer's `--output` is refused. DESIGN.md has it in the Security table.
   - Idea to evaluate later, not to build now (the user, 2026-12-19): `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` in each session's environment, to turn off `core.fsmonitor` and `diff.external`. It would not cover textconv and clean filters, because the repository chooses the names of those settings.
@@ -196,6 +197,7 @@ Other things:
 Worked out while planning, not decisions and not tested:
 
 - Step 2: a snapshot is a tree and a ref under `refs/snapshots/`. For byte for byte, `info/attributes` in the harness's git folder turns off `text`, `filter`, `ident` and `working-tree-encoding`. Entries of `ls-files` that end in `/` are nested repositories. `execProcess()` rejects after a timeout only once the process has closed, which is what the 30-second rule needs.
+- Step 4, from the restore notice: every message goes through `#compose()` in `SessionManager`, right before `session.send`. Mailbox messages that use `#deliver()` get the notice by themselves; a new place that calls `session.send` has to call it. `dataBlock()` is in `apps/app/src/data-block.ts` now: add the tags of reports and questions to its list.
 - Step 4: a worker owes a report when the newest mailbox row between it and main goes to the worker; the user's own messages to a worker do not count. After a failed start `#userMessages()` has to send the brief again.
 - Step 5: a `queued` session always has a mailbox row that was not delivered. The status is set to `running` before the start, which takes a moment. What the runner says about turns has to arrive after its buffer was sent, or it overtakes a `result` or a `session.ended` in there.
 - Step 5, from step 2: `SessionManager.writersIn()` decides whether files can be restored, from the statuses. Give it what the lock uses (gap 4). `canWrite()` is in `packages/shared/src/session-config.ts`.
@@ -331,3 +333,17 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - Broken once, in a copy: with the old `gitFiles()` the three partial clone cases fail, also with only the two fetch settings gone; six more changes. Only `safe.directory` has no failing test, as before: with `GIT_DIR` set, git 2.39.5 and 2.53 do not check the owner.
 - In the runner image (git 2.39.5, node 24.24, uid 1000, no network, a copy of the repo without `.env` and without the contents of `data`, `config`, `workspaces` and `sessions`, deleted afterwards): `workspace.test.ts`, `snapshot-git.test.ts` and `snapshots.test.ts`, 71 of 71, no marker. The user's containers were not touched.
 - Tests: typecheck and lint pass; 1,172 tests pass in 63 files, with git 2.53.
+
+### After step 2: the sessions are told of a restore (2026-12-19)
+- Files, new: `apps/app/src/services/restores.ts`, `apps/app/src/data-block.ts` (`dataBlock()` and the escaping of file names, moved out of `planner/input.ts`), `apps/app/drizzle/0006_restores.sql` with its snapshot, `apps/app/test/restores.test.ts`.
+- Files, changed: in `packages/shared`: `snapshots.ts`, `api.ts`, `test/api.test.ts`. In `apps/runner`: `snapshots.ts`, `test/snapshots.test.ts`. In `apps/app`: `db/schema.ts`, `drizzle/meta/_journal.json`, `harness.ts`, `planner/input.ts`, `services/session-events.ts`, `services/undo.ts`, `sessions/manager.ts`, `test/db.test.ts`, `test/helpers.ts`. In `apps/web`: `components/transcript.tsx`, `test/live.test.tsx`. `docs/DESIGN.md` (written first), this file.
+- Choices that the user did not name, all in DESIGN.md: a session of a task that is done hears of it only if the user writes to it again; a session that cannot write is told too; the Planner is not; `before turn 4 of w1`, `before turn 4 of a session of another task` and `before an earlier restore` for snapshots that are not from the reader's own turns.
+- Measured with the real CLI (SDK 0.3.337), in throwaway tests that are not in the repo:
+  - In the same process Claude Code itself tells the session about a file that it changed with `Edit` and that is different on the disk by the next message: "changed on disk since you last read it … take it as the current state rather than reverting it". Not about a file that it only read, not about a deleted file that it wrote, not about files that Bash changed. After a close and a resume it says nothing at all.
+  - The block reaches the model word for word, on the plan and for a session on Ollama.
+  - `/compact` alone compacts. With the block in front it goes to the model as text.
+- Broken once: 30 changes, one at a time, in a copy of the repo. Two went unnoticed in the first round (the times of files that are not in the list, and other system events counted as turns); each has a test now that fails with it.
+- Seen in a real browser (Chromium, light at 1360 px, dark at 420 px), with the real app, the real snapshot code and a played Claude: a turn deleted, changed and added a file, all three restored on the undo screen, and the next message had the block; the line opens, and is still there after a reload. No console error, nothing wider than the window. The script is `checks/out/notice-look.ts` (git ignores that folder).
+- In the runner image (git 2.39.5, uid 1000, no network, a copy as before, deleted afterwards): `snapshots.test.ts` and `snapshot-git.test.ts`, 36 of 36.
+- Images: not built. The user's two containers run step 2 without this and without the fix of `gitFiles()`. Both images have to be built together, because the answer of `snapshot.restore` has new fields. Migration 0006 runs when the new app starts; it only adds a table and a column.
+- Tests: typecheck and lint pass; 1,193 tests pass in 64 files, with git 2.53. `checks/dod.mjs` and `checks/ui.mjs` were not run (step 9 runs them).

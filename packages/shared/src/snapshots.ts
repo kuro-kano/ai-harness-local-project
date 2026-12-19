@@ -55,6 +55,10 @@ export type SnapshotChanges = z.infer<typeof SnapshotChanges>;
 export const RestoreProblem = z.enum(['unsaved', 'folder', 'failed']);
 export type RestoreProblem = z.infer<typeof RestoreProblem>;
 
+/** What a restore wrote: the content of a file before and after, as git's mode and blob id. Null: no such file. */
+export const WrittenFile = z.strictObject({ path: z.string(), before: z.string().nullable(), after: z.string().nullable() });
+export type WrittenFile = z.infer<typeof WrittenFile>;
+
 export const RestorePaths = z.array(z.string().min(1)).min(1).max(SNAPSHOT_MAX_CHANGES);
 export const RestoreResult = z.strictObject({
   /** Files that are now as they were. */
@@ -62,5 +66,23 @@ export const RestoreResult = z.strictObject({
   failed: z.array(z.strictObject({ path: z.string(), reason: RestoreProblem })),
   /** The snapshot of how the files were before. */
   savedAs: SnapshotId,
+  /** Of the snapshot that was restored, as in SnapshotInfo. */
+  sessionId: z.string().nullable(),
+  takenAt: z.number().int(),
+  /** Every file that is not as it was before, by path; also one that only stood in the way of another. */
+  written: z.array(WrittenFile),
 });
 export type RestoreResult = z.infer<typeof RestoreResult>;
+
+/** Paths that a session gets to read. The rest is a number. */
+export const RESTORE_NOTICE_MAX_PATHS = 50;
+
+/** What a session is told that the user restored since its last message, and what the transcript shows of it. */
+export const RestoreNotice = z.object({
+  /** To how the files were when, as the session reads it: "before turn 4". More than one after several restores. */
+  from: z.array(z.string()).min(1),
+  files: z.array(z.object({ path: z.string(), change: z.enum(['brought_back', 'changed_back', 'deleted']) })).min(1).max(RESTORE_NOTICE_MAX_PATHS),
+  /** Also those that are not in `files`. */
+  total: z.number().int().positive(),
+});
+export type RestoreNotice = z.infer<typeof RestoreNotice>;

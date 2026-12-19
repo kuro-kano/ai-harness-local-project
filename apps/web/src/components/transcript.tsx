@@ -1,6 +1,6 @@
 import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
-import type { SessionDto } from '@harness/shared';
+import type { RestoreNotice, SessionDto } from '@harness/shared';
 import { currentActivity } from '@/lib/activity.ts';
 import { SESSION_ERROR_TEXT } from '@/lib/error-text.ts';
 import { formatReset, formatTime } from '@/lib/format.ts';
@@ -71,7 +71,7 @@ export function TranscriptView({ open, session, name, waitingCalls }: { open: Op
               )}
             </ul>
           ) : (
-            <Entry key={row.key} item={row.item} name={name} />
+            <Entry key={row.key} item={row.item} name={name} agent={session.agent} />
           ),
         )}
         {transcript.partial?.blocks.map((block) => <Writing key={`${transcript.partial!.messageId}.${block.index}`} block={block} name={name} />)}
@@ -114,15 +114,49 @@ function harnessText(text: string): string {
   return text;
 }
 
-const Entry = memo(function Entry({ item, name }: { item: Other; name: string }) {
+const RESTORED: Record<RestoreNotice['files'][number]['change'], string> = { brought_back: 'เอากลับมา', changed_back: 'เปลี่ยนกลับ', deleted: 'ลบ' };
+
+/** What went to the session in front of the message: the files that the user has restored since the one before. */
+function Restored({ notice: { files, total }, agent }: { notice: RestoreNotice; agent: string }) {
+  return (
+    <details className="text-small text-muted">
+      <summary className="w-fit cursor-pointer py-1.5">
+        แจ้ง {agent}: ย้อน {total.toLocaleString('en-US')} ไฟล์
+      </summary>
+      <ul className="m-0 flex max-h-60 list-none flex-col gap-0.5 overflow-y-auto p-0 pb-1 pl-4">
+        {files.map(({ path, change }) => (
+          <li key={path}>
+            {RESTORED[change]} <code className="font-mono [overflow-wrap:anywhere]">{path}</code>
+          </li>
+        ))}
+        {total > files.length ? <li>และอีก {(total - files.length).toLocaleString('en-US')} ไฟล์</li> : null}
+      </ul>
+    </details>
+  );
+}
+
+const Entry = memo(function Entry({ item, name, agent }: { item: Other; name: string; agent: string }) {
   switch (item.kind) {
-    case 'message':
-      if (item.origin === 'harness') return <Note>{`${formatTime(item.at)} ${harnessText(item.text)}`}</Note>;
+    case 'message': {
+      const restored = item.restored ? <Restored notice={item.restored} agent={agent} /> : null;
+      if (item.origin === 'harness') {
+        const note = <Note>{`${formatTime(item.at)} ${harnessText(item.text)}`}</Note>;
+        return restored ? (
+          <div className="flex min-w-0 flex-col gap-1">
+            {note}
+            {restored}
+          </div>
+        ) : (
+          note
+        );
+      }
       return (
         <Said who={item.origin === 'plan' ? `prompt จากแผน v${item.planVersion}` : 'คุณ'} at={item.at}>
           <p className="m-0 text-body leading-[1.65] [overflow-wrap:anywhere] whitespace-pre-wrap">{item.text}</p>
+          {restored}
         </Said>
       );
+    }
     case 'text':
       return (
         <Said who={name} at={item.at}>

@@ -443,6 +443,31 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - ผลมาจากการดูไฟล์จริงอีกครั้งหลังเขียน ไม่ใช่จากที่ git บอก มีเวลา 5 นาที
 - **ไม่ให้กู้คืนระหว่างที่ session ที่เขียนได้อยู่กลาง turn ใน workspace นั้น** ไม่ว่าของงานไหน (409 `workspace_busy`) turn ที่เริ่มระหว่างกู้คืนรอจนเสร็จ เพราะ snapshot ของมันต่อคิวอยู่
 
+**แจ้ง session หลังย้อนไฟล์** (ตัดสินใจ 2026-12-19 หลัง user ลองจริง: `coder` ยังเชื่อว่าไฟล์เป็นอย่างที่ตัวเองทิ้งไว้)
+
+- ทุก session บน workspace นั้น ไม่ว่าของงานไหนและเขียนได้หรือไม่ ได้แจ้งเตือนพร้อม**ข้อความถัดไป**ของตัวเอง ไม่มี turn ที่เริ่มเพื่อแจ้งอย่างเดียว การย้อนการย้อนก็นับ session ของงานที่กด Done แล้วจึงได้ก็ต่อเมื่อ user คุยต่อ
+- ใส่ที่เดียวที่ทุกข้อความถึง session ผ่าน (`#compose()` ใน `SessionManager` หลัง snapshot ของ turn และก่อน `session.send`): ข้อความแรก, ข้อความของ user, Resume, การ์ด budget และการทำต่อหลัง limit reset ข้อความจาก mailbox และ report ของ worker จึงได้ด้วยโดยไม่ต้องทำอะไรเพิ่ม เหมือนกันทั้ง Claude และ Ollama
+- เป็น block ภาษาอังกฤษก่อนข้อความ:
+
+```text
+<files_restored snapshot="before turn 4">
+The user restored these files to how they were before turn 4. This was the user's choice: treat the files as they are now, read them again before you rely on or edit them, and do not redo the undone changes unless the user asks.
+- brought back: src/a.ts
+- changed back: src/b.ts
+- deleted: src/new.ts
+</files_restored>
+```
+
+- **รายการมาจากไฟล์จริง**: runner เทียบ snapshot ที่เก็บก่อนกู้คืนกับไฟล์หลังกู้คืน แล้วตอบ path พร้อมเนื้อหาก่อนและหลัง (mode กับ blob id ของ git) ไฟล์ที่กู้คืนไม่สำเร็จจึงไม่อยู่ในรายการ และไฟล์ที่หายไปเพราะขวางที่ของไฟล์ที่กลับมาก็อยู่ด้วย
+- **หลายครั้งก่อนข้อความถัดไป** รวมเป็นผลสุทธิต่อไฟล์: เทียบเนื้อหาก่อนครั้งแรกกับหลังครั้งสุดท้าย ไฟล์ที่กลับมาเหมือนเดิมไม่อยู่ในรายการ ถ้าไม่เหลือไฟล์เลยก็ไม่แจ้ง เมื่อไฟล์ที่เหลือมาจากหลายจุด `snapshot` มีทุกจุด คั่นด้วย comma และประโยคแรกเขียนว่า "at several earlier points"
+- **ชื่อของจุด** ตามคนที่อ่าน: turn ของตัวเองคือ `before turn 4`, ของ session อื่นในงานเดียวกันคือ `before turn 4 of w1`, ของงานอื่นคือ `before turn 4 of a session of another task` และจุดที่การย้อนครั้งก่อนเก็บไว้คือ `before an earlier restore` เลข turn นับจาก `system/init` ของ session นั้นก่อนเวลาของ snapshot
+- ไม่เกิน **50 path** แล้วตามด้วย `- and N more` ชื่อไฟล์เป็นของที่ agent ตั้งได้ ตัวอักษรควบคุม (เช่น ขึ้นบรรทัดใหม่) จึงเขียนเป็น `\u000a` และ tag ใน path ถูก escape เหมือน data block ของ Planner ชื่อไฟล์จึงปิด block หรือเพิ่มบรรทัดไม่ได้
+- **เก็บและส่งครั้งเดียว**: การย้อนแต่ละครั้งเป็นแถวใน `restores` และ `sessions.restores_seen` คือแถวสุดท้ายที่ session นั้นรู้แล้ว ซึ่งเลื่อนเมื่อ runner รับข้อความแล้วเท่านั้น ข้อความที่ส่งไม่สำเร็จจึงไม่ทำให้แจ้งเตือนหาย และ app restart หรือ session ที่ปิดเพราะว่างก็ไม่ทำให้หาย session ใหม่ไม่ได้แจ้งเรื่องที่เกิดก่อนมันเริ่ม ข้อความที่ส่งระหว่างกู้คืนรอจนกู้คืนเสร็จ
+- **ใน transcript**: แจ้งเตือนอยู่ใน `restored` ของ event `harness.message` และแสดงเป็นบรรทัดเล็กใต้ข้อความนั้น เช่น "แจ้ง coder: ย้อน 3 ไฟล์" กดแล้วเห็นรายการเดียวกับที่ session ได้
+- **CLI บอกเองบางส่วน** (วัด 2026-12-19 กับ CLI จริง, SDK 0.3.337): ใน process เดิม ไฟล์ที่ session แก้ด้วย `Edit` แล้วเปลี่ยนบนดิสก์มากับข้อความถัดไปเป็น "Note: … changed on disk since you last read it … take it as the current state rather than reverting it" แต่ไม่บอกเรื่องไฟล์ที่แค่อ่าน, ไฟล์ที่ถูกลบ และไฟล์ที่ Bash แก้ และหลังปิดแล้ว resume ไม่บอกอะไรเลย แจ้งเตือนของ harness จึงจำเป็น และทั้งสองไม่ขัดกัน
+- **ไม่แจ้ง**: Planner (ไม่ใช่ session ในตาราง `sessions` และ file tree ของมันมาจากตอนสร้างงานอยู่แล้ว) และการกู้คืนที่จบด้วย error เช่น runner หลุดกลางทางหรือเกิน 5 นาที เพราะ app ไม่รู้ว่าเขียนไฟล์ไหนไปแล้ว หน้าจอบอก user ว่าไม่สำเร็จ
+- ข้อความที่เป็นคำสั่งของ Claude Code เช่น `/compact` ไม่ทำงานเป็นคำสั่งเมื่อมี block อยู่ข้างหน้า ส่งซ้ำได้ในข้อความถัดไป
+
 **ไม่ครอบ**
 
 - ไฟล์ที่ถูก ignore เช่น `.env` และไฟล์ที่ git ของ workspace track แต่ `.gitignore` ignore
@@ -808,9 +833,10 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `tasks` | id, title, request (ข้อความที่ user พิมพ์ตอน New task แสดงเป็นคำขอแบบย่อในหัวงาน และใช้ได้แม้ข้าม Planner), workspace\_id, status (planning/running/waiting/idle/done/cancelled), budget\_cap\_usd, planner\_effort (xhigh/high), planner\_model, planner\_sdk\_session\_id (resume ร่างถัดไป ดู "Planner"), planner\_token\_hash (unique, ดู "อายุของ token"), planner\_status (drafting/ready/stopped/failed ว่าง = ข้าม Planner), planner\_error\_json (PlannerError: code, message, resetsAt, reason), planner\_finished\_at, created\_at |
 | `planner_turns` | id, task\_id, role (user/assistant), content (ทุกข้อความที่ส่งถึง Planner และทุกแผนที่ได้กลับ), plan\_id, created\_at |
 | `plans` | id, task\_id, version, json, edited\_json (การแก้ในการ์ด เก็บระหว่างแก้ ดู "Plan card"), auto\_accept\_json (key ของ session ที่จะเริ่มแบบอนุมัติอัตโนมัติ ว่าง = ไม่มี), status (proposed/approved/superseded/cancelled), created\_at |
-| `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama/mock: mock ใช้ใน test เท่านั้น), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash (ของ Gateway ล้างเมื่อ process จบ ดู "อายุของ token"), config\_json (SessionConfig ตอนเริ่ม ไม่มี env และ token เก็บ MCP server แค่ชื่อ), auto\_accept (ดู "อนุมัติอัตโนมัติ" ค่าเริ่มต้นปิด), created\_at |
+| `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama/mock: mock ใช้ใน test เท่านั้น), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash (ของ Gateway ล้างเมื่อ process จบ ดู "อายุของ token"), config\_json (SessionConfig ตอนเริ่ม ไม่มี env และ token เก็บ MCP server แค่ชื่อ), auto\_accept (ดู "อนุมัติอัตโนมัติ" ค่าเริ่มต้นปิด), restores\_seen (แถวสุดท้ายของ `restores` ที่ session รู้แล้ว), created\_at |
 | `events` | id, session\_id, seq, type, payload\_json, created\_at (SDK message ที่ normalize แล้ว ไม่เก็บ delta และไม่เก็บ `system/thinking_tokens` ซึ่งเป็นตัวนับระหว่างคิดที่ไม่มีใครอ่าน แถวเก่ายังอยู่ ผลลัพธ์ของ tool ตัดที่ 32 KB `tool_use_result` ที่ใหญ่กว่านั้นไม่เก็บ ยกเว้นของการแก้ไฟล์ที่ตัดเนื้อหาทั้งไฟล์ออกแล้วเหลือ patch ไม่เกิน 32 KB) |
 | `mailbox` | id, task\_id, from\_session, to\_session, type (brief/instruction/report/question/answer/approval\_result), body\_json, created\_at, delivered\_at |
+| `restores` | id (เลขเพิ่มขึ้น), workspace\_id, session\_id และ turn (turn ที่ snapshot เก็บไว้ก่อน ว่าง = snapshot ที่การย้อนครั้งก่อนเก็บ หรือไม่รู้ turn), files\_json (path, เนื้อหาก่อนและหลัง), created\_at ดู "แจ้ง session หลังย้อนไฟล์" |
 | `approvals` | id, session\_id, kind (tool/question/plan\_delta/budget), request\_json, decision\_json, created\_at, decided\_at |
 | `permission_rules` | id, agent, rule, decision (allow/deny), created\_at |
 | `usage` | id, task\_id, session\_id (ว่าง = Planner, local job หรือการเช็ค limit), kind (session / planner / local\_job / limits\_check: ใครทำ call นี้ เพราะ session\_id ที่ว่างอย่างเดียวบอกไม่ได้ ตัวเลขของ Planner นับเฉพาะ `planner` migration 0003 เติมแถวเก่า: ไม่มี session แต่มี task เป็น `planner` ไม่มีทั้งคู่เป็น `limits_check`), source (gateway = Gateway นับเอง / sdk = จาก message ของ Agent SDK), provider, model, input, cache\_write\_5m, cache\_write\_1h, cache\_read, output, web\_searches, cost\_usd (โหมด subscription = ราคาเทียบ API), created\_at |
@@ -818,7 +844,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `workspaces` | id, name, summary, tree\_hash, updated\_at |
 | `settings` | key, value\_json |
 
-ใช้ Drizzle migrations ตั้งแต่ P0 และรันอัตโนมัติตอน start ส่วน migration 0001 (P1) เพิ่ม `sessions.config_json` และ `usage.source` 0002 (P2) เพิ่ม field ของ Planner ใน `tasks` 0003 (P2) เพิ่ม `usage.kind` 0004 (P2) เพิ่ม `tasks.planner_finished_at` และ 0005 (P2) เพิ่ม `sessions.auto_accept` กับ `plans.auto_accept_json`
+ใช้ Drizzle migrations ตั้งแต่ P0 และรันอัตโนมัติตอน start ส่วน migration 0001 (P1) เพิ่ม `sessions.config_json` และ `usage.source` 0002 (P2) เพิ่ม field ของ Planner ใน `tasks` 0003 (P2) เพิ่ม `usage.kind` 0004 (P2) เพิ่ม `tasks.planner_finished_at` 0005 (P2) เพิ่ม `sessions.auto_accept` กับ `plans.auto_accept_json` และ 0006 (P3) เพิ่ม `restores` กับ `sessions.restores_seen`
 
 ### Browser ↔ app
 
@@ -859,7 +885,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 
 | ทิศทาง | Method |
 | --- | --- |
-| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `snapshot.take(workspace, sessionId)`, `snapshot.list(workspace)`, `snapshot.compare(workspace, id)` และ `snapshot.restore(workspace, id, paths)` (ดู "ย้อนไฟล์ (undo)"), `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
+| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `snapshot.take(workspace, sessionId)`, `snapshot.list(workspace)`, `snapshot.compare(workspace, id)` และ `snapshot.restore(workspace, id, paths)` (ตอบด้วยว่า snapshot เป็นของ session ไหน และแต่ละไฟล์ก่อนกับหลัง ดู "ย้อนไฟล์ (undo)"), `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
 | runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir, sessionsDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ |
 | runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath, suppressAlwaysAllowRule, defaultToNo ให้การ์ด), `harness.call(id, tool, args)` จาก harness tools |
 

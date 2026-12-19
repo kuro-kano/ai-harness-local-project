@@ -22,6 +22,7 @@ import { ModelsService } from './services/models.ts';
 import { OllamaClient } from './services/ollama.ts';
 import { PermissionRulesService } from './services/permission-rules.ts';
 import { PlanLimitsService } from './services/plan-limits.ts';
+import { RestoresService } from './services/restores.ts';
 import { RunnerHub } from './services/runner-hub.ts';
 import { SessionEventsService } from './services/session-events.ts';
 import { SessionStatusService } from './services/session-status.ts';
@@ -83,6 +84,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
   const health = new HealthService({ config, settings, runner, ollama, fetch: options.fetch });
   const workspaces = new WorkspacesService(db, runner);
   const budget = new BudgetService({ db, settings, usage, approvals, status, events });
+  const restores = new RestoresService(db);
   const sessions = new SessionManager({
     config,
     db,
@@ -103,9 +105,10 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     health,
     usage,
     planLimits,
+    restores,
     limitResumeDelayMs: options.limitResumeDelayMs,
   });
-  const undo = new UndoService({ db, runner, sessions });
+  const undo = new UndoService({ db, runner, sessions, restores });
   const tasks = new TasksService({ db, approvals, events: sessionEvents, agents, models });
   const planner = new PlannerService({
     config,

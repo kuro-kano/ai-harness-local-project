@@ -15,7 +15,7 @@ import { Plan, PlanValidationContext } from './plan.ts';
 import { PlannerError, PlannerState } from './planner.ts';
 import { WorkspaceScanResult } from './rpc/methods.ts';
 import { SettingsSchema } from './settings.ts';
-import { RestorePaths, RestoreResult, SnapshotChanges, SnapshotInfo } from './snapshots.ts';
+import { RestoreNotice, RestorePaths, RestoreResult, SnapshotChanges, SnapshotInfo } from './snapshots.ts';
 import { WorkspaceName } from './workspace.ts';
 
 /** Request and response bodies of the browser ↔ app REST API. Times are epoch milliseconds. */
@@ -78,7 +78,7 @@ export type SnapshotChangesResponse = z.infer<typeof SnapshotChangesResponse>;
 /** POST /api/workspaces/:name/snapshots/:id/restore. 409 while a session that can write is at work there. */
 export const RestoreRequest = z.strictObject({ paths: RestorePaths });
 export type RestoreRequest = z.infer<typeof RestoreRequest>;
-export const RestoreResponse = RestoreResult;
+export const RestoreResponse = RestoreResult.pick({ restored: true, failed: true, savedAs: true });
 export type RestoreResponse = z.infer<typeof RestoreResponse>;
 
 // --- approvals ----------------------------------------------------------
@@ -315,14 +315,19 @@ export const HARNESS_EVENT = {
   /** A turn began without a snapshot of the workspace. */
   snapshotFailed: 'harness.snapshot_failed',
 } as const;
+const MessageBody = z.object({
+  text: z.string(),
+  /** The notice that went to the session in front of the text (DESIGN.md "ย้อนไฟล์ (undo)"). */
+  restored: RestoreNotice.optional(),
+});
 /**
  * `plan`: the approved prompt of plan v`planVersion`, main's first message. It counts as the
  * user's, so Resume after a failed start sends it again.
  */
 export const HarnessMessageEvent = z.discriminatedUnion('origin', [
-  z.object({ origin: z.literal('user'), text: z.string() }),
-  z.object({ origin: z.literal('harness'), text: z.string() }),
-  z.object({ origin: z.literal('plan'), text: z.string(), planVersion: z.number().int().positive() }),
+  MessageBody.extend({ origin: z.literal('user') }),
+  MessageBody.extend({ origin: z.literal('harness') }),
+  MessageBody.extend({ origin: z.literal('plan'), planVersion: z.number().int().positive() }),
 ]);
 export type HarnessMessageEvent = z.infer<typeof HarnessMessageEvent>;
 export const HarnessNotRunEvent = z.object({ toolUseId: z.string(), toolName: z.string() });

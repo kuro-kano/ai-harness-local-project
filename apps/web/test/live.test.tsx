@@ -59,6 +59,24 @@ describe('live transcript', () => {
     expect(transcript.queryByText('คุณ')).not.toBeInTheDocument();
   });
 
+  it('shows under a message which restored files the session was told of, and the list on demand', async () => {
+    const files = [{ path: 'src/a.ts', change: 'brought_back' }, { path: 'src/b.ts', change: 'changed_back' }, { path: 'src/new.ts', change: 'deleted' }];
+    const { transcript, user } = await openTask([
+      event(1, 'harness.message', { text: 'and the docs', origin: 'user', restored: { from: ['before turn 4'], files, total: 3 } }),
+      event(2, 'harness.message', { text: 'The session was interrupted. Continue where you left off.', origin: 'harness', restored: { from: ['before turn 4'], files: files.slice(2), total: 1200 } }),
+    ]);
+    const line = await transcript.findByText('แจ้ง coder: ย้อน 3 ไฟล์');
+    expect(transcript.getByText('and the docs').nextElementSibling).toBe(line.closest('details'));
+    expect(transcript.getByText('src/a.ts')).not.toBeVisible();
+    await user.click(line);
+    expect(transcript.getByText('src/a.ts')).toBeVisible();
+    expect(within(line.closest('details')!).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['เอากลับมา src/a.ts', 'เปลี่ยนกลับ src/b.ts', 'ลบ src/new.ts']);
+    // Under a message of the harness too, and the files past the limit are a number.
+    const second = transcript.getByText('แจ้ง coder: ย้อน 1,200 ไฟล์');
+    await user.click(second);
+    expect(within(second.closest('details')!).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['ลบ src/new.ts', 'และอีก 1,199 ไฟล์']);
+  });
+
   it.each([
     ['drafting', 'กำลังร่างแผน', 'run'],
     ['waiting', 'รอคุณยืนยัน', 'need'],

@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { z } from 'zod';
 import type { Logger } from 'pino';
 import { RPC_ERROR, RpcError, SNAPSHOTS_KEPT, SNAPSHOT_MAX_CHANGES, SNAPSHOT_MAX_FILE_BYTES, SnapshotInfo, firstSkipped } from '@harness/shared';
-import type { FileChange, RestoreProblem, RestoreResult, SkippedFile, SnapshotChanges } from '@harness/shared';
+import type { FileChange, RestoreProblem, RestoreResult, SkippedFile, SnapshotChanges, WrittenFile } from '@harness/shared';
 import { SNAPSHOTS_FOLDER } from '@harness/shared/session-files';
 import { prepareRepo, snapshotGit } from './snapshot-git.ts';
 import type { SnapshotRepo } from './snapshot-git.ts';
@@ -106,9 +106,17 @@ export class SnapshotService {
         }
         if (back.length > 0) await checkOut(repo, snapshot.tree, back, signal);
         // What git says it wrote is not looked at, but the files themselves.
-        const after = await changesSince(repo, snapshot, await this.#capture(repo, old, signal), signal);
-        for (const file of wanted) if (after.has(file) && !failed.has(file)) failed.set(file, 'failed');
-        return { restored: wanted.length - failed.size, failed: [...failed].map(([file, reason]) => ({ path: file, reason })), savedAs };
+        const after = await this.#capture(repo, old, signal);
+        const left = await changesSince(repo, snapshot, after, signal);
+        for (const file of wanted) if (left.has(file) && !failed.has(file)) failed.set(file, 'failed');
+        return {
+          restored: wanted.length - failed.size,
+          failed: [...failed].map(([file, reason]) => ({ path: file, reason })),
+          savedAs,
+          sessionId: snapshot.sessionId,
+          takenAt: snapshot.takenAt,
+          written: await writtenSince(repo, now, after, signal),
+        };
       }, RESTORE_LIMIT_MS);
     });
   }
@@ -254,10 +262,26 @@ async function find(repo: SnapshotRepo, id: string, signal: AbortSignal): Promis
 
 const filesOf = async (repo: SnapshotRepo, tree: string, signal: AbortSignal) => namesIn(await snapshotGit(repo, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree], { signal })).names;
 
-/** By comparing two trees that git holds: no file of the workspace is read, and no diff program has a say. */
+/** Compares two trees that git holds: no file of the workspace is read, and no diff program has a say. Two fields per file, the second its path. */
+async function diffTrees(repo: SnapshotRepo, format: '--name-status' | '--raw', from: string, to: string, signal: AbortSignal): Promise<string[]> {
+  const options = ['-r', '-z', '--no-abbrev', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all'];
+  return namesIn(await snapshotGit(repo, ['diff-tree', format, ...options, from, to], { signal })).names;
+}
+
+async function writtenSince(repo: SnapshotRepo, before: Captured, after: Captured, signal: AbortSignal): Promise<WrittenFile[]> {
+  const fields = await diffTrees(repo, '--raw', before.tree, after.tree, signal);
+  const written: WrittenFile[] = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    // ":100644 100644 <blob> <blob> M", with mode 000000 where there is no file.
+    const [oldMode, newMode, oldBlob, newBlob] = fields[i]!.slice(1).split(' ');
+    const content = (mode?: string, blob?: string) => (mode === '000000' ? null : `${mode} ${blob}`);
+    written.push({ path: fields[i + 1]!, before: content(oldMode, oldBlob), after: content(newMode, newBlob) });
+  }
+  return written;
+}
+
 async function changesSince(repo: SnapshotRepo, snapshot: Stored, now: Captured, signal: AbortSignal): Promise<Map<string, FileChange>> {
-  const options = ['-r', '-z', '--name-status', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all'];
-  const fields = namesIn(await snapshotGit(repo, ['diff-tree', ...options, snapshot.tree, now.tree], { signal })).names;
+  const fields = await diffTrees(repo, '--name-status', snapshot.tree, now.tree, signal);
   // Still there, but not in git: it was skipped.
   const skipped = new Set(now.skipped.map((file) => file.path));
   const changes = new Map<string, FileChange>();

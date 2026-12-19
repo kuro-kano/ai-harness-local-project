@@ -76,6 +76,9 @@ describe('harness.message', () => {
     expect(HarnessMessageEvent.safeParse({ origin: 'plan', text: 'Do it.' }).success).toBe(false);
     expect(HarnessMessageEvent.parse({ origin: 'user', text: 'hi' })).toEqual({ origin: 'user', text: 'hi' });
     expect(HarnessMessageEvent.safeParse({ origin: 'agent', text: 'hi' }).success).toBe(false);
+    const restored = { from: ['before turn 4'], files: [{ path: 'a.ts', change: 'deleted' }], total: 1 };
+    for (const origin of ['user', 'harness'] as const) expect(HarnessMessageEvent.parse({ origin, text: 'hi', restored })).toEqual({ origin, text: 'hi', restored });
+    expect(HarnessMessageEvent.safeParse({ origin: 'user', text: 'hi', restored: { ...restored, files: [] } }).success).toBe(false);
   });
 });
 

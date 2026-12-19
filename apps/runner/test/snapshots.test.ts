@@ -79,7 +79,7 @@ describe('a snapshot and what changed since', () => {
     });
 
     // Only what is asked for.
-    expect(await restore(id, 'src/a.ts')).toEqual({ restored: 1, failed: [], savedAs: expect.any(String) });
+    expect(await restore(id, 'src/a.ts')).toMatchObject({ restored: 1, failed: [], savedAs: expect.any(String) });
     expect([read('src/a.ts'), read('src/b.ts'), read('new/deep/c.ts')]).toEqual(['one', 'two', 'new']);
     expect(await restore(id, 'src/b.ts', 'new/deep/c.ts', 'README.md', '../../../etc/passwd')).toMatchObject({ restored: 2, failed: [] });
     expect(read('src/b.ts')).toBe('one');
@@ -274,6 +274,48 @@ describe('which files', () => {
     // With the file that stands in the way along, the folder goes.
     expect(await restore(id, 'tools', 'tools/deep/t.ts')).toMatchObject({ restored: 2, failed: [] });
     expect(read('tools')).toBe('a file');
+  });
+});
+
+describe('what a restore wrote', () => {
+  /** Git's own names for the content, worked out by plain git. */
+  const blob = async (content: string, mode = '100644') => `${mode} ${execFileSync('git', ['hash-object', '--stdin'], { input: content, encoding: 'utf8' }).trim()}`;
+
+  it('names every file it changed, with the content before and after, and whose turn the snapshot came before', async () => {
+    for (const file of ['deleted.ts', 'changed.ts', 'same.ts', 'left.ts']) put(file, `${file} one`);
+    const id = await take();
+    gone('deleted.ts');
+    put('changed.ts', 'two');
+    put('left.ts', 'two');
+    put('src/added.ts', 'new');
+    const result = await service.restore('demo', id, ['deleted.ts', 'changed.ts', 'src/added.ts', 'same.ts', 'nowhere.ts']);
+    expect(result).toMatchObject({ restored: 3, sessionId: ME, takenAt: Number(id) });
+    expect(result.written).toEqual([
+      { path: 'changed.ts', before: await blob('two'), after: await blob('changed.ts one') },
+      { path: 'deleted.ts', before: null, after: await blob('deleted.ts one') },
+      { path: 'src/added.ts', before: await blob('new'), after: null },
+    ]);
+    // Undone again, it is the other way round, and no turn came after that snapshot.
+    const undone = await service.restore('demo', result.savedAs, ['deleted.ts', 'changed.ts', 'src/added.ts']);
+    expect(undone.sessionId).toBeNull();
+    expect(undone.written).toEqual(result.written.map(({ path: file, before, after }) => ({ path: file, before: after, after: before })));
+  });
+
+  it('leaves out what it could not restore, and names what it took away to make room', async () => {
+    put('a/b.ts', 'one');
+    put('c', 'one');
+    const id = await take();
+    // A file stands where the folder was, and a folder with a file that is not saved where the file was.
+    gone('a');
+    put('a', 'in the way');
+    gone('c');
+    put('c/node_modules/x', 'x');
+    const result = await service.restore('demo', id, ['a/b.ts', 'c']);
+    expect(result).toMatchObject({ restored: 1, failed: [{ path: 'c', reason: 'folder' }] });
+    expect(result.written).toEqual([
+      { path: 'a', before: await blob('in the way'), after: null },
+      { path: 'a/b.ts', before: null, after: await blob('one') },
+    ]);
   });
 });
 

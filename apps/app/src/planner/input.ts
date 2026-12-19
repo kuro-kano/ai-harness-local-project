@@ -1,5 +1,6 @@
 import { FIXED_SETTINGS } from '@harness/shared';
 import type { AgentFrontmatter, ModelEntry, PlanAnswers, PlanChange } from '@harness/shared';
+import { dataBlock, visible } from '../data-block.ts';
 import { sessionTools } from '../sessions/config-builder.ts';
 
 /**
@@ -15,20 +16,7 @@ import { sessionTools } from '../sessions/config-builder.ts';
 /** At most this many paths of the workspace go into the first message, the shallowest first. */
 export const TREE_MAX_PATHS = 300;
 
-const DATA_TAGS = ['workspace_files', 'task_request', 'edited_text', 'plan_answer'] as const;
-type DataTag = (typeof DATA_TAGS)[number];
-const TAG_IN_CONTENT = new RegExp(`<(/?)(${DATA_TAGS.join('|')})`, 'giu');
-
-/** Content between two tags. A tag of any data block inside it is escaped, so it cannot end the block early. */
-function dataBlock(tag: DataTag, content: string, attributes = ''): string {
-  return `<${tag}${attributes}>\n${content.replace(TAG_IN_CONTENT, '&lt;$1$2')}\n</${tag}>`;
-}
-
 const byCharacters = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-// A file name may hold a newline or other control characters: each path stays on its own line.
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu;
-const visible = (text: string) => text.replace(CONTROL, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 const oneLine = (text: string) => text.trim().replace(/\s+/gu, ' ');
 const indented = (text: string) => text.trim().replace(/\r?\n/gu, '\n  ');
 

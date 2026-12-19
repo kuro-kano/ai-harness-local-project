@@ -5,6 +5,7 @@ import type { Db } from '../db/client.ts';
 import { sessions, tasks, workspaces } from '../db/schema.ts';
 import { HttpError } from '../http-error.ts';
 import type { SessionManager } from '../sessions/manager.ts';
+import type { RestoresService } from './restores.ts';
 import type { RunnerHub } from './runner-hub.ts';
 import { runnerError } from './workspaces.ts';
 
@@ -22,11 +23,13 @@ export class UndoService {
   readonly #db: Db;
   readonly #runner: Pick<RunnerHub, 'request'>;
   readonly #sessions: Pick<SessionManager, 'writersIn'>;
+  readonly #restores: Pick<RestoresService, 'run'>;
 
-  constructor(deps: { db: Db; runner: Pick<RunnerHub, 'request'>; sessions: Pick<SessionManager, 'writersIn'> }) {
+  constructor(deps: { db: Db; runner: Pick<RunnerHub, 'request'>; sessions: Pick<SessionManager, 'writersIn'>; restores: Pick<RestoresService, 'run'> }) {
     this.#db = deps.db;
     this.#runner = deps.runner;
     this.#sessions = deps.sessions;
+    this.#restores = deps.restores;
   }
 
   async list(name: string): Promise<SnapshotsResponse> {
@@ -52,14 +55,17 @@ export class UndoService {
   /**
    * Not while a session is in a turn that can write: it would work on files that change under it. A
    * turn that begins during the restore waits for it, because its snapshot is behind it in the
-   * runner's line.
+   * runner's line. The sessions of the workspace hear of it with their next message.
    */
   async restore(name: string, id: string, paths: string[]): Promise<RestoreResponse> {
-    const [writer] = this.#sessions.writersIn(this.#workspaceId(name));
+    const workspaceId = this.#workspaceId(name);
+    const [writer] = this.#sessions.writersIn(workspaceId);
     if (writer) throw new HttpError(409, 'workspace_busy', `The session ${writer.key ?? writer.id} is at work in workspaces/${name}. Stop it, or wait until it is done.`);
-    return this.#runner.request('snapshot.restore', { workspace: name, id, paths }, { timeoutMs: RESTORE_TIMEOUT_MS }).catch((error: unknown) => {
+    const restore = () => this.#runner.request('snapshot.restore', { workspace: name, id, paths }, { timeoutMs: RESTORE_TIMEOUT_MS });
+    const { restored, failed, savedAs } = await this.#restores.run(workspaceId, restore).catch((error: unknown) => {
       throw toHttpError(error, 'snapshot_not_found');
     });
+    return { restored, failed, savedAs };
   }
 
   #workspaceId(name: string): string {

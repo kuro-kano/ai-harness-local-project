@@ -40,6 +40,11 @@ export class SessionEventsService {
     this.#hub.broadcast({ type: 'session.event', sessionId: event.sessionId, seq: event.seq, eventType: event.type, payload: event.payload });
   }
 
+  /** Changes an event that is stored already. The browser sees it when the event is announced or read again. */
+  amend(sessionId: string, seq: number, payload: unknown): void {
+    this.#db.update(events).set({ payloadJson: payload }).where(and(eq(events.sessionId, sessionId), eq(events.seq, seq))).run();
+  }
+
   /** Takes back an event that was never announced. */
   remove(event: StoredEvent): void {
     this.#db.delete(events).where(eq(events.id, event.id)).run();

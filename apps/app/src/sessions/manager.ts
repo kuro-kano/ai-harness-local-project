@@ -55,8 +55,10 @@ import type { McpService } from '../services/mcp.ts';
 import type { ModelsService } from '../services/models.ts';
 import type { PermissionRulesService } from '../services/permission-rules.ts';
 import type { PlanLimitsService } from '../services/plan-limits.ts';
+import { withNotice } from '../services/restores.ts';
+import type { RestoresService } from '../services/restores.ts';
 import type { RunnerHub, SessionTraffic } from '../services/runner-hub.ts';
-import type { SessionEventsService } from '../services/session-events.ts';
+import type { SessionEventsService, StoredEvent } from '../services/session-events.ts';
 import type { SessionStatusService } from '../services/session-status.ts';
 import type { SettingsService } from '../services/settings.ts';
 import type { UsageService } from '../services/usage.ts';
@@ -118,6 +120,7 @@ export type SessionManagerDeps = {
   health: Pick<HealthService, 'reportSession' | 'reportTools'>;
   usage: Pick<UsageService, 'record'>;
   planLimits: Pick<PlanLimitsService, 'record'>;
+  restores: Pick<RestoresService, 'since'>;
   /** How long after a limit's reset a session continues by itself. */
   limitResumeDelayMs?: number;
 };
@@ -235,7 +238,7 @@ export class SessionManager implements SessionTraffic {
     const autoAccept = start.autoAccept === true && provider === 'anthropic';
     const prepared = this.#prepare({ id: sessionId, agent: start.agent.name, provider, sdkSessionId: null, configJson: snapshot, autoAccept });
 
-    db.transaction(() => {
+    const first = db.transaction(() => {
       start.write();
       db.insert(sessions)
         .values({
@@ -253,9 +256,10 @@ export class SessionManager implements SessionTraffic {
           configJson: prepared.snapshot,
         })
         .run();
-      events.store(sessionId, HARNESS_EVENT.message, start.message);
+      const stored = events.store(sessionId, HARNESS_EVENT.message, start.message);
       if (autoAccept) events.store(sessionId, HARNESS_EVENT.autoAccept, { enabled: true, refused: null } satisfies HarnessAutoAcceptEvent);
       this.#starting.add(sessionId);
+      return stored;
     });
     hub.broadcast({ type: 'task.updated', taskId: start.taskId });
 
@@ -263,7 +267,9 @@ export class SessionManager implements SessionTraffic {
       try {
         await this.#start(sessionId, prepared);
         const missing = await this.#snapshot(sessionId);
-        await this.#deps.runner.request('session.send', { id: sessionId, message: start.message.text });
+        const { text, told } = await this.#compose(sessionId, first, false);
+        await this.#deps.runner.request('session.send', { id: sessionId, message: text });
+        told();
         if (missing) events.add(sessionId, HARNESS_EVENT.snapshotFailed, missing);
       } catch (error) {
         // The task exists by now, so it shows the reason and offers Resume.
@@ -700,8 +706,6 @@ export class SessionManager implements SessionTraffic {
       if (!live || this.#mustReopen(row, live)) await this.#open(id);
       // Nothing of the conversation exists before the first init, so it starts from the beginning.
       const begun = row.sdkSessionId !== null || (live !== undefined && this.#inTurn(row));
-      const text = message && begun ? message.text : this.#userMessages(id);
-
       // A message during a turn joins it, and the snapshot from its start still holds.
       const turnBegins = !this.#inTurn(this.#row(id));
       beforeSend();
@@ -711,6 +715,7 @@ export class SessionManager implements SessionTraffic {
       let missing: HarnessSnapshotFailedEvent | null = null;
       try {
         if (turnBegins) missing = await this.#snapshot(id);
+        const { text, told } = await this.#compose(id, stored, begun);
         await runner.request('session.send', { id, message: text }).catch(async (error: unknown) => {
           if (!isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE)) throw error;
           // It closed a moment ago (idle timeout).
@@ -719,6 +724,7 @@ export class SessionManager implements SessionTraffic {
           working();
           await runner.request('session.send', { id, message: text });
         });
+        told();
       } catch (error) {
         status.set(id, before === 'waiting' && approvals.pendingForSession(id).length === 0 ? 'interrupted' : before);
         throw error;
@@ -729,6 +735,25 @@ export class SessionManager implements SessionTraffic {
       if (stored) events.remove(stored);
       throw toHttpError(error);
     }
+  }
+
+  /**
+   * The text of a message as it goes to the session. Every message passes here right before it is
+   * sent, whoever it is from, so this is also where the session learns what the user has restored
+   * since its last one (DESIGN.md "แจ้ง session หลังย้อนไฟล์"). The notice is kept in the event of the
+   * message; without one (`stored` is null) in the newest, which is sent again. Call `told` once the
+   * message is out.
+   */
+  async #compose(id: string, stored: StoredEvent | null, begun: boolean): Promise<{ text: string; told: () => void }> {
+    const { events, restores } = this.#deps;
+    const { notice, told } = await restores.since(id, begun);
+    const event = stored ?? events.last(id, HARNESS_EVENT.message);
+    const { restored: before, ...message } = HarnessMessageEvent.parse(event?.payload);
+    if (event && (notice || before)) {
+      event.payload = { ...message, ...(notice && { restored: notice }) };
+      events.amend(id, event.seq, event.payload);
+    }
+    return { text: withNotice(stored && begun ? message.text : this.#userMessages(id), notice), told };
   }
 
   /**
