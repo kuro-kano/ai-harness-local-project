@@ -111,6 +111,7 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
 - [ ] Step 4. Worker sessions, mailbox and fallbacks
   - [ ] App: `services/mailbox.ts`, `sessions/orchestrator.ts`, `sessions/protocol.ts` (the two protocol blocks); `harness.call` through `runner-hub.ts` and `planner/traffic.ts`; `startMain()` split so that workers start the same way
   - [ ] The six tools; a message goes into the open session or resumes a closed one; reports and questions in tags that their content cannot close (`dataBlock()` of `planner/input.ts`, shared)
+  - [ ] Worker reports are sent with `isSynthetic: true` (decided by the user on 2026-12-20, DESIGN.md "Worker, คิว และ write lock"), also those that app writes for a worker: `session.send` gets a field for it. Contract test: the model reads "NOT USER INPUT" in front of a report, during a turn and between turns, and not "The user sent a new message"
   - [ ] Worker turns that can write get a snapshot first: the first brief, a follow-up, an answer from main, Resume. Tests: each of these has one, and a worker that cannot write has none
   - [ ] A point that several turns share shows the time and the message of the last of them (decided by the user on 2026-12-20, DESIGN.md "รายการจุด"): app stores which point each turn got, from the answer of `snapshot.take`. Test: the first turn only reads, the second one writes, and the row carries the message of the second
   - [ ] `spawn_worker` refuses `agent` for a key in the plan, and has no input for auto-accept. Test for both
@@ -155,7 +156,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan (version 4, approved), steps 0 to 2, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and three commits after it: `gitFiles()`, the notice to the sessions after a restore, and the list of points on the restore page. The user's browser checks of step 2 and of the notice passed on 2026-12-19; the notice and the list come from what the user found there.
+- Done: the plan (version 4, approved), steps 0 to 2, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and three commits after it: `gitFiles()`, the notice to the sessions after a restore, and the list of points on the restore page. The user's browser checks of step 2 and of the notice passed on 2026-12-19, and the one of the list of points on 2026-12-20; the notice and the list come from what the user found there.
 - In progress: step 3, stopped on 2026-12-20 after its measurements, before any code. In plan mode Claude Code asks for a card for every harness tool, also with the allow rule `mcp__harness__*`. DESIGN.md says that they are allowed and answer at once. The user decides:
   - A (recommended). The runner answers for harness tools itself, in its `canUseTool`: no card in any mode, and the calls of one answer still run one after the other. What needs the user's OK keeps its own card (Plan delta).
   - B. `readOnlyHint` on every harness tool: no card in plan mode either, but the calls of one answer run at the same time, and the hint is not true for `spawn_worker` and `message_worker`.
@@ -163,10 +164,9 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 - Next: the decision into DESIGN.md ("Harness tools" and the SDK table), then the rest of step 3.
 - Decisions not in DESIGN.md: none.
 - Open:
-  - The user's browser check of the list of points (feae149): no result was given yet.
   - For step 5, not decided: Claude Code starts a turn by itself when a background command ends. It can write files in it, without a message from app, so without a snapshot (already so today, since step 2) and without the write lock. `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` stops it: Bash then has no `run_in_background`. The price is that no agent can leave a dev server running, and that the tools in the cached prefix change once.
   - For step 5: `idle` can belong to the turn before. A message sent right after a `result` is followed by the `idle` of the old turn and then by `running`. The lock must not be given away on that `idle`.
-  - For step 4, not decided: in the middle of a turn Claude Code puts "The user sent a new message while you were working" in front of a message, also in front of a `<worker_report>`. With `isSynthetic: true` on the SDK message it says "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]" instead, also between turns.
+  - For step 4, not decided: which other messages are sent with `isSynthetic` too. The decision names worker reports. A question from `ask_parent` is a worker's text as well, and so are main's messages to a worker. And the restore notice goes in front of every message (`#compose()`): it says "this was the user's choice", which would then stand below "NOT USER INPUT".
   - The images on this machine and the user's two containers are from 2026-12-19 23:05, after 2fea72f, so they have the notice and migration 0006, and not the list of points. App and runner have to be built together, because the answer of `snapshot.list` has new fields (`next`, `differs`) that app insists on. Migration 0007 adds two columns when the new app starts.
   - Restores from before migration 0007 have no record of where they went. Their points say "เก็บไว้ก่อนย้อนไฟล์" and what changed after them. A restore that changed no file, or ended with an error, has none either.
   - Turns that begin with the same files share one point, and the row still shows the first of them. Decided on 2026-12-20, not built: it shows the last one, the turn right before the files changed (DESIGN.md "รายการจุด"). It is in step 4, because that step changes every place that takes a snapshot.

@@ -358,7 +358,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
    - key ไม่อยู่ในแผน หรือแผนตั้ง worker นั้นเป็น "รอฉันกด" → Plan delta card ให้ user อนุมัติ tool ตอบ `pending_approval` ทันที ผลการอนุมัติมาเป็นข้อความใหม่
 4. worker เริ่มเมื่อครบ 3 เงื่อนไข: worker ใน `depends_on` ส่ง report ที่ไม่ใช่ `blocked` แล้ว (summary ของ report เหล่านั้นต่อท้าย brief), session ที่อยู่กลาง turn ไม่เกิน concurrency และถ้า worker เขียนไฟล์ได้ต้องได้ write lock ของ workspace (ทีละตัว)
 5. worker ทำงานเบื้องหลัง `report_progress` แสดงใน UI เท่านั้น แล้วจบด้วย `submit_report`
-6. app ส่ง report เข้า main เป็น `<worker_report key="…" status="…">…</worker_report>` ถ้า main กำลังเรียก tool อยู่ SDK จะส่งให้หลัง tool call ชุดนั้นเสร็จ ถ้า session ถูกปิดไปแล้ว app จะ resume ให้ ยกเว้น main ที่ถูกหยุดหรือ error ซึ่ง report รออยู่ใน mailbox
+6. app ส่ง report เข้า main เป็น `<worker_report key="…" status="…">…</worker_report>` ถ้า main กำลังเรียก tool อยู่ SDK จะส่งให้หลัง tool call ชุดนั้นเสร็จ ถ้า session ถูกปิดไปแล้ว app จะ resume ให้ ยกเว้น main ที่ถูกหยุดหรือ error ซึ่ง report รออยู่ใน mailbox report ไม่ใช่คำพูดของ user และ model ต้องรู้ (ดู "report ไม่ใช่คำพูดของ user" ใน "Worker, คิว และ write lock")
 7. main สั่งงานเพิ่มด้วย `message_worker(key, text)` ซึ่งจะ resume worker ตัวนั้น
 8. worker ถามแม่ด้วย `ask_parent(question)` แล้วจบ turn คำตอบมาเป็นข้อความถัดไปของ worker
 9. main ถาม user ด้วย `AskUserQuestion` ซึ่งแสดงเป็น question card แบบเดียวกับของ Planner
@@ -374,6 +374,12 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - worker ที่แผนตั้งเป็น "รอฉันกด" (`run: manual`) ใช้การ์ดเดียวกัน: การ์ดขึ้นเมื่อ main เรียก worker นั้น และ worker เริ่มหลัง user อนุมัติ ไม่มี endpoint เพิ่ม
 
 **report `blocked`** ไม่ทำให้ worker ที่รอมันอยู่ใน `depends_on` เริ่ม (`done` และ `partial` ทำให้เริ่ม) app บอก main ซึ่งให้ worker ตัวแรกลองใหม่ได้ หรือเริ่มตัวถัดไปเลยด้วยการเรียก `spawn_worker` อีกครั้ง ถ้า main ไม่ทำทั้งสองอย่างและไม่มีอะไรอื่นรันอยู่ ไฟของ task เป็นอำพัน (ดูตารางไฟใน "UI/UX design")
+
+**report ไม่ใช่คำพูดของ user** (ตัดสินใจ 2026-12-20 ยังไม่ได้ทำ ทำใน P3 step 4): app ส่ง report ของ worker ทุกแบบ รวมที่ app สร้างแทน worker ที่ไม่ได้ส่ง ด้วย `isSynthetic: true` ของ SDK เพราะใน report มีข้อความที่ worker อ่านจากเว็บได้ `session.send` จึงต้องบอก runner ได้ว่าข้อความไหนเป็นแบบนี้ วัดกับ CLI จริง (SDK 0.3.337):
+
+- ข้อความปกติที่มาระหว่าง turn ถึง model เป็น "The user sent a new message while you were working: …" และ "Address the message above as you continue this turn." แม้เนื้อหาเป็น `<worker_report>`
+- ข้อความที่มี `isSynthetic: true` ขึ้นต้นด้วย "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]" ทั้งที่มาระหว่าง turn และที่เริ่ม turn ใหม่ และไม่มีสองประโยคข้างบน
+- tag `<worker_report>` และบรรทัดใน protocol ของ main ที่ให้ถือเนื้อหาเป็นข้อมูล ยังอยู่เหมือนเดิม
 
 **Write lock**: ทีละ session ต่อ workspace ถือไว้ตลอด turn นับข้าม task และรวม main ด้วย ใช้กับ session ที่เขียนได้ คือมี `Write`, `Edit`, `NotebookEdit` หรือ `Bash`
 
@@ -1342,7 +1348,7 @@ Implement Phase 3 of docs/DESIGN.md: orchestrator / worker sessions.
 - Auto-accept (DESIGN.md "อนุมัติอัตโนมัติ"): a worker from the plan starts with the toggle of its row in plans.auto_accept_json (Phase 2 stores it, but starts only main). The plan delta card always waits for the user, also when the session that asks has auto-accept on. A worker outside the plan starts with auto-accept off, and neither the Planner nor main can set it.
 - Undo (DESIGN.md "ย้อนไฟล์ (undo)"): a snapshot of the workspace before every turn that can write, main and workers, in a git folder of the harness under sessions/, with a restore screen. The git of undo never reads the workspace's .git, runs no program that the workspace names, and never follows a symlink; tests prove it with a hostile workspace and positive controls.
 - Append the harness protocol blocks for main and worker from DESIGN.md, filled with the task title, approved workers and limits.
-- Mailbox: push into the live session (the SDK delivers after in-flight tool calls) or resume it if closed. Wrap reports as <worker_report key="..." status="...">...</worker_report>.
+- Mailbox: push into the live session (the SDK delivers after in-flight tool calls) or resume it if closed. Wrap reports as <worker_report key="..." status="...">...</worker_report> and send them with isSynthetic: true, so that the model does not read them as the user's words (decided 2026-12-20, DESIGN.md "Worker, คิว และ write lock").
 - Fallbacks from the DESIGN.md table: missing submit_report (one reminder, then a partial report from the last message), worker error or max turns (blocked report), stop task.
 - UI: session line (Planner -> main -> workers with the status lamps from DESIGN.md); selecting a node opens that session's transcript, status strip and details popover and points the composer at it; worker report cards (summary, status, cost, time, open issues, full report on demand); Plan delta card.
 - Task lamp (decided 2026-12-14, DESIGN.md "UI/UX design", below the lamp table): it follows main. Amber when nothing else in the task is running and a worker was stopped, hit the plan limit, or never started because of a blocked report. The line below names the worker that was stopped or hit the limit.
