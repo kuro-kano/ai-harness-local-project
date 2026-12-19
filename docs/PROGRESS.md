@@ -101,11 +101,12 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
   - [x] `session-files.ts`: the Bash check knows the snapshots folder
   - [x] Measured in the runner image, into this file, on a copy of this repo with its `node_modules` (about 42,000 files, 850 MB): time and size of the first snapshot, one after a change, one with nothing changed, and the first again without `node_modules` in `.gitignore`. The size of the snapshots folder after 60 snapshots, with a change before each. The numbers are in the log
   - [x] "Not covered" in DESIGN.md: ignored files (`.env`), the skipped folders (install or build them again), `.git` itself with its commits and branches (`rm -rf .git` still asks), nested repositories, files made and deleted within one turn
-- [ ] Step 3. Harness tools in the runner
+- [ ] Step 3. Harness tools in the runner (in progress: measured, nothing built; waits for the user's decision on plan mode, see "Now")
   - [ ] Shared: `harness-tools.ts` (names, inputs, descriptions per role), `SessionConfig.harness` (optional: older snapshots have none), a call id in `HarnessCallParams`
   - [ ] Runner: one `createSdkMcpServer` per session (`alwaysLoad: true`), and `AppChannel.harnessCall()`, which sends the same call again after a reconnect, like `requestPermission()`
   - [ ] Contract tests with the real CLI: tools in the first request; no card in `default`, `acceptEdits`, `dontAsk` and `auto`; still there after a resume; main and worker see only their own
-  - [ ] Measured with the real CLI: a message sent during a tool call reaches the model; the turn-over event comes only when no message is left in line
+  - [x] Measured with the real CLI: a message sent during a tool call reaches the model; the turn-over event comes only when no message is left in line. Both hold (the log has the numbers)
+  - [ ] Harness tools in plan mode, as the user decides
   - [ ] New rows in DESIGN.md's SDK table
 - [ ] Step 4. Worker sessions, mailbox and fallbacks
   - [ ] App: `services/mailbox.ts`, `sessions/orchestrator.ts`, `sessions/protocol.ts` (the two protocol blocks); `harness.call` through `runner-hub.ts` and `planner/traffic.ts`; `startMain()` split so that workers start the same way
@@ -155,10 +156,17 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 ## Now
 
 - Done: the plan (version 4, approved), steps 0 to 2, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and three commits after it: `gitFiles()`, the notice to the sessions after a restore, and the list of points on the restore page. The user's browser checks of step 2 and of the notice passed on 2026-12-19; the notice and the list come from what the user found there.
-- In progress: nothing.
-- Next: the user looks at the list of points in the browser, on app and runner images built together. Then step 3, in a fresh session.
+- In progress: step 3, stopped on 2026-12-20 after its measurements, before any code. In plan mode Claude Code asks for a card for every harness tool, also with the allow rule `mcp__harness__*`. DESIGN.md says that they are allowed and answer at once. The user decides:
+  - A (recommended). The runner answers for harness tools itself, in its `canUseTool`: no card in any mode, and the calls of one answer still run one after the other. What needs the user's OK keeps its own card (Plan delta).
+  - B. `readOnlyHint` on every harness tool: no card in plan mode either, but the calls of one answer run at the same time, and the hint is not true for `spawn_worker` and `message_worker`.
+  - C. Keep the card in plan mode, for all of them or only for `spawn_worker` and `message_worker`. A worker in the background then waits for the user.
+- Next: the decision into DESIGN.md ("Harness tools" and the SDK table), then the rest of step 3.
 - Decisions not in DESIGN.md: none.
 - Open:
+  - The user's browser check of the list of points (feae149): no result was given yet.
+  - For step 5, not decided: Claude Code starts a turn by itself when a background command ends. It can write files in it, without a message from app, so without a snapshot (already so today, since step 2) and without the write lock. `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` stops it: Bash then has no `run_in_background`. The price is that no agent can leave a dev server running, and that the tools in the cached prefix change once.
+  - For step 5: `idle` can belong to the turn before. A message sent right after a `result` is followed by the `idle` of the old turn and then by `running`. The lock must not be given away on that `idle`.
+  - For step 4, not decided: in the middle of a turn Claude Code puts "The user sent a new message while you were working" in front of a message, also in front of a `<worker_report>`. With `isSynthetic: true` on the SDK message it says "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]" instead, also between turns.
   - The images on this machine and the user's two containers are from 2026-12-19 23:05, after 2fea72f, so they have the notice and migration 0006, and not the list of points. App and runner have to be built together, because the answer of `snapshot.list` has new fields (`next`, `differs`) that app insists on. Migration 0007 adds two columns when the new app starts.
   - Restores from before migration 0007 have no record of where they went. Their points say "เก็บไว้ก่อนย้อนไฟล์" and what changed after them. A restore that changed no file, or ended with an error, has none either.
   - Turns that begin with the same files share one point, and the row still shows the first of them. Decided on 2026-12-20, not built: it shows the last one, the turn right before the files changed (DESIGN.md "รายการจุด"). It is in step 4, because that step changes every place that takes a snapshot.
@@ -373,3 +381,20 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - Migration 0007 ran on a copy of the user's database, which has 0006 already, and the list was read from it. Its one restore, of 23:07, has no record of where it went. The copy is deleted.
 - In the runner image (uid 1000, no network, a copy of the repo without `.env`, deleted afterwards): `snapshots.test.ts`, `snapshot-git.test.ts` and `workspace.test.ts`, 82 of 82. The user's containers were not touched.
 - Tests: typecheck and lint pass; 1,211 tests pass in 64 files, with git 2.53. `checks/dod.mjs` and `checks/ui.mjs` were not run (step 9 runs them).
+
+### Step 3: what Claude Code does with harness tools (measured 2026-12-20, nothing built)
+- Files: this file. Before it, as a commit of its own: 7ff5105, the decision on points that several turns share (`docs/DESIGN.md`, this file).
+- How: the real CLI (SDK 0.3.337) with the options of the runner's `buildQueryOptions()`, an in-process server `harness` with `alwaysLoad: true`, the gateway mode, and a fake API whose answers the script holds back. Every other host was refused, and none was asked for. The scripts are `checks/out/harness-tools-measure.ts`, `-2.ts` and `-3.ts` (git ignores that folder): `node --conditions=@harness/source <script> [scenario]`.
+- As DESIGN.md says:
+  - The tools are in the first request, not deferred, and still there after a resume.
+  - No card in `default`, `acceptEdits`, `dontAsk` and `auto`. In `auto` a harness call that the check flags runs too, because of the allow rule; a Bash call with the same word is refused (control). Without the rule there is a card (control).
+  - A message during a call of a harness tool or of Bash is in the next request, beside the result of the call. Two messages are both there. The same for a message that comes while a card waits; the card stays.
+  - `session_state_changed: idle` comes after the last `result`, only when no message is left: with a message in line it is `result`, `init`, `result`, `idle`. Two waiting messages share one turn. It also comes after an interrupt, an API error, `error_max_turns` and `/compact`. After the interrupt of a Bash loop that writes to a file, nothing was written after `idle`.
+  - Without `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` there is no such event. The other states are `running` and, while a card waits, `requires_action`. A resumed session sends none before its first message.
+- Not as DESIGN.md says: in plan mode each harness tool asks through `canUseTool`, also `list_workers`. A `PreToolUse` hook that allows the call does not change it. `readOnlyHint: true` does, and so does an answer from `canUseTool`; plan mode stays on after it. Of the seeded agents only `coder` has plan mode.
+- Good to know for building:
+  - A message without a `priority` behaves like `next`. `later` waits for a turn of its own, and `now` breaks off the running call.
+  - The handler gets the tool use id as `extra._meta["claudecode/toolUseId"]`, so it can be the call id.
+  - Two calls in one answer run one after the other without `readOnlyHint`, and at the same time with it.
+  - Wrong input never reaches the handler: the model gets "MCP error -32602: Input validation error". A field that is not in the schema is dropped without a word. `isError: true` reaches the model as an error.
+- Tests: not run, because no code has changed since feae149 (1,211 tests passed there).
