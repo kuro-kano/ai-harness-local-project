@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { appendFile, lstat, mkdir, readFile, readdir } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { RPC_ERROR, RpcError, WorkspaceName } from '@harness/shared';
 import type { WorkspaceCreateResult, WorkspaceScanResult } from '@harness/shared';
@@ -7,6 +7,8 @@ import type { ExecFn } from './claude-cli.ts';
 import { readStart } from './read-start.ts';
 
 const HARNESS_IGNORE = '.harness/';
+/** Only in a .gitignore that the harness makes: one that is there is the project's own. */
+const NEW_IGNORE = `${HARNESS_IGNORE}\nnode_modules/\n`;
 
 /** Folder of a workspace, guaranteed to be a direct child of the root. */
 export function workspacePath(root: string, name: string): string {
@@ -27,8 +29,32 @@ export async function assertWorkspaceDir(root: string, cwd: string): Promise<voi
   if (!info?.isDirectory()) throw new RpcError(RPC_ERROR.INVALID_PARAMS, `cwd is not a workspace folder: ${JSON.stringify(cwd)}`);
 }
 
-/** Left out at every depth, whatever .gitignore says. */
-const SCAN_SKIP = new Set(['.git', 'node_modules', '.harness']);
+/**
+ * Left out at every depth, whatever .gitignore says and git lists, of the file list and of the
+ * snapshots: git's own data, the harness's, and what a command installs or builds again. Not `dist`,
+ * `build`, `target` and `vendor`, which can hold files that somebody wrote.
+ */
+export const SKIPPED_FOLDERS = [
+  '.git',
+  '.harness',
+  'node_modules',
+  '.pnpm-store',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.tox',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  '.gradle',
+  '.mypy_cache',
+  '.pytest_cache',
+  '.ruff_cache',
+] as const;
+const SKIPPED: ReadonlySet<string> = new Set(SKIPPED_FOLDERS);
+/** Whether a relative path is one of those folders, or in one. */
+export const isSkipped = (file: string) => file.split('/').some((part) => SKIPPED.has(part));
+
 const SCAN_MAX_FILES = 2000;
 const CLAUDE_MD_MAX_BYTES = 64 * 1024;
 
@@ -44,7 +70,7 @@ export type ScanDeps = { exec: ExecFn; env: NodeJS.ProcessEnv };
 export async function scanWorkspace(root: string, name: string, deps: ScanDeps): Promise<WorkspaceScanResult> {
   const dir = workspacePath(root, name);
   await assertWorkspaceDir(root, dir);
-  const files = ((await gitFiles(dir, deps)) ?? (await walkFiles(dir))).filter((file) => !file.split('/').some((part) => SCAN_SKIP.has(part)));
+  const files = ((await gitFiles(dir, deps)) ?? (await walkFiles(dir))).filter((file) => !isSkipped(file));
   // Code unit order: the hash must not depend on the locale.
   files.sort();
   // Not a regular file (a symlink could lead out of the workspace): no CLAUDE.md.
@@ -102,7 +128,7 @@ async function walkFiles(dir: string): Promise<string[]> {
       return [];
     });
     for (const entry of entries) {
-      if (SCAN_SKIP.has(entry.name)) continue;
+      if (SKIPPED.has(entry.name)) continue;
       const child = path.posix.join(relative, entry.name);
       if (entry.isDirectory()) await walk(child);
       else files.push(child);
@@ -115,7 +141,8 @@ async function walkFiles(dir: string): Promise<string[]> {
 /**
  * workspace.create: makes workspaces/<name> (or adopts an existing folder), runs
  * `git init` when it is not a repository yet, and makes sure .gitignore lists .harness/
- * (uploads and harness files never end up in the user's commits).
+ * (uploads and harness files never end up in the user's commits). One that it makes itself lists
+ * node_modules/ too.
  */
 export async function createWorkspace(
   root: string,
@@ -154,13 +181,15 @@ export async function createWorkspace(
 }
 
 export async function ensureGitignore(file: string): Promise<void> {
-  let current = '';
+  let current: string;
   try {
     const info = await lstat(file);
     if (!info.isFile()) throw new Error('.gitignore is not a regular file');
     current = await readFile(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    await writeFile(file, NEW_IGNORE, { flag: 'wx' });
+    return;
   }
   const lines = current.split(/\r?\n/).map((l) => l.trim());
   if (lines.some((l) => l === '.harness' || l === '.harness/' || l === '/.harness' || l === '/.harness/')) return;

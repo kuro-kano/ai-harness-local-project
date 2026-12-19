@@ -80,7 +80,7 @@ function Scan({ name }: { name: string }) {
               <p className="m-0 text-small text-muted">มีไฟล์มากกว่านี้ แสดงแค่ {scan.data.files.length.toLocaleString('en-US')} ไฟล์แรก</p>
             ) : null}
             {tree.length === 0 ? <p className="m-0 text-muted">ยังไม่มีไฟล์</p> : <Tree nodes={tree} />}
-            <p className="m-0 text-small text-muted">ไม่รวม .git, node_modules, .harness และ symlink</p>
+            <p className="m-0 text-small text-muted">ไม่รวม .git, .harness, node_modules และโฟลเดอร์อื่นที่คำสั่งสร้างใหม่ได้ เช่น .venv และ .next</p>
           </section>
           <section aria-label="CLAUDE.md" className="flex flex-col gap-2">
             <h3 className="m-0 text-body font-semibold">CLAUDE.md</h3>

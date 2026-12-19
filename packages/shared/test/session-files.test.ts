@@ -30,6 +30,11 @@ describe('reachesOtherSessions', () => {
     ['Bash', { command: `cd /sessions/planner-${OTHER}/projects && cat *` }],
     ['Bash', { command: `cat /sessions/PLANNER-${ME}/a` }],
     ['Read', { file_path: `/sessions/planner-${OTHER}/projects/t.jsonl` }],
+    // The snapshots of every workspace.
+    ['Read', { file_path: '/sessions/snapshots/demo/HEAD' }],
+    ['Bash', { command: 'cd /sessions/snapshots/demo && git log' }],
+    ['Bash', { command: 'rm -rf /sessions/snapshots' }],
+    ['Bash', { command: 'GIT_DIR=/sessions/Snapshots/demo git show' }],
   ])('%s %j is refused (blockedPath %s)', (tool, input, blockedPath) => {
     expect(reaches(tool, input, blockedPath)).toBe(true);
   });
@@ -44,6 +49,7 @@ describe('reachesOtherSessions', () => {
     ['Glob', { pattern: '/workspaces/other/*' }],
     ['Bash', { command: `cat /sessions/${ME}/a` }, `/sessions/${ME}/a`],
     ['Bash', { command: 'git commit -m "Add POST /sessions/:id/messages"' }],
+    ['Bash', { command: 'curl localhost:8080/sessions/snapshots-of-today' }],
     ['Bash', { command: 'ls /' }, '/'],
     ['WebFetch', { url: `https://a.example/sessions/${OTHER}` }],
   ])('%s %j still gets its card (blockedPath %s)', (tool, input, blockedPath) => {

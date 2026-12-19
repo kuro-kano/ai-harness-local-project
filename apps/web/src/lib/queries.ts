@@ -9,7 +9,10 @@ import {
   HealthResponse,
   MeResponse,
   OllamaModelsResponse,
+  RestoreResponse,
   SettingsResponse,
+  SnapshotChangesResponse,
+  SnapshotsResponse,
   TaskDetail,
   TaskListItem,
   UsageSummary,
@@ -31,6 +34,9 @@ export const queryKeys = {
   settings: ['settings'] as const,
   workspaces: ['workspaces'] as const,
   workspaceScan: (name: string) => ['workspace-scan', name] as const,
+  allSnapshots: ['snapshots'] as const,
+  snapshots: (workspace: string) => ['snapshots', workspace] as const,
+  snapshotChanges: (workspace: string, id: string) => ['snapshots', workspace, id] as const,
   agents: ['agents'] as const,
   agent: (name: string) => ['agent', name] as const,
   ollamaModels: ['ollama-models'] as const,
@@ -213,6 +219,29 @@ export const useWorkspaceScan = (name: string) =>
     queryFn: () => api(`/workspaces/${encodeURIComponent(name)}/scan`, { schema: WorkspaceScanResponse }),
     retry: false,
   });
+
+const snapshotsPath = (workspace: string) => `/workspaces/${encodeURIComponent(workspace)}/snapshots`;
+
+/** The files can change at any time, so both are read again whenever the undo screen opens. */
+export const useSnapshots = (workspace: string) =>
+  useQuery({ queryKey: queryKeys.snapshots(workspace), queryFn: () => api(snapshotsPath(workspace), { schema: SnapshotsResponse }), staleTime: 0, retry: false });
+
+export const useSnapshotChanges = (workspace: string, id: string) =>
+  useQuery({
+    queryKey: queryKeys.snapshotChanges(workspace, id),
+    queryFn: () => api(`${snapshotsPath(workspace)}/${id}`, { schema: SnapshotChangesResponse }),
+    staleTime: 0,
+    retry: false,
+  });
+
+/** Pending until the changes have been read again, so nothing can be picked from the old list. */
+export function useRestore(workspace: string, id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (paths: string[]) => api(`${snapshotsPath(workspace)}/${id}/restore`, { method: 'POST', body: { paths }, schema: RestoreResponse }),
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: queryKeys.snapshots(workspace) }), qc.invalidateQueries({ queryKey: queryKeys.workspaceScan(workspace) })]),
+  });
+}
 
 export const useAgents = () =>
   useQuery({ queryKey: queryKeys.agents, queryFn: () => api('/agents', { schema: AgentsResponse }).then((r) => r.agents) });

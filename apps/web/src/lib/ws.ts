@@ -25,6 +25,8 @@ export function connectEvents(qc: QueryClient, onStatus?: (connected: boolean) =
       case 'session.updated':
         void qc.invalidateQueries({ queryKey: queryKeys.task(event.taskId) });
         void qc.invalidateQueries({ queryKey: queryKeys.tasks });
+        // A turn began or ended: there may be a new snapshot, other files, and nobody at work any more.
+        void qc.invalidateQueries({ queryKey: queryKeys.allSnapshots });
         break;
       case 'approval.created':
       case 'approval.resolved':

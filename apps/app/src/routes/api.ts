@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { CreateWorkspaceRequest } from '@harness/shared';
+import { CreateWorkspaceRequest, RestoreRequest, SnapshotId } from '@harness/shared';
 import type { SettingsResponse, WorkspaceScanResponse } from '@harness/shared';
 import type { AppContext } from '../context.ts';
 import { HttpError } from '../http-error.ts';
@@ -84,6 +84,21 @@ export async function apiRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext
   app.get('/workspaces/:name/scan', async (request): Promise<WorkspaceScanResponse> => {
     const { name } = z.object({ name: z.string() }).parse(request.params);
     return ctx.workspaces.scan(name);
+  });
+
+  // --- undo ------------------------------------------------------------------
+  const SnapshotParams = z.object({ name: z.string(), id: SnapshotId });
+
+  app.get('/workspaces/:name/snapshots', async (request) => ctx.undo.list(z.object({ name: z.string() }).parse(request.params).name));
+
+  app.get('/workspaces/:name/snapshots/:id', async (request) => {
+    const { name, id } = SnapshotParams.parse(request.params);
+    return ctx.undo.compare(name, id);
+  });
+
+  app.post('/workspaces/:name/snapshots/:id/restore', async (request) => {
+    const { name, id } = SnapshotParams.parse(request.params);
+    return ctx.undo.restore(name, id, RestoreRequest.parse(request.body).paths);
   });
 
   // --- usage (rail meters) ---------------------------------------------------

@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, Ellipsis } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useId } from 'react';
+import { Link } from 'react-router';
 import { ACTIVE_STATUSES, RESUMABLE_STATUSES, sessionLamp } from '@harness/shared';
 import type { SessionDto } from '@harness/shared';
 import { errorText } from '@/lib/error-text.ts';
@@ -17,7 +18,7 @@ import { FreshButton } from './fresh-button.tsx';
 import { Lamp } from './lamp.tsx';
 import { Meter } from './meter.tsx';
 import { SESSION_STATUS_TEXT } from './session-line.tsx';
-import { Button } from './ui/button.tsx';
+import { Button, buttonVariants } from './ui/button.tsx';
 import { Label } from './ui/label.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.tsx';
 
@@ -29,6 +30,8 @@ type Props = {
   transcript: Transcript;
   /** A call or a question of this session waits for an answer, so Resume is not offered. */
   asks: boolean;
+  /** Where its files are, and the task to come back to from the undo screen. Null once the workspace is gone. */
+  undo: { workspace: string; taskId: string } | null;
 };
 
 /** One line above the composer about the session it writes to. The ⋯ button opens the rest. */
@@ -122,7 +125,7 @@ function AutoAccept({ session }: { session: SessionDto }) {
   );
 }
 
-function SessionDetails({ session, transcript, asks }: Props) {
+function SessionDetails({ session, transcript, asks, undo }: Props) {
   const action = useSessionAction(session.id);
   const { info } = transcript;
   const tools = info?.tools ?? [];
@@ -209,7 +212,7 @@ function SessionDetails({ session, transcript, asks }: Props) {
         ) : null}
       </section>
 
-      {canResume || canStop ? (
+      {canResume || canStop || undo ? (
         <div className="flex flex-wrap gap-2">
           {canResume ? (
             // Dimmed only by its own request: the stop it takes the place of may still wait.
@@ -221,6 +224,11 @@ function SessionDetails({ session, transcript, asks }: Props) {
             <Button variant="danger" disabled={action.isPending} onClick={() => action.mutate('interrupt')}>
               หยุด session นี้
             </Button>
+          ) : null}
+          {undo ? (
+            <Link to={`/workspaces/${encodeURIComponent(undo.workspace)}/undo?task=${encodeURIComponent(undo.taskId)}`} className={buttonVariants({ variant: 'outline', className: 'no-underline hover:text-ink' })}>
+              ย้อนไฟล์
+            </Link>
           ) : null}
         </div>
       ) : null}

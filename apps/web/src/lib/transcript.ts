@@ -1,4 +1,4 @@
-import { HARNESS_EVENT, HarnessAutoAcceptEvent, HarnessMessageEvent, HarnessNotRunEvent, SessionError, SessionLimit } from '@harness/shared';
+import { HARNESS_EVENT, HarnessAutoAcceptEvent, HarnessMessageEvent, HarnessNotRunEvent, HarnessSnapshotFailedEvent, SessionError, SessionLimit } from '@harness/shared';
 import type { SessionEventDto } from '@harness/shared';
 
 /**
@@ -27,6 +27,7 @@ export type TranscriptItem =
   | (Base & { kind: 'error'; error: SessionError })
   | (Base & { kind: 'limited'; limit: SessionLimit })
   | (Base & { kind: 'auto-accept' } & HarnessAutoAcceptEvent)
+  | (Base & { kind: 'snapshot-failed' } & HarnessSnapshotFailedEvent)
   | (Base & { kind: 'note'; note: 'stopped' | 'compacted' });
 
 /** A content block that is still being written. */
@@ -89,6 +90,11 @@ function addEvent(t: Transcript, { seq, type, payload, createdAt: at }: SessionE
     case HARNESS_EVENT.autoAccept: {
       const change = HarnessAutoAcceptEvent.safeParse(payload).data;
       if (change) t.items.push({ kind: 'auto-accept', key, at, ...change });
+      return;
+    }
+    case HARNESS_EVENT.snapshotFailed: {
+      const failure = HarnessSnapshotFailedEvent.safeParse(payload).data;
+      if (failure) t.items.push({ kind: 'snapshot-failed', key, at, ...failure });
       return;
     }
     case HARNESS_EVENT.notRun: {

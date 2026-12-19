@@ -74,23 +74,33 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
   - [x] The same edits in the user's `agents/reviewer` and `agents/coder`, not committed (approved with the plan), and the old comment on `permission_mode` in the user's coder corrected
   - [x] Contract test "the seeded reviewer": `git diff` and read-only commands run, `npm test` is refused without a card
   - [x] The user's OK on the DESIGN.md diff (2026-12-19, with two fixes and two open items)
-- [ ] Step 2. Undo (early, because it protects the workspaces while the rest is tested)
-  - [ ] Runner, `apps/runner/src/snapshots.ts`: a git folder per workspace in `/sessions/snapshots/`, the files of `gitFiles()` and `walkFiles()` in `workspace.ts`, byte for byte, nothing new when nothing changed; the newest 50 per workspace; files over 50 MB are skipped and named
-  - [ ] Git runs nothing from the workspace: one helper for every git call, `gitFiles()` included, with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `-c core.fsmonitor=false`, `-c core.hooksPath=/dev/null`, `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`. Only `ls-files` reads the workspace's `.git`
-    - [ ] Tests with a marker file that must not exist after a snapshot and a restore: `core.fsmonitor`, a hook through `core.hooksPath`, a filter named in `.gitattributes`, a partial clone. A control run without the protection makes the marker. Also with the runner image's git 2.39.5
-  - [ ] Skipped at any depth, whatever `.gitignore` says and `gitFiles()` lists: `.git`, `.harness`, `node_modules`, `.pnpm-store`, `.venv`, `venv`, `__pycache__`, `.tox`, `.next`, `.nuxt`, `.turbo`, `.gradle`, and the caches of mypy, pytest and ruff. One list (today `SCAN_SKIP`), also for the Planner's file list. `dist`, `build`, `target` and `vendor` are saved unless git ignores them
-    - [ ] Test: a workspace whose `.gitignore` does not name `node_modules`, with one file in it even tracked by git. The snapshot holds nothing from that folder
-  - [ ] The `.gitignore` that `workspace.create` makes names `node_modules/` next to `.harness/`. A folder that already has one only gets `.harness/`, as today
-  - [ ] RPC to snapshot, list, compare and restore; a snapshot before each writing turn in `SessionManager.startMain()` and `#deliver()`. If it fails, the turn goes on and the transcript says so
-  - [ ] 30 seconds for the whole snapshot. Then the runner stops git and throws the snapshot away, and answers app only when the git process is gone; the turn goes on after that answer. The entry in the list is the very last command, so a snapshot cut off by the limit or by a crash never shows up. No lock file is left behind
-    - [ ] Test: a slow snapshot is cut off, the turn goes on, the restore list has no entry for it, and the next snapshot works
-  - [ ] Past 50 the oldest go, and `git prune` through the same helper deletes the objects that only they held, and what a cut-off snapshot had saved. No automatic gc in any call (`gc.auto=0`, `maintenance.auto=false`). One thing at a time per workspace: snapshot, restore and prune never overlap. The turn does not wait for the prune
-    - [ ] Test: after 60 snapshots the list has 50, an object that only a dropped one held is gone, and the oldest one left can still be restored
-  - [ ] One shared helper for "can write" (`Write`, `Edit`, `NotebookEdit` or `Bash` in the tools), for the lock of step 5 too
-  - [ ] Restore screen from the ⋯ details: the changes since, files to tick (deleted ones are ticked); it saves the current state first, and is refused while a session that can write is at work there
-  - [ ] `session-files.ts`: the Bash check knows the snapshots folder
-  - [ ] Measured in the runner image, into this file, on a copy of this repo with its `node_modules` (about 42,000 files, 850 MB): time and size of the first snapshot, one after a change, one with nothing changed, and the first again without `node_modules` in `.gitignore`. The size of the snapshots folder after 60 snapshots, with a change before each
-  - [ ] "Not covered" in DESIGN.md: ignored files (`.env`), the skipped folders (install or build them again), `.git` itself with its commits and branches (`rm -rf .git` still asks), nested repositories, files made and deleted within one turn
+- [x] Step 2. Undo (early, because it protects the workspaces while the rest is tested)
+  - [x] **The user's additions of 2026-12-19** (they win where the lines below say something else):
+    - [x] A. No git against the workspace's `.git`. The undo helper never runs git with it, so undo does not use `gitFiles()`, which stays as it is for its other callers. The harness's git lists and stores the files itself: `GIT_DIR` under `sessions/`, `GIT_WORK_TREE` the workspace, the skipped folders in that `GIT_DIR`'s `info/exclude`. The file set is the one the plan intended; a difference from what `gitFiles()` returns is written down here
+      - [x] Test: a workspace whose `.git/config` has an invalid line. Snapshot, restore and the restore screen work. Control: plain `git ls-files` there fails with "bad config line"
+    - [x] B. Symlinks, with a folder outside the workspace (`mkdtemp`) that holds one marker file. A snapshot stores the link, never what it points to. Restore never writes, changes or deletes anything outside. After each case the outside folder's file list and the marker's content are the same
+      - [x] Test: a folder in a restored path was replaced by a symlink to the outside folder after the snapshot
+      - [x] Test: restore removes a symlink made after the snapshot: the link goes, its target stays
+      - [x] Test: a link that existed at the snapshot comes back as a link only
+    - [x] C. `diff.external` and textconv in the hostile config: a diff driver with textconv that the hostile `.gitattributes` gives to a file that changes between snapshot and restore. `GIT_EXTERNAL_DIFF` names a marker program in the test process's environment. The helper builds git's environment from nothing (`PATH`, `HOME`, `LANG` and the `GIT_*` values it sets), so no `GIT_*` of the runner reaches git. If the restore screen calls `git diff`: through the helper, with `--no-ext-diff` and `--no-textconv`
+    - [x] D. Nested repositories: a folder with its own `.git` in the workspace, whose `.git/config` sets `core.fsmonitor` and a clean filter (given by that folder's `.gitattributes`), each with its own marker. Tested for snapshot, restore and the restore screen. If a marker appears: `diff.ignoreSubmodules=all` and `submodule.recurse=false` in the harness's git config, and `--ignore-submodules=all` wherever a command takes it. What was found is written down here either way. "Not covered" in DESIGN.md: undo does not restore what is inside a nested repository
+    - [x] Every hostile marker has a positive control: the same setting with plain git makes the marker (for the nested repository: `git status` run inside that folder)
+  - [x] Runner, `apps/runner/src/snapshots.ts`: a git folder per workspace in `/sessions/snapshots/`, the files of `gitFiles()` and `walkFiles()` in `workspace.ts`, byte for byte, nothing new when nothing changed; the newest 50 per workspace; files over 50 MB are skipped and named
+  - [x] Git runs nothing from the workspace: one helper for every git call of undo (`gitFiles()` stays as it is, addition A), with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `-c core.fsmonitor=false`, `-c core.hooksPath=/dev/null`, `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`. Only `ls-files` reads the workspace's `.git`
+    - [x] Tests with a marker file that must not exist after a snapshot and a restore: `core.fsmonitor`, a hook through `core.hooksPath`, a filter named in `.gitattributes`, a partial clone. A control run without the protection makes the marker. Also with the runner image's git 2.39.5
+  - [x] Skipped at any depth, whatever `.gitignore` says and `gitFiles()` lists: `.git`, `.harness`, `node_modules`, `.pnpm-store`, `.venv`, `venv`, `__pycache__`, `.tox`, `.next`, `.nuxt`, `.turbo`, `.gradle`, and the caches of mypy, pytest and ruff. One list (today `SCAN_SKIP`), also for the Planner's file list. `dist`, `build`, `target` and `vendor` are saved unless git ignores them
+    - [x] Test: a workspace whose `.gitignore` does not name `node_modules`, with one file in it even tracked by git. The snapshot holds nothing from that folder
+  - [x] The `.gitignore` that `workspace.create` makes names `node_modules/` next to `.harness/`. A folder that already has one only gets `.harness/`, as today
+  - [x] RPC to snapshot, list, compare and restore; a snapshot before each writing turn in `SessionManager.startMain()` and `#deliver()`. If it fails, the turn goes on and the transcript says so
+  - [x] 30 seconds for the whole snapshot. Then the runner stops git and throws the snapshot away, and answers app only when the git process is gone; the turn goes on after that answer. The entry in the list is the very last command, so a snapshot cut off by the limit or by a crash never shows up. No lock file is left behind
+    - [x] Test: a slow snapshot is cut off, the turn goes on, the restore list has no entry for it, and the next snapshot works
+  - [x] Past 50 the oldest go, and `git prune` through the same helper deletes the objects that only they held, and what a cut-off snapshot had saved. No automatic gc in any call (`gc.auto=0`, `maintenance.auto=false`). One thing at a time per workspace: snapshot, restore and prune never overlap. The turn does not wait for the prune
+    - [x] Test: after 60 snapshots the list has 50, an object that only a dropped one held is gone, and the oldest one left can still be restored
+  - [x] One shared helper for "can write" (`Write`, `Edit`, `NotebookEdit` or `Bash` in the tools), for the lock of step 5 too
+  - [x] Restore screen from the ⋯ details: the changes since, files to tick (deleted ones are ticked); it saves the current state first, and is refused while a session that can write is at work there
+  - [x] `session-files.ts`: the Bash check knows the snapshots folder
+  - [x] Measured in the runner image, into this file, on a copy of this repo with its `node_modules` (about 42,000 files, 850 MB): time and size of the first snapshot, one after a change, one with nothing changed, and the first again without `node_modules` in `.gitignore`. The size of the snapshots folder after 60 snapshots, with a change before each. The numbers are in the log
+  - [x] "Not covered" in DESIGN.md: ignored files (`.env`), the skipped folders (install or build them again), `.git` itself with its commits and branches (`rm -rf .git` still asks), nested repositories, files made and deleted within one turn
 - [ ] Step 3. Harness tools in the runner
   - [ ] Shared: `harness-tools.ts` (names, inputs, descriptions per role), `SessionConfig.harness` (optional: older snapshots have none), a call id in `HarnessCallParams`
   - [ ] Runner: one `createSdkMcpServer` per session (`alwaysLoad: true`), and `AppChannel.harnessCall()`, which sends the same call again after a reconnect, like `requestPermission()`
@@ -143,20 +153,18 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan (version 4, approved), steps 0 and 1, and two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`).
-- In progress: none.
-- Next: step 2 (undo), in a fresh session.
-- Decisions not in DESIGN.md: none of "Decisions of 2026-12-14". The details of the user's additions go in with the step that builds them.
+- Done: the plan (version 4, approved), steps 0 to 2, and two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`).
+- In progress: nothing.
+- Next: the user checks step 2 in the browser. Then step 3, in a fresh session.
+- Decisions not in DESIGN.md: `gitFiles()` stays unchanged in step 2; the user decides before step 3 whether to fix it in a commit of its own (see "Open"). The additions of 2026-12-19 are in "ย้อนไฟล์ (undo)" and the Security table.
 - Open:
-  - For step 2, asked for by the user on 2026-12-19: the git calls of the undo helper must never read the workspace's `.git/config` or run programs that it names. Compared with the plan on 2026-12-19, nothing in the plan changed. The user decides on the three gaps before they are built:
-    - Covered: a git folder of its own under `sessions/`, no system or global config (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`), and marker tests after a snapshot and after a restore for `core.fsmonitor`, a hook, a filter named in `.gitattributes` and a partial clone.
-    - Gap 1: the plan lists the files with `gitFiles()`, whose `ls-files` uses the workspace's `.git` and so reads its config ("Only `ls-files` reads the workspace's `.git`"). It is told to run nothing from it, but "never read" is not met.
-    - Gap 2: no test has a symlink that points outside the workspace, for a snapshot or for a restore.
-    - Gap 3: the hostile config of the tests has no `diff.external` and no textconv. That matters if the restore screen compares with `git diff`.
+  - The images on this machine have step 2 since 2026-12-19, but the user's two containers still run the code before it, until the user recreates them.
+  - The auto mode classifier blocked one command on 2026-12-19, with the reason "Undermining Oversight": download Debian's `git_2.39.5-0+deb12u3_amd64.deb`, check it against Debian's index, and run it in a `bwrap` sandbox in place of the system's git. It was to run the hostile tests with 2.39.5 without Docker. Not repeated, nothing was downloaded, and not needed any more: they ran in the runner image.
+  - `gitFiles()` (the file list for the Planner) can run a program that the workspace's config names: in a partial clone with a sparse index and a missing folder object, `ls-files` starts `remote.<name>.uploadpack`. An empty `GIT_ALLOW_PROTOCOL` stopped it. Not changed in step 2, by the user's decision. The user decides before step 3 whether to fix it in a commit of its own. Undo does not use it.
+  - After Stop the status is `interrupted` a moment before Claude Code has ended the turn (gap 4), so a restore is possible in that moment. Nothing is lost, because a restore saves the files first. Step 5 makes `writersIn()` use the same "the turn is really over" as the lock.
   - Git of every agent runs programs that the workspace's `.git/config` names (`core.fsmonitor`, `diff.external`, textconv, clean filters), without a card, also for the reviewer. What protects today is that nobody writes that file without a card: `coder` in `acceptEdits` got one for each of 25 commands (not tried with auto-accept on), and the reviewer's `--output` is refused. DESIGN.md has it in the Security table.
   - Idea to evaluate later, not to build now (the user, 2026-12-19): `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` in each session's environment, to turn off `core.fsmonitor` and `diff.external`. It would not cover textconv and clean filters, because the repository chooses the names of those settings.
   - `coder`'s `npm test` still asks in `acceptEdits`, so a `coder` that runs as a background worker can stall on that card. Ways out: turn on auto-accept for that worker, or `coder` reports that no tests ran and why.
-  - The user said on 2026-12-14 that the stack on port 3000 runs the current build and that the browser check of Phase 2's step 8 passed there. Step 0 built the images again from the same code (every layer from the cache), so the tags have a new id: the next `docker compose up -d` will probably make the two containers new. Nothing in them changes.
   - Until P5, Bash can open other sessions' folders when the path is not written in full (the ways are listed under the Security table of DESIGN.md). With auto-accept on, Bash can also read other workspaces when the classifier lets it, and Bash and `WebFetch` can send data out.
   - Nobody has seen the classifier judge a read of another workspace, or block a real command.
   - Saved output of MCP tools is not tested; the file names are from the CLI's code.
@@ -191,6 +199,7 @@ Worked out while planning, not decisions and not tested:
 - Step 2: a snapshot is a tree and a ref under `refs/snapshots/`. For byte for byte, `info/attributes` in the harness's git folder turns off `text`, `filter`, `ident` and `working-tree-encoding`. Entries of `ls-files` that end in `/` are nested repositories. `execProcess()` rejects after a timeout only once the process has closed, which is what the 30-second rule needs.
 - Step 4: a worker owes a report when the newest mailbox row between it and main goes to the worker; the user's own messages to a worker do not count. After a failed start `#userMessages()` has to send the brief again.
 - Step 5: a `queued` session always has a mailbox row that was not delivered. The status is set to `running` before the start, which takes a moment. What the runner says about turns has to arrive after its buffer was sent, or it overtakes a `result` or a `session.ended` in there.
+- Step 5, from step 2: `SessionManager.writersIn()` decides whether files can be restored, from the statuses. Give it what the lock uses (gap 4). `canWrite()` is in `packages/shared/src/session-config.ts`.
 - Step 7: the card belongs to main. Main is `waiting` between turns while it is open, and the task is blue as soon as it opens.
 
 ## Stop points
@@ -275,3 +284,43 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
   - Still runs: programs that `.git/config` names, the same ones as with the rule.
 - Broken once: with the rule back, the contract test fails at `git diff --output=ran.txt`, and both reviewer rows of `config-builder.test.ts` fail.
 - Tests: typecheck and lint pass; 1,099 tests pass in 59 files.
+
+### Step 2: Undo (2026-12-19)
+- Files, new: `packages/shared/src/snapshots.ts`; `apps/runner/src/snapshot-git.ts` (the one helper for git), `apps/runner/src/snapshots.ts`; `apps/app/src/services/undo.ts`; `apps/web/src/pages/undo.tsx`; tests `apps/runner/test/hostile.ts`, `snapshot-git.test.ts`, `snapshots.test.ts`, `apps/app/test/undo.test.ts`, `apps/web/test/undo.test.tsx`.
+- Files, changed: in `packages/shared`: `api.ts`, `index.ts`, `rpc/methods.ts`, `session-config.ts`, `session-files.ts` and its test. In `apps/runner`: `handlers.ts`, `index.ts`, `workspace.ts`, `connection.test.ts`, `workspace.test.ts`. In `apps/app`: `context.ts`, `harness.ts`, `routes/api.ts`, `services/workspaces.ts`, `sessions/manager.ts`, `test/helpers.ts`. In `apps/web`: `App.tsx`, `session-strip.tsx`, `transcript.tsx`, `error-text.ts`, `queries.ts`, `transcript.ts`, `ws.ts`, `task-view.tsx`, `workspaces.tsx`, `live.test.tsx`. `docs/DESIGN.md`, this file.
+- Before it, the check of 6662628: with the fake app's pings off, "keeps a connection that goes on sending pings" fails (3 connections instead of 1); put back, 7 of 7 pass. No commit.
+- The files of a snapshot and those of `gitFiles()` differ (addition A):
+  - Not saved, but listed by `gitFiles()`: files that the workspace's git tracks although `.gitignore` ignores them.
+  - Saved, but not listed: files that only the workspace's `.git/info/exclude` ignores.
+  - A file that was saved once is saved again when it is ignored later. A workspace without `.git` follows `.gitignore` too, which `walkFiles()` does not.
+- Nested repositories (addition D), tried with git 2.53:
+  - `git add -A` fails completely when the nested one has no commit, and records a gitlink when it has one.
+  - With a gitlink, `git status` runs the nested clean filter even with `-c core.fsmonitor=false`, and without that flag the nested fsmonitor too. `diff.ignoreSubmodules=all` or `--ignore-submodules=all` stops both.
+  - The snapshots never record a gitlink and never call `status` or `add`, so no marker appeared. The two settings and the flag are there anyway, with a test that fails without them.
+- Other findings about git 2.53:
+  - A `.gitignore` with `!node_modules` beats `info/exclude`, so the runner filters the skipped folders again.
+  - `checkout-index --force` deletes a whole folder that stands where a file was, also with unsaved files in it. The runner makes room itself and refuses that.
+  - `update-index` leaves out a name such as `git~1` and still ends with 0 (only stderr says "Ignoring path"), and fails as a whole on one unreadable file.
+- The hostile workspace has 10 programs. Plain git starts all 10 (the positive controls); a snapshot, a comparison and a restore start none. With an invalid line in `.git/config`, plain `git ls-files` ends with "bad config line" and undo works.
+- The runner image's git 2.39.5 (node 24.24, uid 1000, the limits of the runner service, no network, a copy of the repo without `.env`):
+  - `snapshot-git.test.ts` and `snapshots.test.ts`: 34 of 34 pass, no marker. Both hostile tests first ask plain git for all 10 programs, so the positive controls hold there too.
+  - Looked at once more with a throwaway script: with a gitlink, `git status` runs the nested clean filter with `-c core.fsmonitor=false`, and nothing with either ignore setting. `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL` each stop the fetch of a missing object alone. The findings above are the same. So "git 2.53" in DESIGN.md needed no correction.
+- Measured on the code of this repo with its `node_modules`, ext4, files in the page cache. Natively: git 2.53, node 24.23, 44,562 files, 952 MB. In the runner image: git 2.39.5, node 24.24, 44,619 files, 927 MB, on a bind mount like the service's, with nothing else of ours running and the user's two containers idle. Twice in the image; where the runs differ, both numbers are here:
+
+  | What | Native: time | Native: size of the snapshots folder | Runner image: time | Runner image: size of the snapshots folder |
+  | --- | --- | --- | --- | --- |
+  | First snapshot (322 files natively, 335 in the image) | 0.20 s | 3 MB on disk | 0.20 s | 3 MB on disk |
+  | After one change | 0.05 s | | 0.05 s | |
+  | Nothing changed | 0.04 s | | 0.04 s | |
+  | First, `node_modules` not in `.gitignore` | 0.19 s | 3 MB | 0.19 s | 3 MB |
+  | First, `.gitignore` asks for `node_modules` | 0.35 s | 3 MB | 0.34 s | 3 MB |
+  | 60 snapshots, a change to a file of 45 KB before each (50 left) | median 55 ms, slowest 187 ms | 6 MB | median 49 and 50 ms, slowest 195 and 186 ms | 6 MB |
+  | Comparing with a snapshot | not noted | | 0.04 and 0.05 s | |
+  | Restoring one file, with the snapshot before it | not noted | | 0.11 and 0.10 s | |
+
+  The snapshots without `node_modules` in `.gitignore` hold nothing from it (looked at in their file lists). The copy for the image had no `.env` and nothing from `data`, `config`, `workspaces` and `sessions`, which git ignores.
+- Seen in a real browser (Chromium, both themes, 1360 and 420 px wide), with the real app, the real snapshot code and a played Claude: a turn that deleted, changed and added files and made a link to `/etc`; all of it restored; the notice while a session works; free again after Stop. The workspace had a broken `.git/config` the whole time. Found there and fixed: the screen did not name the session at work while nothing had changed yet.
+- Broken once: 52 changes, one at a time, in copies of the repo, each with at least one failing test; the same tests pass in the copies without a change. Two of the first round went unnoticed: the longer list of skipped folders had no test (added), and one check before the last git command could never matter (removed).
+- The measurements come from `checks/out/undo-measure.ts` (git ignores that folder): `node undo-measure.ts <repo with built packages/shared> <empty folder to use, it is deleted first> <copy of the repo, without .env>`.
+- Images: `docker compose build`, app and runner. The user's two containers were not stopped, restarted or recreated.
+- Tests, run again just before the commit: typecheck and lint pass; 1,165 tests pass in 63 files, with git 2.53. Not run on these images: `checks/dod.mjs` and `checks/ui.mjs` (step 9 runs them).

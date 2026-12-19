@@ -647,3 +647,21 @@ describe('composer and task actions', () => {
     await waitFor(() => expect(calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual(['/sessions/s1/interrupt', '/tasks/t1/stop', '/tasks/t1/done']));
   });
 });
+
+describe('the undo screen', () => {
+  it('reads the times and the files again when a session begins or ends a turn', async () => {
+    let busy: object[] = [{ id: 's1', role: 'main', key: 'main', taskId: 't1', taskTitle: 'แก้ README' }];
+    const id = '1766150000001';
+    signedInApi({
+      'GET /workspaces/demo/snapshots': () => ({ snapshots: [{ id, takenAt: Number(id), sessionId: null, session: null, files: 1, skipped: [], skippedCount: 0 }], busy }),
+      [`GET /workspaces/demo/snapshots/${id}`]: () => ({ changes: [{ path: busy.length > 0 ? 'a.ts' : 'b.ts', change: 'deleted' }], total: { deleted: 1, changed: 0, added: 0 } }),
+    });
+    renderApp('/workspaces/demo/undo');
+    expect(await screen.findByText('a.ts')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'ย้อน 1 ไฟล์' })).toBeDisabled();
+    busy = [];
+    FakeSocket.last.send({ type: 'session.updated', taskId: 't1', sessionId: 's1' });
+    expect(await screen.findByText('b.ts')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'ย้อน 1 ไฟล์' })).toBeEnabled();
+  });
+});

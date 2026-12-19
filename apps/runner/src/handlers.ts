@@ -4,6 +4,7 @@ import { claudeAuthStatus } from './claude-cli.ts';
 import type { ExecFn } from './claude-cli.ts';
 import type { checkLimits } from './limits.ts';
 import type { SessionService } from './sessions.ts';
+import type { SnapshotService } from './snapshots.ts';
 import { readToolResult } from './tool-results.ts';
 import { createWorkspace, scanWorkspace } from './workspace.ts';
 
@@ -15,6 +16,7 @@ export type HandlerDeps = {
   env: NodeJS.ProcessEnv;
   checkLimits: (request: Parameters<typeof checkLimits>[1]) => ReturnType<typeof checkLimits>;
   sessions: Pick<SessionService, 'start' | 'send' | 'interrupt' | 'close' | 'setPermissionMode'>;
+  snapshots: Pick<SnapshotService, 'take' | 'list' | 'compare' | 'restore'>;
 };
 
 const OK = { ok: true } as const;
@@ -29,6 +31,10 @@ export function registerHandlers(peer: RunnerPeer, deps: HandlerDeps): void {
     createWorkspace(deps.config.workspacesDir, name, { exec: deps.exec, env: deps.env }),
   );
   peer.handle('workspace.scan', ({ name }) => scanWorkspace(deps.config.workspacesDir, name, { exec: deps.exec, env: deps.env }));
+  peer.handle('snapshot.take', ({ workspace, sessionId }) => deps.snapshots.take(workspace, sessionId));
+  peer.handle('snapshot.list', async ({ workspace }) => ({ snapshots: await deps.snapshots.list(workspace) }));
+  peer.handle('snapshot.compare', ({ workspace, id }) => deps.snapshots.compare(workspace, id));
+  peer.handle('snapshot.restore', ({ workspace, id, paths }) => deps.snapshots.restore(workspace, id, paths));
   peer.handle('session.start', async ({ config }) => {
     await deps.sessions.start(config);
     return OK;

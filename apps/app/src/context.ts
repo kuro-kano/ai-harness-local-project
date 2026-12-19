@@ -15,6 +15,7 @@ import type { PlanLimitsService } from './services/plan-limits.ts';
 import type { RunnerHub } from './services/runner-hub.ts';
 import type { SettingsService } from './services/settings.ts';
 import type { TasksService } from './services/tasks.ts';
+import type { UndoService } from './services/undo.ts';
 import type { UsageService } from './services/usage.ts';
 import type { WorkspacesService } from './services/workspaces.ts';
 import type { SessionManager } from './sessions/manager.ts';
@@ -42,6 +43,7 @@ export type AppContext = {
   approvals: ApprovalsService;
   budget: BudgetService;
   sessions: SessionManager;
+  undo: UndoService;
   planner: PlannerService;
   /** For calls to model providers; tests pass a fake. */
   fetch: typeof fetch;

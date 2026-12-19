@@ -15,6 +15,7 @@ import { PlaceholderPage } from '@/pages/placeholder.tsx';
 import { SettingsPage } from '@/pages/settings.tsx';
 import { SetupPage } from '@/pages/setup.tsx';
 import { TaskViewPage } from '@/pages/task-view.tsx';
+import { UndoPage } from '@/pages/undo.tsx';
 import { WorkspacesPage } from '@/pages/workspaces.tsx';
 import { useUi } from '@/stores/ui.ts';
 
@@ -88,6 +89,7 @@ export const routes: RouteObject[] = [
       { path: 'new', element: <NewTaskPage /> },
       { path: 'agents/:name?', element: <AgentsPage /> },
       { path: 'workspaces/:name?', element: <WorkspacesPage /> },
+      { path: 'workspaces/:name/undo', element: <UndoPage /> },
       {
         path: 'usage',
         element: <PlaceholderPage title="Usage">กราฟ limit ค่าใช้จ่ายราย model และรายงานมาใน Phase 4 ระหว่างนี้ดู meter ที่ rail ซ้าย</PlaceholderPage>,

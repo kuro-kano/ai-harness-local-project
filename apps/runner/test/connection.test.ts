@@ -36,6 +36,7 @@ async function setup(options: Parameters<typeof fakeApp>[0] & { exec?: ExecFn; i
         env: {},
         checkLimits: vi.fn(),
         sessions: { start: vi.fn(), send: vi.fn(), interrupt: vi.fn(), close: vi.fn(), setPermissionMode: vi.fn() },
+        snapshots: { take: vi.fn(), list: vi.fn(), compare: vi.fn(), restore: vi.fn() },
       }),
   });
   cleanup.push(app.close, () => connection.stop());

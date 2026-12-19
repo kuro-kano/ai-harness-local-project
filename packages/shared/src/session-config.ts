@@ -60,6 +60,12 @@ export const CLAUDE_CODE_TOOLS = [
   'Write',
 ] as const;
 
+/**
+ * Whether a session with these tools can change files: it gets a snapshot of the workspace before a
+ * turn (DESIGN.md "ย้อนไฟล์ (undo)").
+ */
+export const canWrite = (tools: readonly string[]) => ['Write', 'Edit', 'NotebookEdit', 'Bash'].some((tool) => tools.includes(tool));
+
 export const SystemPromptConfig = z.union([
   z.string(),
   z.strictObject({

@@ -10,6 +10,7 @@ import { registerHandlers } from './handlers.ts';
 import { checkLimits } from './limits.ts';
 import { takeSecrets } from './secrets.ts';
 import { SessionService } from './sessions.ts';
+import { SnapshotService } from './snapshots.ts';
 
 const removed = scrubEnv(process.env);
 // Before anything else can start a process.
@@ -64,6 +65,9 @@ const sessions = new SessionService({
   log,
 });
 
+// Not one per connection: its queue has to outlive a reconnect.
+const snapshots = new SnapshotService({ workspacesDir: config.workspacesDir, sessionsDir: config.claudeConfigDir, env: process.env, log });
+
 const connection = new RunnerConnection({
   url: config.appUrl,
   secret: config.secret,
@@ -85,6 +89,7 @@ const connection = new RunnerConnection({
       env: process.env,
       checkLimits: (request) => checkLimits({ query, env: process.env, executable: claudeExecutable(), oauthToken: config.oauthToken }, request),
       sessions,
+      snapshots,
     }),
 });
 

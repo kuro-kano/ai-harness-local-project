@@ -65,8 +65,10 @@ export class WorkspacesService {
 }
 
 function throwRunnerError(error: unknown): never {
-  if (error instanceof RpcError && error.code === RPC_ERROR.NOT_CONNECTED) {
-    throw new HttpError(503, 'runner_offline', 'The runner is not connected.');
-  }
-  throw new HttpError(502, 'runner_failed', error instanceof Error ? error.message : String(error));
+  throw runnerError(error);
+}
+
+export function runnerError(error: unknown): HttpError {
+  if (error instanceof RpcError && error.code === RPC_ERROR.NOT_CONNECTED) return new HttpError(503, 'runner_offline', 'The runner is not connected.');
+  return new HttpError(502, 'runner_failed', error instanceof Error ? error.message : String(error));
 }

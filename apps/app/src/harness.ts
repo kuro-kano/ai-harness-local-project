@@ -27,6 +27,7 @@ import { SessionEventsService } from './services/session-events.ts';
 import { SessionStatusService } from './services/session-status.ts';
 import { SettingsService } from './services/settings.ts';
 import { TasksService } from './services/tasks.ts';
+import { UndoService } from './services/undo.ts';
 import { UsageService } from './services/usage.ts';
 import { WorkspacesService } from './services/workspaces.ts';
 import { Calls } from './sessions/calls.ts';
@@ -104,6 +105,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     planLimits,
     limitResumeDelayMs: options.limitResumeDelayMs,
   });
+  const undo = new UndoService({ db, runner, sessions });
   const tasks = new TasksService({ db, approvals, events: sessionEvents, agents, models });
   const planner = new PlannerService({
     config,
@@ -146,6 +148,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     approvals,
     budget,
     sessions,
+    undo,
     planner,
     fetch: options.fetch ?? globalThis.fetch,
   };

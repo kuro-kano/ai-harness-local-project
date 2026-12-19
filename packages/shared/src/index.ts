@@ -14,6 +14,7 @@ export * from './gateway.ts';
 export * from './session-config.ts';
 export * from './settings.ts';
 export * from './workspace.ts';
+export * from './snapshots.ts';
 export * from './api.ts';
 export * from './ws-events.ts';
 export * from './status.ts';

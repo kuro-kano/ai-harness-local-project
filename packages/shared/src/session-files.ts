@@ -7,6 +7,9 @@ import type { PermissionRequestParams } from './rpc/methods.ts';
  * `@harness/shared/session-files`, never from the package's main entry, which the browser loads too.
  */
 
+/** The folder beside those of the sessions that holds the snapshots of every workspace (DESIGN.md "ย้อนไฟล์ (undo)"). */
+export const SNAPSHOTS_FOLDER = 'snapshots';
+
 const SEARCHES = ['Glob', 'Grep'];
 const FILE_TOOLS = ['Read', 'Write', 'Edit', 'NotebookEdit', ...SEARCHES];
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -52,10 +55,11 @@ export function namedPaths(toolName: string, input: Record<string, unknown>, cwd
 }
 
 /**
- * `cd <folder> && cat *` comes without a blockedPath. Only with an id: "/sessions" alone is also a
- * common URL path. A Planner's folder is `planner-<task id>` (DESIGN.md "Planner").
+ * `cd <folder> && cat *` comes without a blockedPath. Only with an id, or with the folder of the
+ * snapshots: "/sessions" alone is also a common URL path. A Planner's folder is `planner-<task id>`
+ * (DESIGN.md "Planner").
  */
 function namesOtherSession(command: string, id: string, root: string): boolean {
-  const folder = new RegExp(`${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/((?:planner-)?${UUID})`, 'gi');
+  const folder = new RegExp(`${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/((?:planner-)?${UUID}|${SNAPSHOTS_FOLDER}(?![\\w-]))`, 'gi');
   return [...command.matchAll(folder)].some((match) => match[1]!.toLowerCase() !== id.toLowerCase());
 }

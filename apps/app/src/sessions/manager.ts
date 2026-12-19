@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import path from 'node:path';
 import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import {
@@ -11,6 +12,7 @@ import {
   RPC_ERROR,
   RpcError,
   SessionLimit,
+  canWrite,
   clipText,
   titleFromRequest,
 } from '@harness/shared';
@@ -22,6 +24,7 @@ import type {
   CreateTaskResponse,
   Effort,
   HarnessAutoAcceptEvent,
+  HarnessSnapshotFailedEvent,
   PermissionCancelledParams,
   PermissionRequestParams,
   PermissionResult,
@@ -259,7 +262,9 @@ export class SessionManager implements SessionTraffic {
     await this.#inOrder(sessionId, async () => {
       try {
         await this.#start(sessionId, prepared);
+        const missing = await this.#snapshot(sessionId);
         await this.#deps.runner.request('session.send', { id: sessionId, message: start.message.text });
+        if (missing) events.add(sessionId, HARNESS_EVENT.snapshotFailed, missing);
       } catch (error) {
         // The task exists by now, so it shows the reason and offers Resume.
         this.#fail(sessionId, 'start_failed', messageOf(error));
@@ -389,6 +394,18 @@ export class SessionManager implements SessionTraffic {
     if (!this.#deps.runner.hello) throw offline(409);
     calls.answer(card, decision, this.#row(card.sessionId).agent);
     this.#afterCard(card.sessionId);
+  }
+
+  /** The sessions that may be changing files in a workspace now, also those of other tasks. */
+  writersIn(workspaceId: string): Row[] {
+    return this.#deps.db
+      .select()
+      .from(sessions)
+      .innerJoin(tasks, eq(sessions.taskId, tasks.id))
+      .where(and(eq(tasks.workspaceId, workspaceId), inArray(sessions.status, ['running', 'waiting'])))
+      .all()
+      .map((row) => row.sessions)
+      .filter((row) => row.configJson !== null && canWrite(row.configJson.tools) && this.#inTurn(row));
   }
 
   // --- what the runner reports ----------------------------------------------
@@ -667,6 +684,7 @@ export class SessionManager implements SessionTraffic {
    * auth mode. Until the session is open nothing changes, so a failure leaves it as it was.
    * `message` is null when the session has not read its first message yet. `beforeSend` runs
    * once the session is open, and by default closes an old budget card: the gateway checks again.
+   * The status says that the session is at work before the snapshot, so nothing is restored meanwhile.
    */
   async #deliver(
     id: string,
@@ -684,11 +702,15 @@ export class SessionManager implements SessionTraffic {
       const begun = row.sdkSessionId !== null || (live !== undefined && this.#inTurn(row));
       const text = message && begun ? message.text : this.#userMessages(id);
 
+      // A message during a turn joins it, and the snapshot from its start still holds.
+      const turnBegins = !this.#inTurn(this.#row(id));
       beforeSend();
       const before = this.#row(id).status;
       const working = () => status.set(id, calls.hasPending(id) ? 'waiting' : 'running');
       working();
+      let missing: HarnessSnapshotFailedEvent | null = null;
       try {
+        if (turnBegins) missing = await this.#snapshot(id);
         await runner.request('session.send', { id, message: text }).catch(async (error: unknown) => {
           if (!isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE)) throw error;
           // It closed a moment ago (idle timeout).
@@ -702,9 +724,30 @@ export class SessionManager implements SessionTraffic {
         throw error;
       }
       if (stored) events.announce(stored);
+      if (missing) events.add(id, HARNESS_EVENT.snapshotFailed, missing);
     } catch (error) {
       if (stored) events.remove(stored);
       throw toHttpError(error);
+    }
+  }
+
+  /**
+   * Before a turn of a session that can write: the files of its workspace, to go back to (DESIGN.md
+   * "ย้อนไฟล์ (undo)"). The turn goes on without one, and what this returns then goes into the
+   * transcript. It waits for as long as the runner needs, which stops after 30 seconds: until it has
+   * answered it may still be reading the files.
+   */
+  async #snapshot(id: string): Promise<HarnessSnapshotFailedEvent | null> {
+    const { configJson } = this.#row(id);
+    if (!configJson || !canWrite(configJson.tools)) return null;
+    try {
+      await this.#deps.runner.request('snapshot.take', { workspace: path.posix.basename(configJson.cwd), sessionId: id }, { timeoutMs: null });
+      return null;
+    } catch (error) {
+      // Then the message cannot be sent either.
+      if (isRpcError(error, RPC_ERROR.NOT_CONNECTED)) throw error;
+      this.#deps.log.warn({ err: error, session: id }, 'no snapshot before this turn');
+      return { reason: isRpcError(error, RPC_ERROR.TIMEOUT) ? 'timeout' : 'failed', message: messageOf(error) };
     }
   }
 

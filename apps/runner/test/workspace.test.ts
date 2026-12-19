@@ -36,20 +36,20 @@ describe('createWorkspace', () => {
     const result = await createWorkspace(root, 'demo', { exec, env: {} });
     expect(result).toEqual({ name: 'demo', path: path.join(root, 'demo'), created: true, gitInitialized: true });
     expect(exec).toHaveBeenCalledWith('git', ['init', '--quiet', path.join(root, 'demo')], { env: {}, timeoutMs: 15_000 });
-    expect(readFileSync(path.join(root, 'demo', '.gitignore'), 'utf8')).toBe('.harness/\n');
+    expect(readFileSync(path.join(root, 'demo', '.gitignore'), 'utf8')).toBe('.harness/\nnode_modules/\n');
   });
 
   it('adopts an existing repository without git init, idempotently', async () => {
     const dir = path.join(root, 'existing');
     mkdirSync(path.join(dir, '.git'), { recursive: true });
-    writeFileSync(path.join(dir, '.gitignore'), 'node_modules');
+    writeFileSync(path.join(dir, '.gitignore'), 'dist');
     const exec = fakeGit();
     const first = await createWorkspace(root, 'existing', { exec, env: {} });
     const second = await createWorkspace(root, 'existing', { exec, env: {} });
     expect(first).toMatchObject({ created: false, gitInitialized: false });
     expect(second).toMatchObject({ created: false, gitInitialized: false });
     expect(exec).not.toHaveBeenCalled();
-    expect(readFileSync(path.join(dir, '.gitignore'), 'utf8')).toBe('node_modules\n.harness/\n');
+    expect(readFileSync(path.join(dir, '.gitignore'), 'utf8')).toBe('dist\n.harness/\n');
   });
 
   it('refuses a symlink or a file in place of the folder', async () => {
@@ -119,6 +119,17 @@ describe('scanWorkspace', () => {
       claudeMd: null,
       claudeMdTruncated: false,
     });
+  });
+
+  it.each(['with git', 'without git'])('leaves out every folder that a command makes again, and keeps the ones that somebody can write (%s)', async (how) => {
+    if (how === 'with git') git('init', '--quiet');
+    const kept = ['build/a', 'dist/a', 'packages/p/vendor/a', 'target/a', 'venv.md'];
+    for (const file of kept) put(file);
+    for (const folder of ['.harness', 'node_modules', '.pnpm-store', '.venv', 'venv', '__pycache__', '.tox', '.next', '.nuxt', '.turbo', '.gradle', '.mypy_cache', '.pytest_cache', '.ruff_cache']) {
+      put(`${folder}/x`);
+      put(`packages/p/${folder}/x`);
+    }
+    expect((await scan()).files).toEqual(kept);
   });
 
   it('lists symlinks and never follows them, also when they loop or lead nowhere', async () => {

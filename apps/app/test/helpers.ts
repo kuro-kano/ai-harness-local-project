@@ -6,7 +6,7 @@ import { pino } from 'pino';
 import type { Logger } from 'pino';
 import type { WebSocket } from 'ws';
 import { JsonRpcPeer, RPC_ERROR, RUNNER_CHANNEL_PATH, RpcError, appApi, runnerApi } from '@harness/shared';
-import type { AppApi, AuthStatusResult, RunnerApi, SessionConfig, ToolResultFile, WorkspaceCreateResult, WorkspaceScanResult, WsEvent } from '@harness/shared';
+import type { AppApi, AuthStatusResult, RestoreResult, RunnerApi, SessionConfig, SnapshotChanges, SnapshotInfo, ToolResultFile, WorkspaceCreateResult, WorkspaceScanResult, WsEvent } from '@harness/shared';
 import type { AppConfig } from '../src/config.ts';
 import { createHarness } from '../src/harness.ts';
 import type { Harness } from '../src/harness.ts';
@@ -152,6 +152,14 @@ export type FakeRunnerOptions = {
   permissionMode?: (wanted: string, id: string) => string | null;
   /** Answers session.readToolResult; without this there is no such file. */
   toolResult?: (request: { id: string; path: string }) => ToolResultFile;
+  /** Runs before snapshot.take is answered; throw to refuse it. */
+  onSnapshot?: (workspace: string, sessionId: string) => void | Promise<void>;
+  /** Answers snapshot.list, compare and restore; throw to refuse one. */
+  snapshots?: {
+    list?: (workspace: string) => SnapshotInfo[];
+    compare?: (workspace: string, id: string) => SnapshotChanges;
+    restore?: (workspace: string, id: string, paths: string[]) => RestoreResult;
+  };
   /** Runs before session.* requests are answered; throw to refuse one. */
   onSession?: (method: SessionCall['method'], id: string) => void | Promise<void>;
 };
@@ -165,6 +173,8 @@ export type SessionCall =
 export type FakeRunner = {
   /** session.* requests in the order they came. */
   calls: SessionCall[];
+  /** snapshot.take requests. `after`: how many session.* requests had come by then. */
+  snapshots: { workspace: string; sessionId: string; after: number }[];
   live: Set<string>;
   socket: WebSocket;
   peer: JsonRpcPeer<RunnerApi, AppApi>;
@@ -186,7 +196,7 @@ export const OAUTH_STATUS: AuthStatusResult = {
  */
 export async function connectRunner(h: Harness, options: FakeRunnerOptions = {}): Promise<FakeRunner> {
   await h.internalServer.ready();
-  const runner = { authStatusCalls: 0, calls: [], live: new Set(options.liveSessionIds) } as unknown as FakeRunner;
+  const runner = { authStatusCalls: 0, calls: [], snapshots: [], live: new Set(options.liveSessionIds) } as unknown as FakeRunner;
   const socket = await h.internalServer.injectWS(
     RUNNER_CHANNEL_PATH,
     { headers: { authorization: `Bearer ${options.secret ?? TEST_RUNNER_SECRET}` } },
@@ -212,6 +222,14 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
           claudeMdTruncated: false,
           ...options.workspaceScan?.(name),
         }));
+        peer.handle('snapshot.take', async ({ workspace, sessionId }) => {
+          runner.snapshots.push({ workspace, sessionId, after: runner.calls.length });
+          await options.onSnapshot?.(workspace, sessionId);
+          return { id: '1766150000000' };
+        });
+        peer.handle('snapshot.list', ({ workspace }) => ({ snapshots: options.snapshots?.list?.(workspace) ?? [] }));
+        peer.handle('snapshot.compare', ({ workspace, id }) => options.snapshots?.compare?.(workspace, id) ?? { changes: [], total: { deleted: 0, changed: 0, added: 0 } });
+        peer.handle('snapshot.restore', ({ workspace, id, paths }) => options.snapshots?.restore?.(workspace, id, paths) ?? { restored: paths.length, failed: [], savedAs: '1766150000001' });
         const take = async (call: SessionCall) => {
           runner.calls.push(call);
           await options.onSession?.(call.method, call.id);

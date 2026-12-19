@@ -136,6 +136,8 @@ const Entry = memo(function Entry({ item, name }: { item: Other; name: string })
     case 'auto-accept':
       if (item.refused !== null) return <Note>{`${formatTime(item.at)} ปิดอนุมัติอัตโนมัติแล้ว เพราะ Claude Code ใช้กับ model นี้ไม่ได้`}</Note>;
       return <Note>{`${formatTime(item.at)} ${item.enabled ? 'เปิดอนุมัติอัตโนมัติ' : 'ปิดอนุมัติอัตโนมัติ'}`}</Note>;
+    case 'snapshot-failed':
+      return <Note>{`${formatTime(item.at)} turn นี้ไม่มีจุดย้อนไฟล์ ${item.reason === 'timeout' ? 'เพราะเก็บไฟล์ไม่เสร็จใน 30 วินาที' : `เพราะเก็บไฟล์ไม่ได้: ${item.message}`}`}</Note>;
     case 'note':
       return <Note>{`${formatTime(item.at)} ${item.note === 'stopped' ? 'หยุดกลาง turn' : 'สรุป context เพื่อให้สั้นลง (compact)'}`}</Note>;
   }

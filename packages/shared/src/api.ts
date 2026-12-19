@@ -15,6 +15,7 @@ import { Plan, PlanValidationContext } from './plan.ts';
 import { PlannerError, PlannerState } from './planner.ts';
 import { WorkspaceScanResult } from './rpc/methods.ts';
 import { SettingsSchema } from './settings.ts';
+import { RestorePaths, RestoreResult, SnapshotChanges, SnapshotInfo } from './snapshots.ts';
 import { WorkspaceName } from './workspace.ts';
 
 /** Request and response bodies of the browser ↔ app REST API. Times are epoch milliseconds. */
@@ -57,6 +58,28 @@ export type CreateWorkspaceResponse = z.infer<typeof CreateWorkspaceResponse>;
 /** GET /api/workspaces/:name/scan: what the runner found. */
 export const WorkspaceScanResponse = WorkspaceScanResult;
 export type WorkspaceScanResponse = z.infer<typeof WorkspaceScanResponse>;
+
+/** A session, for the undo screen. */
+export const SnapshotSession = z.object({ id: z.string(), role: SessionRole, key: z.string().nullable(), taskId: z.string(), taskTitle: z.string() });
+export type SnapshotSession = z.infer<typeof SnapshotSession>;
+
+/** `session`: whose turn came after it. Null for one that a restore took (`sessionId` is null too), and for a session that is gone. */
+export const SnapshotDto = SnapshotInfo.extend({ session: SnapshotSession.nullable() });
+export type SnapshotDto = z.infer<typeof SnapshotDto>;
+
+/** GET /api/workspaces/:name/snapshots: newest first. `busy`: who is writing there now, so that nothing can be restored. */
+export const SnapshotsResponse = z.object({ snapshots: z.array(SnapshotDto), busy: z.array(SnapshotSession) });
+export type SnapshotsResponse = z.infer<typeof SnapshotsResponse>;
+
+/** GET /api/workspaces/:name/snapshots/:id: what changed since. */
+export const SnapshotChangesResponse = SnapshotChanges;
+export type SnapshotChangesResponse = z.infer<typeof SnapshotChangesResponse>;
+
+/** POST /api/workspaces/:name/snapshots/:id/restore. 409 while a session that can write is at work there. */
+export const RestoreRequest = z.strictObject({ paths: RestorePaths });
+export type RestoreRequest = z.infer<typeof RestoreRequest>;
+export const RestoreResponse = RestoreResult;
+export type RestoreResponse = z.infer<typeof RestoreResponse>;
 
 // --- approvals ----------------------------------------------------------
 
@@ -289,6 +312,8 @@ export const HARNESS_EVENT = {
   limited: 'harness.limited',
   /** Auto-accept was turned on or off. */
   autoAccept: 'harness.auto_accept',
+  /** A turn began without a snapshot of the workspace. */
+  snapshotFailed: 'harness.snapshot_failed',
 } as const;
 /**
  * `plan`: the approved prompt of plan v`planVersion`, main's first message. It counts as the
@@ -306,6 +331,10 @@ export type HarnessNotRunEvent = z.infer<typeof HarnessNotRunEvent>;
 /** `refused`: why Claude Code would not run in `auto`, so the harness turned it off. Null when the user changed it. */
 export const HarnessAutoAcceptEvent = z.object({ enabled: z.boolean(), refused: z.string().nullable() });
 export type HarnessAutoAcceptEvent = z.infer<typeof HarnessAutoAcceptEvent>;
+
+/** Why there is no snapshot: it took too long, or `message` says what went wrong. */
+export const HarnessSnapshotFailedEvent = z.object({ reason: z.enum(['timeout', 'failed']), message: z.string() });
+export type HarnessSnapshotFailedEvent = z.infer<typeof HarnessSnapshotFailedEvent>;
 
 /** The plan limit a session has hit; the payload of `harness.limited`. */
 export const SessionLimit = z.object({

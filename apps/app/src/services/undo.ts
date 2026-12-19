@@ -1,0 +1,87 @@
+import { eq, inArray } from 'drizzle-orm';
+import { RPC_ERROR, RpcError } from '@harness/shared';
+import type { RestoreResponse, SnapshotChangesResponse, SnapshotSession, SnapshotsResponse } from '@harness/shared';
+import type { Db } from '../db/client.ts';
+import { sessions, tasks, workspaces } from '../db/schema.ts';
+import { HttpError } from '../http-error.ts';
+import type { SessionManager } from '../sessions/manager.ts';
+import type { RunnerHub } from './runner-hub.ts';
+import { runnerError } from './workspaces.ts';
+
+/** Longer than the runner lets a snapshot or a comparison take, also behind another one. */
+const READ_TIMEOUT_MS = 120_000;
+/** A restore looks at the files twice, and has 5 minutes to write them. */
+const RESTORE_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * The undo screen (DESIGN.md "ย้อนไฟล์ (undo)"). The runner has the snapshots; app knows whose turn
+ * each one came before, and whether a session is writing in the workspace now. The snapshots
+ * themselves are taken by the SessionManager, before a turn.
+ */
+export class UndoService {
+  readonly #db: Db;
+  readonly #runner: Pick<RunnerHub, 'request'>;
+  readonly #sessions: Pick<SessionManager, 'writersIn'>;
+
+  constructor(deps: { db: Db; runner: Pick<RunnerHub, 'request'>; sessions: Pick<SessionManager, 'writersIn'> }) {
+    this.#db = deps.db;
+    this.#runner = deps.runner;
+    this.#sessions = deps.sessions;
+  }
+
+  async list(name: string): Promise<SnapshotsResponse> {
+    const workspaceId = this.#workspaceId(name);
+    const { snapshots } = await this.#runner.request('snapshot.list', { workspace: name }, { timeoutMs: READ_TIMEOUT_MS }).catch((error: unknown) => {
+      throw toHttpError(error, 'workspace_folder_missing');
+    });
+    const known = this.#describe(snapshots.flatMap((s) => s.sessionId ?? []));
+    const busy = this.#describe(this.#sessions.writersIn(workspaceId).map((s) => s.id));
+    return {
+      snapshots: snapshots.map((s) => ({ ...s, session: (s.sessionId !== null && known.get(s.sessionId)) || null })),
+      busy: [...busy.values()],
+    };
+  }
+
+  async compare(name: string, id: string): Promise<SnapshotChangesResponse> {
+    this.#workspaceId(name);
+    return this.#runner.request('snapshot.compare', { workspace: name, id }, { timeoutMs: READ_TIMEOUT_MS }).catch((error: unknown) => {
+      throw toHttpError(error, 'snapshot_not_found');
+    });
+  }
+
+  /**
+   * Not while a session is in a turn that can write: it would work on files that change under it. A
+   * turn that begins during the restore waits for it, because its snapshot is behind it in the
+   * runner's line.
+   */
+  async restore(name: string, id: string, paths: string[]): Promise<RestoreResponse> {
+    const [writer] = this.#sessions.writersIn(this.#workspaceId(name));
+    if (writer) throw new HttpError(409, 'workspace_busy', `The session ${writer.key ?? writer.id} is at work in workspaces/${name}. Stop it, or wait until it is done.`);
+    return this.#runner.request('snapshot.restore', { workspace: name, id, paths }, { timeoutMs: RESTORE_TIMEOUT_MS }).catch((error: unknown) => {
+      throw toHttpError(error, 'snapshot_not_found');
+    });
+  }
+
+  #workspaceId(name: string): string {
+    const row = this.#db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.name, name)).get();
+    if (!row) throw new HttpError(404, 'workspace_not_found', 'No such workspace.');
+    return row.id;
+  }
+
+  #describe(ids: readonly string[]): Map<string, SnapshotSession> {
+    const rows = this.#db
+      .select({ id: sessions.id, role: sessions.role, key: sessions.key, taskId: tasks.id, taskTitle: tasks.title })
+      .from(sessions)
+      .innerJoin(tasks, eq(sessions.taskId, tasks.id))
+      .where(inArray(sessions.id, [...new Set(ids)]))
+      .all();
+    return new Map(rows.map((row) => [row.id, row]));
+  }
+}
+
+/** `missing`: what it means that the runner refuses the parameters. The names themselves are valid. */
+function toHttpError(error: unknown, missing: 'workspace_folder_missing' | 'snapshot_not_found'): HttpError {
+  if (error instanceof RpcError && error.code === RPC_ERROR.INVALID_PARAMS) return new HttpError(404, missing, error.message);
+  if (error instanceof RpcError && error.code === RPC_ERROR.TIMEOUT) return new HttpError(504, 'snapshot_timeout', error.message);
+  return runnerError(error);
+}

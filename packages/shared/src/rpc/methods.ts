@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Effort, SessionPermissionMode } from '../enums.ts';
 import { SessionConfig } from '../session-config.ts';
+import { RestorePaths, RestoreResult, SnapshotChanges, SnapshotId, SnapshotInfo } from '../snapshots.ts';
 import { WorkspaceName } from '../workspace.ts';
 
 /**
@@ -21,6 +22,7 @@ export const RUNNER_AUTH_HEADER = 'authorization';
 
 const Ok = z.strictObject({ ok: z.literal(true) });
 const SessionRef = z.strictObject({ id: z.string().min(1) });
+const SnapshotRef = z.strictObject({ workspace: WorkspaceName, id: SnapshotId });
 
 // --- app → runner ---------------------------------------------------------
 
@@ -69,6 +71,17 @@ export const runnerApi = {
     'limits.check': { params: z.strictObject({ model: z.string().min(1), effort: Effort }), result: z.strictObject({ messages: z.array(z.unknown()) }) },
     'workspace.create': { params: z.strictObject({ name: WorkspaceName }), result: WorkspaceCreateResult },
     'workspace.scan': { params: z.strictObject({ name: WorkspaceName }), result: WorkspaceScanResult },
+    /**
+     * Before a turn that can write. The runner stops after 30 seconds (TIMEOUT), and answers only when
+     * nothing reads the workspace any more. The newest one again when nothing has changed since.
+     */
+    'snapshot.take': { params: z.strictObject({ workspace: WorkspaceName, sessionId: z.string().min(1) }), result: z.strictObject({ id: SnapshotId }) },
+    /** Newest first. */
+    'snapshot.list': { params: z.strictObject({ workspace: WorkspaceName }), result: z.strictObject({ snapshots: z.array(SnapshotInfo) }) },
+    /** What changed since. INVALID_PARAMS for a snapshot that is not there (any more). */
+    'snapshot.compare': { params: SnapshotRef, result: SnapshotChanges },
+    /** Saves the files as they are, then brings back the ones named. Paths that have not changed are left alone. */
+    'snapshot.restore': { params: SnapshotRef.extend({ paths: RestorePaths }), result: RestoreResult },
     'session.start': { params: z.strictObject({ config: SessionConfig }), result: Ok },
     'session.send': { params: z.strictObject({ id: z.string().min(1), message: z.string() }), result: Ok },
     'session.interrupt': { params: SessionRef, result: Ok },

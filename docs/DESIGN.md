@@ -158,6 +158,7 @@ Agent เริ่มต้น:
   - **app**: ตรวจ `permission.request` ซ้ำ และเป็นชั้นเดียวที่เห็น `blockedPath` ของ Bash
   - hook รู้จักโฟลเดอร์ของ session อื่นใน Bash จากข้อความของคำสั่งเท่านั้น: ต้องมี `/sessions/` ตามด้วย UUID (หรือ `planner-` กับ UUID) ติดกัน สิ่งที่หลุดดูใต้ตาราง Security
 - **ใน transcript** call ที่ harness ปฏิเสธขึ้น "ถูกปฏิเสธ: " กับเหตุผล ("ไฟล์ของ session อื่น", "อยู่นอก workspace" หรือ "ตรวจ path ไม่ได้") ไม่มีไฟแดงและไม่นับเป็น error เปิดแถวแล้วเห็นเหตุผลที่ agent ได้ hook ตอบเป็นการตัดสินใจ `deny` เสมอ รวมตอนที่ตรวจ path ไม่ได้ แต่ Claude Code เขียนผลเป็น "PreToolUse:Bash hook error: …" ("ความต่างของ SDK" ข้อ 32) web จึงรู้จากคำนำนั้น หรือจากเหตุผลของ app ที่ตอบผ่าน `canUseTool` (`harnessRefusal()` ใน `@harness/shared`) agent ยังเห็นข้อความเดิมของ Claude Code
+- **โฟลเดอร์ของ snapshot** (`/sessions/snapshots`, ตั้งแต่ P3): มีไฟล์ของทุก workspace ปฏิเสธแบบเดียวกับโฟลเดอร์ของ session อื่น ทั้ง tool ที่ใช้ไฟล์ และ Bash ที่มี path นี้อยู่ตรงๆ
 - **โฟลเดอร์ของ Planner** (`/sessions/planner-<task id>`, ตั้งแต่ P2): มีคำขอของ task, agent catalog และแผนทุก version Planner ใช้คนเดียว ถือเป็นโฟลเดอร์ของ session อื่นสำหรับทุก session: tool ที่ใช้ไฟล์ถูกปฏิเสธด้วยกติกาเดิม และ Bash ที่มี `/sessions/planner-<task id>` อยู่ตรงๆ ถูกปฏิเสธเหมือน `/sessions/<session id>`
 - **memory ปิดทุก session** (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`): ไม่มีอะไรข้าม session ตามหลัก session isolation
 - app รู้ที่อยู่ของโฟลเดอร์จาก `sessionsDir` ใน `runner.hello` จึงใช้ได้ทั้งใน Docker และตอน dev
@@ -400,6 +401,59 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 
 ตัดสินใจ 2026-12-14 และทำใน P3: ก่อนทุก turn ของ session ที่เขียนได้ ทั้ง main และ worker harness เก็บ snapshot ของ workspace ไว้ใน git folder ของ harness เองใต้ `sessions/` ไม่ใช่ ref ใน `.git` ของ workspace และมีหน้าจอให้เลือกไฟล์ที่จะกู้คืน ต้องมีเพราะ `coder` คงเป็น `acceptEdits` จึงลบไฟล์ใน workspace ได้โดยไม่มีการ์ด (ความต่างของ SDK ข้อ 34) และ git กู้งานที่ยังไม่ commit ไม่ได้
 
+**เก็บเมื่อไหร่**
+
+- app ส่ง `snapshot.take` ก่อน `session.send` ของข้อความที่เริ่ม turn: ข้อความแรก, ข้อความถัดไป, Resume และการตอบการ์ด budget ข้อความที่ส่งระหว่าง turn เข้า turn เดิม จึงไม่เก็บใหม่
+- "เขียนได้" คือมี `Write`, `Edit`, `NotebookEdit` หรือ `Bash` ใน `tools` (`canWrite()` ใน `@harness/shared` ใช้กับ write lock ด้วย) agent ที่อ่านอย่างเดียวไม่มี snapshot
+- **ไม่เกิน 30 วินาทีต่อ snapshot** เกินแล้ว runner หยุด git ทิ้ง snapshot นั้น และตอบ app เมื่อ process ของ git จบแล้วเท่านั้น app จึงรอคำตอบโดยไม่มี timeout ของตัวเอง ไม่เช่นนั้น turn อาจเริ่มระหว่างที่ git ยังอ่านไฟล์อยู่
+- **เก็บไม่ได้ turn ก็ไปต่อ** และ transcript บอกว่า turn นั้นไม่มีจุดย้อนไฟล์ พร้อมเหตุผล (event `harness.snapshot_failed`: `timeout` หรือ `failed`) ยกเว้น runner หลุด ซึ่งส่งข้อความไม่ได้อยู่แล้ว
+- ถ้าไฟล์เหมือน snapshot ล่าสุดทุกไฟล์ ไม่เก็บซ้ำ รายการจึงแสดงตัวเดิมกับ turn แรกที่ตามมา
+
+**เก็บที่ไหน อย่างไร** (`apps/runner/src/snapshots.ts`)
+
+- git folder ต่อ workspace ที่ `/sessions/snapshots/<workspace>` snapshot หนึ่งตัวคือ commit ที่ไม่มี parent กับ ref `refs/snapshots/<เวลาเป็น ms>` การเขียน ref เป็นคำสั่งสุดท้าย snapshot ที่ถูกตัดกลางทางหรือค้างเพราะล่มจึงไม่เคยขึ้นในรายการ lock ที่ค้างถูกลบก่อนใช้ครั้งถัดไป
+- ทุกไฟล์เก็บและกู้คืนตรงกันทุก byte: `info/attributes` ของ harness ปิด `text`, `eol`, `ident`, `filter` และ `working-tree-encoding` ซึ่งชนะ `.gitattributes` ใน workspace
+- เก็บ **50 ตัวล่าสุด** ต่อ workspace ตัวที่เกินถูกลบ ref แล้ว `git prune` ลบเนื้อหาที่มีเฉพาะในตัวนั้น รวมของ snapshot ที่ถูกตัด ปิด gc อัตโนมัติ และการลบทำหลังตอบ app แล้ว turn จึงไม่ต้องรอ
+- ทำทีละอย่างต่อ workspace: snapshot, เทียบ, กู้คืน และลบของเก่าไม่ซ้อนกัน workspace อื่นไม่ต้องรอ
+
+**ไฟล์ไหนบ้าง**: git ของ harness ไล่เองด้วย `ls-files --cached --others --exclude-standard` โดยไม่ใช้ `.git` ของ workspace เลย จึงต่างจากรายการของ `workspace.scan`:
+
+- เก็บไฟล์ที่ `.gitignore` ทุกระดับไม่ ignore และไฟล์ที่เคยเก็บแล้วแม้ถูก ignore ทีหลัง (`.gitignore` ที่ agent เพิ่มจึงซ่อนการลบไม่ได้)
+- ไม่เก็บไฟล์ที่ git ของ workspace track แต่ `.gitignore` ignore และเก็บไฟล์ที่ `.git/info/exclude` ของ workspace ignore เพราะทั้งสองอย่างอยู่ใน `.git`
+- ข้ามโฟลเดอร์เหล่านี้ทุกระดับ ไม่ว่า `.gitignore` หรือ git ของ workspace จะว่าอย่างไร (`SKIPPED_FOLDERS` ใน `workspace.ts` รายการเดียวกับ `workspace.scan`): `.git`, `.harness`, `node_modules`, `.pnpm-store`, `.venv`, `venv`, `__pycache__`, `.tox`, `.next`, `.nuxt`, `.turbo`, `.gradle`, `.mypy_cache`, `.pytest_cache` และ `.ruff_cache` ส่วน `dist`, `build`, `target` และ `vendor` เก็บ เว้นแต่ถูก ignore เพราะอาจมีไฟล์ที่คนเขียน
+- ข้ามไฟล์ที่ใหญ่กว่า 50 MB, ไฟล์ที่อ่านไม่ได้ และชื่อที่ git เก็บไม่ได้ ทุกตัวขึ้นชื่อพร้อมเหตุผลในหน้าจอ
+
+**git ไม่รันอะไรจาก workspace** (ตัดสินใจ 2026-12-19 ตามที่ user ขอ) agent เขียนทุกอย่างใน workspace ได้ รวม `.git` ทุกคำสั่ง git ของ undo จึงผ่าน helper เดียว (`apps/runner/src/snapshot-git.ts`):
+
+- ไม่รัน git กับ `.git` ของ workspace เลย: `GIT_DIR` คือโฟลเดอร์ของ harness และ `GIT_WORK_TREE` คือ workspace `.git/config` ที่มีบรรทัดผิดทำให้ git ปกติจบด้วย "bad config line" แต่ undo ทำงานได้ครบ (มี test)
+- env ของ git สร้างใหม่ทั้งหมด (`PATH`, `HOME` ที่ชี้โฟลเดอร์ของ harness, `LANG` และ `GIT_*` ที่ helper ตั้งเอง) ตัวแปร `GIT_*` ของ runner เช่น `GIT_EXTERNAL_DIFF` จึงไปไม่ถึง git
+- `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` และ `GIT_ATTR_NOSYSTEM=1`: ไม่อ่าน config ของระบบหรือของ user
+- `-c core.fsmonitor=false`, `-c core.hooksPath=/dev/null`, `GIT_NO_LAZY_FETCH=1` และ `GIT_ALLOW_PROTOCOL` ว่าง: ไม่มี fsmonitor, hook หรือการดึง object ที่ขาด
+- การเทียบใช้ `diff-tree` ระหว่าง tree สองอันที่ git ของ harness เก็บ พร้อม `--no-ext-diff`, `--no-textconv` และ `--ignore-submodules=all` ไม่ใช้ `git diff` หรือ `git status`
+- **repository ที่ซ้อนอยู่ใน workspace**: ไม่บันทึกเป็น gitlink เพราะเมื่อมี gitlink `git status` เข้าไปรัน git ในนั้น และรัน filter แบบ clean ของมันแม้ตั้ง `core.fsmonitor=false` (วัด 2026-12-19 กับ git 2.53) helper ตั้ง `diff.ignoreSubmodules=all` และ `submodule.recurse=false` ไว้อีกชั้น
+- test ใช้ workspace ที่ตั้งกับดัก 10 แบบ (fsmonitor, hook, filter แบบ clean และ smudge, `diff.external`, textconv, `GIT_EXTERNAL_DIFF`, การดึง object ของ partial clone, fsmonitor และ filter ของ repository ที่ซ้อน) แต่ละแบบเขียน marker ของตัวเอง git ปกติรันครบทั้ง 10 แบบ ส่วน snapshot, การเทียบ และการกู้คืนไม่รันเลย
+
+**Symlink**: เก็บตัว link ไม่ตาม link และไม่เก็บเนื้อหาของปลายทาง การกู้คืนไม่เขียน ไม่แก้ และไม่ลบอะไรนอก workspace: โฟลเดอร์ที่กลายเป็น link ถูกแทนด้วยโฟลเดอร์จริง, ลบ link ที่เพิ่มมาลบแค่ link และ link เดิมกลับมาเป็น link
+
+**กู้คืน** (หน้า "ย้อนไฟล์" ที่ `/workspaces/<ชื่อ>/undo` เปิดจากปุ่ม ⋯ ของ session)
+
+- เลือกเวลา แล้วเห็นไฟล์ที่ต่างจากตอนนั้น 3 กลุ่ม: ถูกลบ (เลือกไว้ให้แล้ว), ถูกแก้ และเพิ่มใหม่ (เลือก = ลบ และหน้าจอบอกจำนวนที่จะถูกลบ) แสดงไม่เกิน 2,000 ไฟล์ต่อครั้ง
+- **เก็บไฟล์ของตอนนี้เป็น snapshot ใหม่ก่อนเสมอ** จึงย้อนการย้อนได้ ถ้าเก็บไม่ได้ ไม่กู้คืนอะไร
+- แทนที่หรือลบเฉพาะสิ่งที่ snapshot ใหม่นั้นเก็บไว้แล้ว ไฟล์ที่เก็บไม่ได้ (เช่น ใหญ่เกิน) หรือโฟลเดอร์ที่ยังมีไฟล์ที่ไม่ได้เก็บ ซึ่งขวางที่ของไฟล์ที่จะกลับมา จึงอยู่เหมือนเดิม และหน้าจอบอกชื่อกับเหตุผล ต้องเช็คเองเพราะ `git checkout-index --force` ลบทั้งโฟลเดอร์ที่ขวาง (วัดแล้ว)
+- ผลมาจากการดูไฟล์จริงอีกครั้งหลังเขียน ไม่ใช่จากที่ git บอก มีเวลา 5 นาที
+- **ไม่ให้กู้คืนระหว่างที่ session ที่เขียนได้อยู่กลาง turn ใน workspace นั้น** ไม่ว่าของงานไหน (409 `workspace_busy`) turn ที่เริ่มระหว่างกู้คืนรอจนเสร็จ เพราะ snapshot ของมันต่อคิวอยู่
+
+**ไม่ครอบ**
+
+- ไฟล์ที่ถูก ignore เช่น `.env` และไฟล์ที่ git ของ workspace track แต่ `.gitignore` ignore
+- โฟลเดอร์ที่ข้าม: ติดตั้งหรือ build ใหม่
+- `.git` เอง รวม commit และ branch (`rm -rf .git` ยังถาม)
+- ไฟล์ใน repository ที่ซ้อนอยู่ใน workspace
+- ไฟล์ที่สร้างแล้วลบใน turn เดียวกัน
+- สิทธิ์ของไฟล์นอกจาก exec bit, เวลาแก้ไข และโฟลเดอร์ว่าง
+- ไฟล์ที่ใหญ่กว่า 50 MB, อ่านไม่ได้ หรือมีชื่อที่ git เก็บไม่ได้
+- คำสั่งที่จงใจลบ snapshot: ดู "ข้อจำกัดที่รู้แล้ว"
+
 ### กรณีผิดปกติ
 
 | เหตุการณ์ | ระบบทำอะไร |
@@ -586,6 +640,7 @@ UI ออกแบบเป็นแผงควบคุม: ไฟสถาน
 | New task | ช่องพิมพ์งาน, workspace, budget ของงาน, Planner effort (xhigh หรือ high พร้อมคำอธิบายสั้นๆ), สวิตช์ "ข้าม Planner" (ค่าเริ่มต้นจาก Settings) ที่แสดงช่องเลือก agent เฉพาะเมื่อเปิด, ปุ่ม "ร่างแผน" หรือ "เริ่มงาน" และรายการ agent ใต้ฟอร์ม แนบไฟล์ยังไม่ทำ และค่าร่างแผนเฉลี่ยมาพร้อมหน้า Usage ของ P4 |
 | Agents | รายการ agent, แก้ AGENT.md ใน Monaco พร้อม validate |
 | Workspaces | สร้าง/ลบ, ดู summary, แก้ `CLAUDE.md` |
+| ย้อนไฟล์ | เปิดจากปุ่ม ⋯ ของ session: จุดย้อนของ workspace เรียงใหม่สุดก่อน, ไฟล์ที่ต่างจากตอนนั้น (ถูกลบ, ถูกแก้, เพิ่มใหม่) ให้เลือก, ปุ่มย้อน และสิ่งที่เก็บไม่ได้ (ดู "ย้อนไฟล์ (undo)") |
 | Usage | การใช้ limit 5 ชั่วโมงและรายสัปดาห์, เดือนนี้, กราฟ 14 วัน, แยกตาม model หรือ agent, แยกตามงาน, token ที่อ่านจาก cache, token ของ Ollama |
 | Settings | Claude auth (subscription หรือ API key), budget, Planner effort, concurrency, Ollama models, MCP servers, theme, รหัสผ่าน (อ่านอย่างเดียว: มาจาก `HARNESS_PASSWORD` ใน `.env` แก้แล้ว restart) และ Writer ต่อ workspace (อ่านอย่างเดียว: 1 เพราะ write lock อาศัยค่านี้) |
 | First-run | เช็ค Claude auth และ Ollama, เลือก Ollama model, สร้าง workspace แรก |
@@ -599,11 +654,11 @@ Task view:
 - **Rail ซ้าย**: ปุ่มงานใหม่ งานล่าสุดอยู่บน แต่ละงานมีไฟสถานะและบรรทัดสถานะ ล่างสุดคือ Agents, Usage, Settings, meter ตามโหมด auth (โหมด subscription: การใช้ limit 5 ชั่วโมงและรายสัปดาห์ · โหมด API key: ค่าใช้จ่ายวันนี้เทียบ budget ต่อวัน) และสถานะ Claude กับ Ollama
 - **หัวงาน**: ชื่องาน คำขอแบบย่อ workspace ค่าใช้จ่ายของงานเทียบ budget ปุ่มหยุดงาน (ขึ้นระหว่างร่างด้วย และหยุดร่าง) และปุ่มปิดงานซึ่งซ่อนระหว่างวางแผนและเมื่องานถูกยกเลิก
 - **Session line**: แถวบนสุดวาด Planner → main → workers แต่ละ node มีไฟสถานะและบรรทัดสถานะ เส้นประคือยังไม่เริ่ม กด node เพื่อเปิด transcript และรายละเอียดของ session นั้น บรรทัดสถานะของ session ที่ `running` คือสิ่งที่กำลังทำล่าสุด (ดู "Session กำลังทำอะไร") ทุก session ไม่ใช่เฉพาะตัวที่เปิดดูอยู่ ก่อน call แรกของ turn เป็น model กับ effort node ของ session ที่เปิดอนุมัติอัตโนมัติมีป้าย "อนุมัติอัตโนมัติ"
-- **Transcript**: ข้อความ stream แบบ real-time, tool call เป็นแถวบรรทัดเดียว (`Read src/auth.ts`, `Bash Run the tests npm test`) กดเพื่อดู input และ output, ความคิดของ model เป็นแถวพับสี `--muted` ในรายการเดียวกัน, บรรทัดล่างสุดระหว่างทำงานบอกสิ่งที่กำลังทำล่าสุด (ดู "Session กำลังทำอะไร"), แถวมีกรอบ `--line` ตอน hover, focus ด้วยคีย์บอร์ด หรือเปิดอยู่ พื้นเป็น `--track` และกรอบเป็น `--line-strong` (อย่างน้อย 3:1 กับ `--surface`), icon และชื่อ tool เป็นสี `--accent` (ดู "แถว tool และ diff"), จุดสีขึ้นเฉพาะแถวที่รอคุณหรือ error, mailbox (prompt จาก parent, progress, report) และการเปิดหรือปิดอนุมัติอัตโนมัติเป็นแถวตามเวลา
+- **Transcript**: ข้อความ stream แบบ real-time, tool call เป็นแถวบรรทัดเดียว (`Read src/auth.ts`, `Bash Run the tests npm test`) กดเพื่อดู input และ output, ความคิดของ model เป็นแถวพับสี `--muted` ในรายการเดียวกัน, บรรทัดล่างสุดระหว่างทำงานบอกสิ่งที่กำลังทำล่าสุด (ดู "Session กำลังทำอะไร"), แถวมีกรอบ `--line` ตอน hover, focus ด้วยคีย์บอร์ด หรือเปิดอยู่ พื้นเป็น `--track` และกรอบเป็น `--line-strong` (อย่างน้อย 3:1 กับ `--surface`), icon และชื่อ tool เป็นสี `--accent` (ดู "แถว tool และ diff"), จุดสีขึ้นเฉพาะแถวที่รอคุณหรือ error, mailbox (prompt จาก parent, progress, report) การเปิดหรือปิดอนุมัติอัตโนมัติ และ turn ที่ไม่มีจุดย้อนไฟล์เป็นแถวตามเวลา
 - **การ์ด**: Plan, Plan delta, Approval, Question, Budget และ Error ใช้ component เดียวกัน การ์ดที่รอคุณเกาะเหนือช่องพิมพ์จึงเห็นได้จากทุก session ส่วน Plan อยู่กลางหน้าระหว่างวางแผน และ Worker report อยู่ใน transcript ของ parent
 - **ช่องพิมพ์**: ส่งถึง session ที่เลือกใน session line ค่าเริ่มต้นคือ main ส่งถึง session ที่จบแล้วจะ resume session นั้น ระหว่างวางแผนส่งถึง Planner เป็น revise `Enter` ส่ง `Shift+Enter` ขึ้นบรรทัดใหม่ และ `Enter` ระหว่างที่ IME กำลังประกอบคำไม่ส่ง
 - **แถบสถานะ**: หนึ่งบรรทัดชิดขวาเหนือช่องพิมพ์ "● session · model · effort · context N%" พร้อมปุ่ม ⋯ (context เป็น "—" จนถึง P4)
-- **รายละเอียด session**: ปุ่ม ⋯ เปิด popover ขึ้นด้านบน ปิดด้วย `Esc` หรือกดข้างนอก มี model กับ effort ในบรรทัดเดียว, todo list ของ session เป็น checklist (ซ่อนเมื่อไม่มี ดู "Session กำลังทำอะไร"), context meter (compact ที่ 200K ว่างไว้จนถึง P4), ไฟล์ที่แก้ (diff จาก input ของ Edit/Write ซ่อนเมื่อไม่มี), สวิตช์ "อนุมัติอัตโนมัติ" พร้อมคำอธิบาย (เฉพาะ session ของ Claude), permission mode ที่ใช้อยู่ (`auto` เมื่อเปิดสวิตช์ หรือ `plan` ระหว่างที่ agent อยู่ใน plan mode), tools (พับเป็น "Tools N ▾") และปุ่มหยุดหรือทำต่อ แถบ budget ขึ้นเมื่อ session ใช้ไปตั้งแต่ 80% ของ budget เท่านั้น ระหว่างวางแผนแถบและ popover เป็นของ Planner: model, effort, เวลาที่ร่างล่าสุด (version, เวลาที่ได้แผน และเวลาที่ร่างใช้ ระหว่างร่างเป็นเวลาที่ผ่านไป), ค่าใช้จ่าย และประวัติแผน
+- **รายละเอียด session**: ปุ่ม ⋯ เปิด popover ขึ้นด้านบน ปิดด้วย `Esc` หรือกดข้างนอก มี model กับ effort ในบรรทัดเดียว, todo list ของ session เป็น checklist (ซ่อนเมื่อไม่มี ดู "Session กำลังทำอะไร"), context meter (compact ที่ 200K ว่างไว้จนถึง P4), ไฟล์ที่แก้ (diff จาก input ของ Edit/Write ซ่อนเมื่อไม่มี), สวิตช์ "อนุมัติอัตโนมัติ" พร้อมคำอธิบาย (เฉพาะ session ของ Claude), permission mode ที่ใช้อยู่ (`auto` เมื่อเปิดสวิตช์ หรือ `plan` ระหว่างที่ agent อยู่ใน plan mode), tools (พับเป็น "Tools N ▾"), ปุ่มหยุดหรือทำต่อ และปุ่ม "ย้อนไฟล์" ไปหน้าของ workspace นั้น แถบ budget ขึ้นเมื่อ session ใช้ไปตั้งแต่ 80% ของ budget เท่านั้น ระหว่างวางแผนแถบและ popover เป็นของ Planner: model, effort, เวลาที่ร่างล่าสุด (version, เวลาที่ได้แผน และเวลาที่ร่างใช้ ระหว่างร่างเป็นเวลาที่ผ่านไป), ค่าใช้จ่าย และประวัติแผน
 - **แจ้งเตือน**: badge ที่ title ของ tab และ browser notification เมื่อมีการ์ดรอ หรือ task จบ
 - **Keyboard**: `Ctrl+K` command palette, `Ctrl+Enter` = ปุ่มหลักของสิ่งที่ focus อยู่ (ยืนยันแผนในการ์ด, เริ่มงานในหน้า New task, ส่งข้อความในช่องพิมพ์ซึ่งใช้ `Enter` อย่างเดียวก็ได้) ยกเว้นการ์ด approval ที่เป็น `defaultToNo`
 
@@ -790,6 +845,9 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `POST /api/agents/validate` | ตรวจ AGENT.md โดยไม่บันทึก ตอบ error และ warning พร้อมเลขบรรทัด |
 | `GET/POST/DELETE /api/workspaces` | จัดการ workspace (`DELETE` ยังไม่ทำใน P1) |
 | `GET /api/workspaces/:name/scan` | file tree และ `CLAUDE.md` จาก runner ตอบ 503 เมื่อ runner offline และ 404 เมื่อไม่มี workspace (`workspace_not_found`) หรือโฟลเดอร์หายไป (`workspace_folder_missing`) |
+| `GET /api/workspaces/:name/snapshots` | จุดย้อนของ workspace ใหม่สุดก่อน ตอบ `{ snapshots, busy }`: แต่ละจุดมีเวลา, session กับงานที่ตามมา (ว่าง = เก็บก่อนกู้คืน หรือ session ถูกลบแล้ว), จำนวนไฟล์ และไฟล์ที่เก็บไม่ได้ ส่วน `busy` คือ session ที่เขียนได้และอยู่กลาง turn |
+| `GET /api/workspaces/:name/snapshots/:id` | ไฟล์ที่ต่างจากตอนนั้น ไม่เกิน 2,000 พร้อมจำนวนจริงของแต่ละกลุ่ม 404 `snapshot_not_found` และ 504 `snapshot_timeout` เมื่อเกิน 30 วินาที |
+| `POST /api/workspaces/:name/snapshots/:id/restore` | body `{ paths }` ตอบ `{ restored, failed, savedAs }` (`failed` มี path กับเหตุผล `unsaved`, `folder` หรือ `failed`) ตอบ 409 `workspace_busy` ดู "ย้อนไฟล์ (undo)" |
 | `GET /api/usage`, `GET/PUT /api/settings`, `GET /api/health` | อื่นๆ |
 | `POST /api/usage/refresh` | ดึง limit ของ plan ตอนนี้ด้วย request เล็ก 1 ครั้ง ตอบเหมือน `GET /api/usage` (ดู "ความสดของ limit") ไม่สำเร็จตอบ 502, 503 เมื่อ runner offline และ 409 นอกโหมด subscription |
 | `GET /api/ollama/models` | รายการ model จาก `GET /api/tags` ของ Ollama ให้ first-run และ Settings เลือก |
@@ -801,7 +859,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 
 | ทิศทาง | Method |
 | --- | --- |
-| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
+| app → runner | `session.start(config)`, `session.send(id, message)`, `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `snapshot.take(workspace, sessionId)`, `snapshot.list(workspace)`, `snapshot.compare(workspace, id)` และ `snapshot.restore(workspace, id, paths)` (ดู "ย้อนไฟล์ (undo)"), `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
 | runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir, sessionsDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ |
 | runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath, suppressAlwaysAllowRule, defaultToNo ให้การ์ด), `harness.call(id, tool, args)` จาก harness tools |
 
@@ -810,7 +868,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 - **Planner** ใช้ method ชุดเดียวกันด้วย id `planner-<task id>` app ส่ง `session.event`, `session.ended`, `permission.*` และ id ใน `runner.hello` ที่ขึ้นต้นด้วย `planner-` ให้ PlannerService (ดู "Planner")
 
 - **cwd**: app ประกอบจาก `workspacesDir` ใน `runner.hello` ส่วน runner รับเฉพาะโฟลเดอร์จริงที่อยู่ใต้ `workspacesDir` โดยตรงและไม่ใช่ symlink ถ้าไม่ผ่านตอบ `INVALID_PARAMS` และไม่เปิด process
-- **`workspace.scan`** ตอบ path ของไฟล์เรียงตามลำดับ ไม่เกิน 2,000 ไฟล์ (เกินแล้ว `truncated`) ข้าม `.git`, `node_modules` และ `.harness` ทุกระดับ และไม่ตาม symlink
+- **`workspace.scan`** ตอบ path ของไฟล์เรียงตามลำดับ ไม่เกิน 2,000 ไฟล์ (เกินแล้ว `truncated`) ข้าม `.git`, `.harness`, `node_modules` และโฟลเดอร์อื่นใน `SKIPPED_FOLDERS` ทุกระดับ (รายการเต็มดู "ย้อนไฟล์ (undo)") และไม่ตาม symlink
   - รายการคือสิ่งที่ git เห็นใน workspace (ตัดสินใจ 2026-12-11 เพื่อไม่ให้ `dist`, `.venv` และโฟลเดอร์ที่ ignore อื่นกิน 300 path ของ Planner และจำนวนไฟล์ต่อโฟลเดอร์): `git ls-files --cached --others --exclude-standard` ลบไฟล์ที่ track แต่ลบไปแล้ว (`--deleted`) จึงได้ไฟล์ที่ track (แม้ถูก ignore) และไฟล์ที่ไม่ track ที่ `.gitignore` ทุกระดับและ `.git/info/exclude` ไม่ ignore repository ที่ยังไม่มี commit ก็ได้ไฟล์ครบ เพราะไฟล์ที่ไม่ track มาจาก `--others`
   - ใช้ git เฉพาะเมื่อ `.git` เป็นโฟลเดอร์จริง ถ้าเป็นไฟล์ `gitdir:` หรือ symlink ไล่โฟลเดอร์แทน เพราะสองแบบนั้นชี้ไป repository อื่นได้ (วัดแล้ว: ไฟล์ `gitdir:` ทำให้ `ls-files` แสดงชื่อไฟล์ใน index ของ repository อื่นที่ตั้ง skip-worktree ไว้)
   - config ของ repo เป็นของ agent เขียนได้ และ git อ่านมันเสมอ (`GIT_DIR` ที่ตั้งเองข้ามการเช็คเจ้าของ วัดแล้วกับ git 2.39.5 ใน image ของ runner และ 2.53) runner จึงรัน `git -c safe.directory=<โฟลเดอร์> -c core.fsmonitor=false -C <โฟลเดอร์> ls-files -z …` ด้วย env:
@@ -818,8 +876,9 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
     - `GIT_CONFIG_NOSYSTEM=1` และ `GIT_CONFIG_GLOBAL=/dev/null`: ไม่อ่าน config ของระบบหรือของ user และ `GIT_OPTIONAL_LOCKS=0`: ไม่เขียน index
     - `-c core.fsmonitor=false`: setting เดียวที่ทำให้ `ls-files` รันโปรแกรม (วัดแล้ว: git รันโปรแกรมนั้นถ้าไม่มี flag นี้)
     - `safe.directory` ยังส่งไว้สำหรับ git รุ่นที่เช็คเจ้าของแม้ตั้ง `GIT_DIR` เพราะ bind mount อาจเป็นของ user อื่นที่ไม่ใช่ 1000:1000
-    - ทุกข้อมี test รวม script `core.fsmonitor` ที่เขียน marker ซึ่งต้องไม่เกิด
-  - ถ้า git ตอบไม่ได้ (ไม่ใช่ repository, git ปฏิเสธ repository หรือไม่มี git) หรือ `.git` ไม่ใช่โฟลเดอร์จริง runner ไล่โฟลเดอร์ทุกไฟล์ (ข้าม `.git`, `node_modules` และ `.harness`) รายการจึงไม่ว่างเพราะ git ปฏิเสธ (มี test) ปกติ workspace เป็น repository เสมอ เพราะ `workspace.create` รัน `git init`
+    - ยังไม่กัน (วัด 2026-12-19): repository ที่ตั้งเป็น partial clone พร้อม sparse index และขาด object ของโฟลเดอร์ ทำให้ `ls-files` ดึง object เอง และรันโปรแกรมใน `remote.<ชื่อ>.uploadpack` `GIT_ALLOW_PROTOCOL` ว่างกันได้ แต่ยังไม่ได้ใส่ undo ไม่ใช้ `gitFiles()` จึงไม่เกี่ยว
+    - ข้ออื่นมี test ครบ รวม script `core.fsmonitor` ที่เขียน marker ซึ่งต้องไม่เกิด
+  - ถ้า git ตอบไม่ได้ (ไม่ใช่ repository, git ปฏิเสธ repository หรือไม่มี git) หรือ `.git` ไม่ใช่โฟลเดอร์จริง runner ไล่โฟลเดอร์ทุกไฟล์ (ข้ามโฟลเดอร์ชุดเดียวกัน) รายการจึงไม่ว่างเพราะ git ปฏิเสธ (มี test) ปกติ workspace เป็น repository เสมอ เพราะ `workspace.create` รัน `git init`
   - Planner ไม่ได้รายการทั้งหมด: input ของ Planner ตัดเหลือ 300 path ที่ตื้นที่สุด พร้อม "…and N more" และจำนวนไฟล์ของแต่ละโฟลเดอร์ชั้นบนสุด (ดู "วางแผน" ข้อ 3)
   - `treeHash` คือ SHA-256 ของ path ทั้งหมดรวมที่เกิน 2,000 จึงเปลี่ยนเมื่อเพิ่ม ลบ หรือเปลี่ยนชื่อไฟล์ ไม่ใช่เมื่อแก้เนื้อหา app เก็บไว้ใน `workspaces.tree_hash` ทุกครั้งที่ scan
   - ตอบ `claudeMd` (ไม่เกิน 64 KB เกินแล้ว `claudeMdTruncated`) ด้วย เพราะ app ไม่ได้ mount `workspaces/` ถ้า `CLAUDE.md` ไม่ใช่ไฟล์ธรรมดา เช่น symlink ได้ null
@@ -934,7 +993,8 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | ใช้ plan ผิดเงื่อนไข | ใช้คนเดียวบนเครื่องตัวเอง ไม่เปิดให้คนอื่น login หรือใช้งานผ่าน harness และให้ request ของ Claude ทุกตัวผ่าน Claude Code (Agent SDK) ไม่เรียก API ตรงด้วย OAuth token |
 | agent แก้ไฟล์นอกงาน | runner mount แค่ `workspaces/` และ `sessions/` |
 | คำสั่งอันตราย | allow/deny ต่อ agent และ Approval card `PreToolUse` hook ใน runner (ตั้งแต่ P2 ดู "โฟลเดอร์ของ session") ให้ tool ที่ใช้ไฟล์ในทุก session เข้าได้แค่ workspace และโฟลเดอร์ของ session นั้นเอง ส่วน Bash hook เห็นแค่คำสั่ง จึงต้องรอ sandbox ของ P5 ซึ่งเพิ่ม log ของทุก tool call ด้วย |
-| agent แบบ `acceptEdits` ที่มี Bash (`coder`) ลบหรือทับไฟล์ใน workspace | ไม่กัน (ตัดสินใจ 2026-12-14 ว่า `coder` คงเป็น `acceptEdits`): `rm -rf`, `mv` และคำสั่งจัดการไฟล์อื่นที่ทุก path อยู่ใน workspace รันโดยไม่มีการ์ดแม้ปิดอนุมัติอัตโนมัติ ส่วน `rm -rf .git` และ path นอก workspace ยังถาม (ความต่างของ SDK ข้อ 34) P3 ให้กู้ไฟล์คืนจาก snapshot ก่อน turn นั้นได้ (ดู "ย้อนไฟล์ (undo)") |
+| agent แบบ `acceptEdits` ที่มี Bash (`coder`) ลบหรือทับไฟล์ใน workspace | ไม่กัน (ตัดสินใจ 2026-12-14 ว่า `coder` คงเป็น `acceptEdits`): `rm -rf`, `mv` และคำสั่งจัดการไฟล์อื่นที่ทุก path อยู่ใน workspace รันโดยไม่มีการ์ดแม้ปิดอนุมัติอัตโนมัติ ส่วน `rm -rf .git` และ path นอก workspace ยังถาม (ความต่างของ SDK ข้อ 34) กู้ไฟล์คืนจาก snapshot ก่อน turn นั้นได้ (ดู "ย้อนไฟล์ (undo)") |
+| git ของ harness รันโปรแกรมที่ workspace ระบุ หรือเขียนนอก workspace ระหว่างย้อนไฟล์ | git ของ undo ไม่อ่าน `.git` ของ workspace, env สร้างใหม่ทั้งหมด, ไม่ตาม symlink และไม่บันทึก repository ที่ซ้อน มี test กับ workspace ที่ตั้งกับดัก (ดู "ย้อนไฟล์ (undo)") |
 | git ของ agent รันโปรแกรมที่ `.git/config` ของ workspace ระบุ | ยังไม่กัน (วัด 2026-12-19): `git diff` และคำสั่ง git แบบอ่านอย่างเดียวรันโดยไม่มีการ์ดแม้ใน `dontAsk` และ git รันโปรแกรมใน `core.fsmonitor`, `diff.external`, textconv และ filter แบบ clean ตามไฟล์นั้น ที่กันอยู่คือการเขียนไฟล์นั้น: `coder` ใน `acceptEdits` ขึ้นการ์ดทุกคำสั่งที่ลอง และ `reviewer` ไม่มี rule ของ `git diff` แล้ว `--output` จึงถูกปฏิเสธ (ดู "`npm test` ของ `reviewer`") |
 | Bash เปิดโฟลเดอร์ของ session อื่นโดยไม่เขียน path ตรงๆ (P5) | ยังไม่กัน: hook รู้จักแค่ `/sessions/<UUID>` ที่เขียนเต็มในคำสั่ง glob, ตัวแปร และ `cd` หลุดได้ทั้งหมด เมื่อปิดอนุมัติอัตโนมัติยังมีการ์ดหรือการตรวจ `blockedPath` ของ app เมื่อเปิดเหลือแค่ classifier รายละเอียดใต้ตารางนี้ ต้องใช้ sandbox ของ P5 |
 | อนุมัติอัตโนมัติ ก่อนมี sandbox ของ Bash และ egress proxy ของ P5 | คำสั่งและ call ที่เปลี่ยนอะไรมีแค่ classifier ของ Anthropic ตรวจ ซึ่งตัดสินผิดได้ทั้งสองทาง และไม่มีอะไรของ harness ตรวจซ้ำ ที่ harness ยังบังคับเองมีแค่ deny ของ agent, `/proc`, ขอบเขตของ tool ที่ใช้ไฟล์ (workspace และโฟลเดอร์ของ session เอง), budget และขอบเขตของ container รายละเอียดใต้ตารางนี้ |
@@ -1200,7 +1260,7 @@ App:
 - AGENT.md loader (gray-matter + Zod) with a file watcher; edits apply to new sessions only. Seed the agents from DESIGN.md.
 - Option mapping and system-prompt assembly exactly as the DESIGN.md table: preset claude_code + append, or the custom body; then the workspace CLAUDE.md (max 8,000 characters); then the Harness text every session gets; then the harness protocol block (empty until Phase 3).
 - Sessions API, events table, WebSocket fan-out (session.delta from partial messages is not stored), approval and question cards, permission_rules merged into allowedTools/disallowedTools at session start.
-- Workspaces: create (runner makes the folder, runs git init, adds .harness/ to .gitignore), list, scan.
+- Workspaces: create (runner makes the folder, runs git init, adds .harness/ to .gitignore; a .gitignore that it makes itself also names node_modules/), list, scan.
 - Startup reconciliation: sessions marked running that the runner does not list in runner.hello become interrupted.
 - Subscription mode: build the usage ledger from SDK messages (one row per API message id, source sdk), priced at API rates from models.yaml as an API-equivalent cost. Check session and task caps after each assistant message and interrupt with a budget card when over. Keep plan_limits from rate_limit_event (status, resetsAt, utilization when present, unifiedWindows when present). When the 5-hour window passes the settings threshold, queue new workers instead of starting them. On status rejected, mark sessions limited and resume them after resetsAt if auto-resume is on.
 
@@ -1235,7 +1295,7 @@ Implement Phase 3 of docs/DESIGN.md: orchestrator / worker sessions.
 - Lift the Phase 2 limits: the Planner's schema carries workers again (with workers.max_per_plan in the schema if Phase 2 measured that Claude Code and the API enforce maxItems), the Planner input drops "orchestration is not available yet", validatePlan uses workers.max_per_plan, and Confirm accepts plans with workers.
 - Orchestrator in app: spawn_worker with a key from the approved plan -> start or queue; any other key (agent required) or a worker the plan marks manual -> plan_delta approval and pending_approval. Queue rules (DESIGN.md "Worker, คิว และ write lock"): depends_on (append the dependencies' report summaries to the brief; a blocked report starts nothing), concurrency limit (sessions.max_concurrent counts every session in a turn, only workers wait; a running Planner does not count, DESIGN.md "Planner"), workspace write lock (a session whose tools include Write, Edit, NotebookEdit or Bash, main included, takes the lock for each of its turns and gives it back when Claude Code has really ended the turn).
 - Auto-accept (DESIGN.md "อนุมัติอัตโนมัติ"): a worker from the plan starts with the toggle of its row in plans.auto_accept_json (Phase 2 stores it, but starts only main). The plan delta card always waits for the user, also when the session that asks has auto-accept on. A worker outside the plan starts with auto-accept off, and neither the Planner nor main can set it.
-- Undo (DESIGN.md "ย้อนไฟล์ (undo)"): a snapshot of the workspace before every turn that can write, main and workers, in a git folder of the harness under sessions/, with a restore screen.
+- Undo (DESIGN.md "ย้อนไฟล์ (undo)"): a snapshot of the workspace before every turn that can write, main and workers, in a git folder of the harness under sessions/, with a restore screen. The git of undo never reads the workspace's .git, runs no program that the workspace names, and never follows a symlink; tests prove it with a hostile workspace and positive controls.
 - Append the harness protocol blocks for main and worker from DESIGN.md, filled with the task title, approved workers and limits.
 - Mailbox: push into the live session (the SDK delivers after in-flight tool calls) or resume it if closed. Wrap reports as <worker_report key="..." status="...">...</worker_report>.
 - Fallbacks from the DESIGN.md table: missing submit_report (one reminder, then a partial report from the last message), worker error or max turns (blocked report), stop task.
@@ -1355,6 +1415,7 @@ handoff:    Write a handoff for a fresh session in at most 300 words: goal, deci
 - Budget เกินได้ไม่เกิน 1 request (โหมด API key) หรือ 1 message (โหมด subscription) เพราะสิ่งที่กำลัง stream อยู่ตัดกลางทางไม่ได้ ส่วน Planner ในโหมด subscription เกินได้ไม่เกิน 1 ร่าง เพราะเช็คก่อนเริ่มร่างเท่านั้น
 - **Planner ไม่มีการ์ด budget**: เมื่อ Planner ใช้ cap ของ task หมด ยังยืนยันแผนที่มีอยู่ได้ (การ์ด budget ของ main ให้เพิ่ม cap) หรือยกเลิกงาน ทางแก้อยู่ใน Backlog: "Budget ระหว่างวางแผน"
 - **extra usage ยังเสียเงินได้ 1 message** เหมือน budget ที่เกินได้ 1 message เพราะ app รู้ว่าใช้ extra usage หลัง message นั้นแล้ว และข้อความที่ส่งเอง หรือการกดรีเฟรช limit ก่อน reset แต่ละครั้งเสียได้อีก 1 message ทางเดียวที่กันได้คือปิด extra usage ใน claude.ai
+- **snapshot ของ "ย้อนไฟล์" กัน agent ที่ตั้งใจลบไม่ได้ก่อน P5**: `/sessions/snapshots` เป็นของ uid เดียวกับ agent Bash ที่เขียน path ตรงๆ ถูกปฏิเสธ แต่โปรแกรมที่ Bash รันยังเปิดและลบได้ และ snapshot มีไฟล์ของทุก workspace เหมือนที่ `/workspaces` มี undo จึงกันความผิดพลาด ไม่ใช่การโจมตี
 - ก่อนเปิด egress proxy (P5) agent ใน runner ยังส่งข้อมูลใน workspace ออกเน็ตได้ จึงไม่ควรเก็บ secret จริงใน workspace
 - ราคาใน `models.yaml` ไม่อัปเดตเอง ต้องแก้เมื่อ Anthropic เปลี่ยนราคา
 - Agent SDK pin version ไว้ที่ 0.3.337 อัปเดตเมื่อพร้อม แล้วตรวจตาราง "ความต่างของ SDK" ใหม่ทุกข้อ และรัน test (รวม contract test) ก่อนใช้งาน
