@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Effort, PermissionMode, SessionAuth, SessionPermissionMode } from './enums.ts';
+import { Effort, PermissionMode, SessionAuth, SessionPermissionMode, SessionRole } from './enums.ts';
 import { PermissionRule, ToolName } from './permission-rule.ts';
 
 /**
@@ -129,6 +129,8 @@ export const SessionConfig = z.strictObject({
   cwd: z.string().min(1),
   systemPrompt: SystemPromptConfig,
   mcpServers: z.record(z.string(), McpServerConfig),
+  /** Which harness tools the session gets (harness-tools.ts). None for the Planner and for sessions from before Phase 3. */
+  harness: SessionRole.optional(),
   /**
    * Variables app sets for this session (ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN,
    * CLAUDE_CODE_AUTO_COMPACT_WINDOW, ...). The SDK's `env` replaces the subprocess

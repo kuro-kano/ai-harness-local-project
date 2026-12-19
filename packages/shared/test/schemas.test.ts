@@ -144,6 +144,17 @@ describe('SessionConfig', () => {
     expect(SessionConfigSnapshot.safeParse({ ...rest, mcp: [], permissionMode: 'auto' }).success).toBe(false);
   });
 
+  it('names the role whose harness tools the session gets, also in the stored snapshot; older ones have none', () => {
+    const { env: _env, mcpServers: _servers, ...rest } = config;
+    const snapshot = { ...rest, mcp: [] };
+    for (const harness of ['main', 'worker'] as const) {
+      expect(SessionConfig.parse({ ...config, harness }).harness).toBe(harness);
+      expect(SessionConfigSnapshot.parse({ ...snapshot, harness }).harness).toBe(harness);
+    }
+    expect(SessionConfigSnapshot.parse(snapshot)).not.toHaveProperty('harness');
+    expect(SessionConfig.safeParse({ ...config, harness: 'planner' }).success).toBe(false);
+  });
+
   it('takes tools by name only: neither the preset nor "default", which is the preset too', () => {
     for (const tools of [{ type: 'preset', preset: 'claude_code' }, ['default'], ['Read', 'Default']]) {
       expect(SessionConfig.safeParse({ ...config, tools }).success).toBe(false);

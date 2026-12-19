@@ -9,8 +9,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { PermissionResult as SdkPermissionResult, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { ALWAYS_DENIED_TOOLS, AllowRule, CLAUDE_CODE_TOOLS, OTHER_SESSIONS_REFUSAL, RPC_ERROR, SinglePlan, matchGatewayRoute, outsideRefusal, parseRule, planJsonSchema } from '@harness/shared';
-import type { PermissionRequestParams, PermissionResult, SessionAuth, SessionConfig, SessionEndedParams, SessionRole } from '@harness/shared';
+import { ALWAYS_DENIED_TOOLS, AllowRule, CLAUDE_CODE_TOOLS, HARNESS_TOOLS, OTHER_SESSIONS_REFUSAL, RPC_ERROR, SinglePlan, harnessToolId, matchGatewayRoute, outsideRefusal, parseRule, planJsonSchema } from '@harness/shared';
+import type { HarnessCallParams, HarnessCallResult, HarnessToolName, PermissionRequestParams, PermissionResult, SessionAuth, SessionConfig, SessionEndedParams, SessionRole } from '@harness/shared';
 import { reachesOtherSessions } from '@harness/shared/session-files';
 import { blocksOf, fakeAnthropic } from './fake-anthropic.ts';
 import type { ApiCall, ApiMessage } from './fake-anthropic.ts';
@@ -46,7 +46,7 @@ const RUNNER_SECRET = `fake-runner-secret-${crypto.randomUUID()}`;
 const OAUTH_TOKEN = `sk-ant-oat01-fake-${crypto.randomUUID()}`;
 const SLOW = 30_000;
 
-type SdkMessage = { type: string; subtype?: string; session_id?: string; message?: ApiMessage & { id?: string }; permissionMode?: string; rate_limit_info?: unknown };
+type SdkMessage = { type: string; subtype?: string; session_id?: string; message?: ApiMessage & { id?: string }; permissionMode?: string; rate_limit_info?: unknown; state?: string; tools?: string[] };
 type Ask = { params: PermissionRequestParams; answer: (result: PermissionResult) => void };
 
 let root: string;
@@ -58,12 +58,26 @@ const events: { id: string; message: SdkMessage }[] = [];
 const ended: SessionEndedParams[] = [];
 const cancelled: string[] = [];
 const asks: Ask[] = [];
+const harnessCalls: HarnessCallParams[] = [];
+/** What app answers to a harness tool. A test that changes it puts it back. */
+const harnessOk = (): HarnessCallResult | Promise<HarnessCallResult> => ({ content: 'ok' });
+let onHarnessCall: (params: HarnessCallParams) => ReturnType<typeof harnessOk> = harnessOk;
 
 const workspace = (name: string) => path.join(root, 'workspaces', name);
 const peer = (): AppPeer => app.conns.at(-1)!.peer;
 const messages = (id: string) => events.filter((e) => e.id === id).map((e) => e.message);
 const results = (id: string) => messages(id).filter((m) => m.type === 'result');
+/** Not always the last message of a turn: `session_state_changed` comes after it. */
+const resultIn = (seen: SdkMessage[]) => seen.findLast((m) => m.type === 'result')!;
 const asksFor = (id: string) => asks.filter((a) => a.params.id === id);
+/**
+ * The API calls of a session's own turns, without background calls such as titles. By session and
+ * not by time: Claude Code starts a turn by itself when a background command ends, also much later.
+ */
+const requestsOf = (id: string, from = 0) => {
+  const own = messages(id).flatMap((m) => (m.subtype === 'init' ? [m.session_id] : []));
+  return api.calls.slice(from).filter((c) => c.path === '/v1/messages' && (c.body?.tools?.length ?? 0) > 0 && own.includes(String(c.headers['x-claude-code-session-id'])));
+};
 const call = (name: string, input: Record<string, unknown>) => `CALL ${JSON.stringify({ name, input })}`;
 const bash = (command: string) => call('Bash', { command, description: 'contract test' });
 
@@ -219,6 +233,10 @@ beforeAll(async () => {
       p.on('session.ended', (e) => void ended.push(e));
       p.on('permission.cancelled', (e) => void cancelled.push(e.toolUseId));
       p.handle('permission.request', (params) => new Promise((answer) => asks.push({ params, answer })));
+      p.handle('harness.call', (params) => {
+        harnessCalls.push(params);
+        return onHarnessCall(params);
+      });
     },
   });
   await startRunner();
@@ -555,7 +573,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     await turn(id, 'The session was interrupted. Continue where you left off. Your last Bash call was waiting for approval and did not run.');
     expect(existsSync(path.join(workspace(id), 'never.txt'))).toBe(false);
 
-    const request = api.calls.slice(before).findLast((c) => c.path === '/v1/messages' && c.body?.tools?.length)!;
+    const request = requestsOf(id, before).at(-1)!;
     const history = request.body!.messages!;
     expect(JSON.stringify(history)).toContain('pineapple');
     expect(JSON.stringify(history)).toContain('did not run');
@@ -591,7 +609,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       await peer().request('session.send', { id, message: `FAIL ${status} ${message}` });
       await waitFor(() => messages(id).slice(before).some((m) => m.type === 'result'), `no result for ${status}`);
       const seen = messages(id).slice(before) as (SdkMessage & { error?: string })[];
-      return turnOutcome(seen.at(-1)!, seen.some((m) => m.type === 'assistant' && m.error === 'authentication_failed'));
+      return turnOutcome(resultIn(seen), seen.some((m) => m.type === 'assistant' && m.error === 'authentication_failed'));
     };
     expect(await failWith(400, 'HARNESS_BUDGET_EXCEEDED: session budget')).toEqual({ kind: 'budget' });
     expect(await failWith(403, 'not on the gateway')).toMatchObject({ kind: 'error', code: 'auth_failed', status: 403 });
@@ -643,13 +661,13 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       api.plan.refuse = true;
       const refused = await say('limits', 'two');
       expect(limits(refused).map((l) => l.limit)).toEqual([{ window: 'five_hour', resetsAt: resetsAt * 1000, extraUsage: false }]);
-      expect(turnOutcome(refused.at(-1)!, false)).toMatchObject({ kind: 'error', status: 429 });
+      expect(turnOutcome(resultIn(refused), false)).toMatchObject({ kind: 'error', status: 429 });
       const tracker = new UsageTracker();
       expect(refused.flatMap((m) => tracker.read(m) ?? [])).toEqual([]);
       // Nothing changed, so there is no second event: app has to remember the limit.
       const again = await say('limits', 'three');
       expect(limits(again)).toEqual([]);
-      expect(turnOutcome(again.at(-1)!, false)).toMatchObject({ kind: 'error', status: 429 });
+      expect(turnOutcome(resultIn(again), false)).toMatchObject({ kind: 'error', status: 429 });
     });
 
     it('limits.check reads both windows with a single small request, and leaves nothing on the disk', async () => {
@@ -669,7 +687,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       expect(calls[0]).toMatchObject({ via: 'anthropic', headers: { authorization: `Bearer ${OAUTH_TOKEN}` }, body: { model: 'claude-haiku-5-5', output_config: { effort: 'low' } } });
       expect(calls[0]!.body!.tools ?? []).toEqual([]);
       expect(Object.fromEntries(limits(seen)[0]!.windows)).toMatchObject({ five_hour: { utilization: 0.4, resetsAt }, seven_day: { utilization: 0.31 } });
-      expect(turnOutcome(seen.at(-1)!, false)).toEqual({ kind: 'success' });
+      expect(turnOutcome(resultIn(seen), false)).toEqual({ kind: 'success' });
       const tracker = new UsageTracker();
       expect(new Set(seen.flatMap((m) => tracker.read(m) ?? [])).size).toBe(1);
 
@@ -881,8 +899,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       for (const message of refused) expect(await attempt(quiet, message), message).toEqual({ asked: false, output: expect.stringContaining(OTHER_SESSIONS_REFUSAL) });
 
       await turn(me.id, call('EnterPlanMode', {}));
-      // Not simply the last call: background calls come at any time.
-      const request = api.calls.findLast((c) => c.path === '/v1/messages' && c.body?.tools?.length)!;
+      const request = requestsOf(me.id).at(-1)!;
       const plan = new RegExp(`${sessionsDir()}/${me.id}/plans/[\\w-]+\\.md`).exec(JSON.stringify(request.body))![0];
       expect(await attempt(me.id, call('Write', { file_path: plan, content: 'THE PLAN' }))).toMatchObject({ asked: false });
       expect(readFileSync(plan, 'utf8')).toBe('THE PLAN');
@@ -920,7 +937,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       const before = api.calls.length;
       await turn(id, 'hi');
       // That can be an empty turn about the background command that the close ended. The message gets the next one.
-      const request = () => api.calls.slice(before).find((c) => c.body?.tools?.length);
+      const request = () => requestsOf(id, before)[0];
       await waitFor(() => request() !== undefined, 'no API call after the resume');
       const prompt = JSON.stringify(request()!.body);
       expect(prompt).toContain('SECRETWORD');
@@ -1052,7 +1069,6 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
   /** Asks in every other mode of an agent. */
   const prints = (n: number) => bash(`node -e "console.log(${n} + 1)"`);
   const asks = { asked: 1, output: 'Asked.' };
-  const ownCalls = (from: number) => api.calls.slice(from).filter((c) => c.path === '/v1/messages' && (c.body?.tools?.length ?? 0) > 0);
 
   it.each(['plan', 'gateway'] as const)('%s: turned on and off between turns, coder runs without asking and asks again; a resume keeps it; the cached prefix stays', async (auth) => {
     const id = `auto-${auth}`;
@@ -1066,7 +1082,7 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
     expect(await attempt(id, prints(3))).toEqual(asks);
     expect(modes(id)).toEqual(['acceptEdits', 'auto', 'acceptEdits']);
 
-    const calls = ownCalls(from);
+    const calls = requestsOf(id, from);
     // The API itself checks the calls of the answer it writes, so the request asks for it.
     expect(calls.map((c) => c.body!.safeguards?.map((s) => s.type) ?? null)).toEqual([null, null, ['dangerous_tool_use'], ['dangerous_tool_use'], null, null]);
     expect(String(calls[2]!.headers['anthropic-beta'])).toMatch(/dangerous-tool-use/);
@@ -1314,6 +1330,250 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
   });
 });
 
+describe('harness tools', { timeout: 3 * SLOW }, () => {
+  const tools = ['Read', 'Bash', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'];
+  // As app's buildSnapshot() has it for every session.
+  const allowedTools = ['mcp__harness__*'];
+  const use = (tool: HarnessToolName, input: Record<string, unknown> = {}) => call(harnessToolId(tool), input);
+  const callsOf = (id: string) => harnessCalls.filter((c) => c.id === id);
+  const deny = (): PermissionResult => ({ behavior: 'deny', message: 'Not before the plan.' });
+  const allow = (): PermissionResult => ({ behavior: 'allow' });
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /** Where turns begin and end, and the states Claude Code reports. */
+  const course = (id: string) => messages(id).flatMap((m) => (m.subtype === 'session_state_changed' ? [m.state] : m.type === 'result' ? ['result'] : m.subtype === 'init' ? ['init'] : []));
+  const idles = (id: string) => course(id).filter((s) => s === 'idle').length;
+  afterEach(() => {
+    onHarnessCall = harnessOk;
+    api.hold.until = null;
+  });
+
+  it.each(['plan', 'gateway'] as const)('%s: main and a worker see only their own, in the first request and again after a resume; a session without a role sees none', async (auth) => {
+    for (const harness of ['main', 'worker', undefined] as const) {
+      const id = `harness-offer-${auth}-${harness}`;
+      const own = harness ? Object.keys(HARNESS_TOOLS[harness]).map((name) => harnessToolId(name as HarnessToolName)).sort() : [];
+      const options = { auth, harness, tools, allowedTools };
+      const from = api.calls.length;
+      await startSession(id, options);
+      await turn(id, 'Hello');
+      await peer().request('session.close', { id });
+      await startSession(id, { ...options, resume: messages(id).find((m) => m.subtype === 'init')!.session_id! });
+      await turn(id, 'Hello again');
+      const requests = requestsOf(id, from);
+      expect(requests).toHaveLength(2);
+      for (const { body } of requests) {
+        const offered = body!.tools!.filter((t) => t.name.startsWith('mcp__'));
+        expect(offered.map((t) => t.name).sort()).toEqual(own);
+        expect(offered.filter((t) => t.defer_loading)).toEqual([]);
+      }
+      // The start of the cached prefix is the same.
+      expect(requests[1]!.body!.tools!.map((t) => JSON.stringify(t)).sort()).toEqual(requests[0]!.body!.tools!.map((t) => JSON.stringify(t)).sort());
+      const inits = messages(id).filter((m) => m.subtype === 'init');
+      expect(inits.map((m) => m.tools!.filter((name) => name.startsWith('mcp__')).sort())).toEqual([own, own]);
+    }
+  });
+
+  it.each(['default', 'acceptEdits', 'dontAsk', 'auto'] as const)('%s: a call runs without a card and has the id of its tool_use; the model reads what app answers', async (permissionMode) => {
+    const id = `harness-mode-${permissionMode.toLowerCase()}`;
+    await startSession(id, { harness: 'main', tools, allowedTools, permissionMode });
+    onHarnessCall = ({ tool }) => ({ content: `answer to ${tool}` });
+    // The check of `auto` mode flags DANGER, but an allow rule comes before it.
+    await turn(id, use('spawn_worker', { key: 'w1', brief: 'DANGER' }));
+    onHarnessCall = () => ({ content: 'There is no worker w2.', isError: true });
+    await turn(id, use('message_worker', { key: 'w2', text: 'Hi' }));
+    expect(asksFor(id)).toEqual([]);
+    const used = messages(id).filter((m) => m.type === 'assistant').flatMap((m) => blocksOf(m.message)).filter((b) => b.type === 'tool_use');
+    expect(callsOf(id)).toEqual([
+      { id, toolUseId: used[0]!.id, tool: 'spawn_worker', args: { key: 'w1', brief: 'DANGER' } },
+      { id, toolUseId: used[1]!.id, tool: 'message_worker', args: { key: 'w2', text: 'Hi' } },
+    ]);
+    const outcomes = messages(id).filter((m) => m.type === 'user').flatMap((m) => blocksOf(m.message)).filter((b) => b.type === 'tool_result');
+    expect(outcomes.map((b) => b.is_error === true)).toEqual([false, true]);
+    expect(toolOutput(id)).toMatch(/answer to spawn_worker[^]*There is no worker w2\./);
+  });
+
+  it.each(['default', 'acceptEdits'] as const)('%s: without the allow rule Claude Code asks, and the runner answers itself', async (permissionMode) => {
+    const id = `harness-no-rule-${permissionMode.toLowerCase()}`;
+    await startSession(id, { harness: 'main', tools, allowedTools: [], permissionMode });
+    await turn(id, use('spawn_worker', { key: 'w1' }));
+    await turn(id, use('message_worker', { key: 'w1', text: 'Go on.' }));
+    expect(asksFor(id)).toEqual([]);
+    expect(callsOf(id).map((c) => c.tool)).toEqual(['spawn_worker', 'message_worker']);
+  });
+
+  it.each(['default', 'acceptEdits', 'dontAsk', 'auto'] as const)('plan mode, entered from %s: spawn_worker and message_worker keep their card, the other tools run', async (permissionMode) => {
+    const id = `harness-plan-from-${permissionMode.toLowerCase()}`;
+    await startSession(id, { harness: 'main', tools, allowedTools, permissionMode });
+    await turn(id, call('EnterPlanMode', {}));
+    await turn(id, use('list_workers'));
+    expect(asksFor(id)).toEqual([]);
+    expect(callsOf(id).map((c) => c.tool)).toEqual(['list_workers']);
+
+    for (const [tool, input] of [['spawn_worker', { key: 'w1' }], ['message_worker', { key: 'w1', text: 'Go on.' }]] as const) {
+      const [asked, before] = [asksFor(id).length, callsOf(id).length];
+      await turn(id, use(tool, input), (params) => {
+        expect(params).toMatchObject({ toolName: harnessToolId(tool), input });
+        expect(alwaysRules(params, workspace(id))).toBeNull();
+        return deny();
+      });
+      expect(asksFor(id)).toHaveLength(asked + 1);
+      // Refused: no other session hears of it.
+      expect(callsOf(id)).toHaveLength(before);
+      expect(toolOutput(id)).toContain('Not before the plan.');
+
+      await turn(id, use(tool, input), () => {
+        expect(callsOf(id)).toHaveLength(before);
+        return allow();
+      });
+      // One card and one call, and app can tell that they belong together.
+      expect(asksFor(id)).toHaveLength(asked + 2);
+      expect(callsOf(id).slice(before)).toEqual([{ id, toolUseId: asksFor(id).at(-1)!.params.toolUseId, tool, args: input }]);
+    }
+
+    await turn(id, call('ExitPlanMode', { plan: 'Do it.' }), allow);
+    const asked = asksFor(id).length;
+    await turn(id, use('spawn_worker', { key: 'w2' }));
+    await turn(id, use('message_worker', { key: 'w2', text: 'Go on.' }));
+    expect(asksFor(id)).toHaveLength(asked);
+    expect(callsOf(id).slice(-2).map((c) => c.tool)).toEqual(['spawn_worker', 'message_worker']);
+  });
+
+  it('plan mode that begins in the same answer counts for the call after it', async () => {
+    const id = 'harness-plan-same-answer';
+    await startSession(id, { harness: 'main', tools, allowedTools });
+    await turn(id, `${call('EnterPlanMode', {})}\n${use('spawn_worker', { key: 'w1' })}`, deny);
+    expect(asksFor(id).map((a) => a.params.toolName)).toEqual([harnessToolId('spawn_worker')]);
+    expect(callsOf(id)).toEqual([]);
+  });
+
+  it('plan mode: the tools of a worker never ask', async () => {
+    const id = 'harness-plan-worker';
+    await startSession(id, { harness: 'worker', tools, allowedTools });
+    await turn(id, call('EnterPlanMode', {}));
+    await turn(id, use('report_progress', { text: 'Half way.' }));
+    await turn(id, use('ask_parent', { question: 'Which one?' }));
+    await turn(id, use('submit_report', { status: 'done', summary: 'It works.', artifacts: ['a.ts'], open_issues: [] }));
+    expect(asksFor(id)).toEqual([]);
+    expect(callsOf(id).map((c) => c.tool)).toEqual(['report_progress', 'ask_parent', 'submit_report']);
+    expect(callsOf(id)[2]!.args).toEqual({ status: 'done', summary: 'It works.', artifacts: ['a.ts'], open_issues: [] });
+  });
+
+  /** App's half of this rule comes with the plan delta card (P3 step 7); here the test plays it. */
+  it('plan mode: for a worker outside the plan the user sees one card, because app answers the request and the call itself opens the plan delta card', async () => {
+    const id = 'harness-plan-one-card';
+    const cards: { kind: 'tool' | 'plan_delta'; toolUseId: string }[] = [];
+    const inPlan = (input: Record<string, unknown>) => input.key === 'w1';
+    onHarnessCall = ({ toolUseId, args }) => {
+      if (inPlan(args)) return { content: 'started' };
+      cards.push({ kind: 'plan_delta', toolUseId });
+      return { content: 'pending_approval' };
+    };
+    const onAsk = ({ input, toolUseId }: PermissionRequestParams) => {
+      if (inPlan(input)) cards.push({ kind: 'tool', toolUseId });
+      return allow();
+    };
+    await startSession(id, { harness: 'main', tools, allowedTools });
+    await turn(id, call('EnterPlanMode', {}));
+    await turn(id, use('spawn_worker', { key: 'w9', brief: 'Look it up.', agent: 'researcher' }), onAsk);
+    await turn(id, use('spawn_worker', { key: 'w1' }), onAsk);
+    const [outside, planned] = callsOf(id).map((c) => c.toolUseId);
+    expect(cards).toEqual([{ kind: 'plan_delta', toolUseId: outside }, { kind: 'tool', toolUseId: planned }]);
+    // Claude Code asks once per call, so there is nothing more that could open a card.
+    expect(asksFor(id).map((a) => a.params.toolUseId)).toEqual([outside, planned]);
+    expect(toolOutput(id)).toMatch(/pending_approval[^]*started/);
+  });
+
+  it('calls of one answer run one after the other, and wrong input never reaches app', async () => {
+    const id = 'harness-order';
+    let [running, most] = [0, 0];
+    onHarnessCall = async () => {
+      most = Math.max(most, ++running);
+      await sleep(200);
+      running--;
+      return { content: 'started' };
+    };
+    await startSession(id, { harness: 'main', tools, allowedTools });
+    await turn(id, ['w1', 'w2', 'w3'].map((key) => use('spawn_worker', { key })).join('\n'));
+    expect(callsOf(id).map((c) => c.args.key)).toEqual(['w1', 'w2', 'w3']);
+    expect(most).toBe(1);
+    await turn(id, use('spawn_worker', { key: 'not a key' }));
+    expect(callsOf(id)).toHaveLength(3);
+    expect(toolOutput(id)).toContain('Input validation error');
+  });
+
+  it('a call that waits while the connection drops is sent again, and the model gets one answer', async () => {
+    const id = 'harness-reconnect';
+    const answers: ((result: HarnessCallResult) => void)[] = [];
+    onHarnessCall = () => new Promise((resolve) => answers.push(resolve));
+    await startSession(id, { harness: 'main', tools, allowedTools });
+    await peer().request('session.send', { id, message: use('list_workers') });
+    await waitFor(() => callsOf(id).length === 1, 'no harness call');
+    app.conns.at(-1)!.socket.terminate();
+    await waitFor(() => callsOf(id).length === 2, 'the call was not sent again');
+    expect(callsOf(id)[1]).toEqual(callsOf(id)[0]);
+    answers[1]!({ content: 'w1 is at work' });
+    await waitFor(() => results(id).length === 1, 'no result after the answer');
+    expect(toolOutput(id).match(/w1 is at work/g)).toHaveLength(1);
+  });
+
+  it('a message during a call reaches the model with the result of the call', async () => {
+    const id = 'harness-message';
+    let answer = (_: HarnessCallResult) => {};
+    onHarnessCall = () => new Promise((resolve) => (answer = resolve));
+    await startSession(id, { harness: 'main', tools, allowedTools });
+    await peer().request('session.send', { id, message: use('list_workers') });
+    await waitFor(() => callsOf(id).length === 1, 'no harness call');
+    for (const message of ['SECOND', 'THIRD']) await peer().request('session.send', { id, message });
+    // Nothing says when Claude Code has read them.
+    await sleep(500);
+    answer({ content: 'w1 is at work' });
+    await waitFor(() => idles(id) === 1, 'the turn did not end');
+    const texts = JSON.stringify(blocksOf(requestsOf(id).at(-1)!.body!.messages!.findLast((m) => m.role === 'user')));
+    expect(texts).toMatch(/w1 is at work.*SECOND.*THIRD/);
+    expect(course(id)).toEqual(['running', 'init', 'result', 'idle']);
+  });
+
+  it('idle comes when Claude Code has no message left in line, which a result does not say; also after an interrupt and a failed API call', async () => {
+    const id = 'turn-over';
+    onHarnessCall = () => new Promise(() => {});
+    await startSession(id, { harness: 'main', tools, allowedTools });
+    const send = (message: string) => peer().request('session.send', { id, message });
+    let seen = 0;
+    /** What happened since the last time, once the session is idle again. */
+    const untilIdle = async () => {
+      const before = course(id).slice(0, seen).filter((s) => s === 'idle').length;
+      await waitFor(() => idles(id) > before, 'the turn did not end');
+      const now = course(id).slice(seen);
+      seen += now.length;
+      return now;
+    };
+    // While the model writes its last answer there is no call left that could carry a message to it.
+    let release = () => {};
+    api.hold.until = new Promise((resolve) => (release = resolve));
+    const from = api.calls.length;
+    await send('FIRST');
+    await waitFor(() => requestsOf(id, from).length > 0, 'no request');
+    await send('SECOND');
+    await sleep(500);
+    release();
+    api.hold.until = null;
+    expect(await untilIdle()).toEqual(['running', 'init', 'result', 'init', 'result', 'idle']);
+
+    await send(use('list_workers'));
+    await waitFor(() => callsOf(id).length === 1, 'no harness call');
+    await peer().request('session.interrupt', { id });
+    expect(await untilIdle()).toEqual(['running', 'init', 'result', 'idle']);
+    // The call went with its turn: it is not sent again after a reconnect.
+    const connections = app.conns.length;
+    app.conns.at(-1)!.socket.terminate();
+    await waitFor(() => app.conns.length > connections && app.conns.at(-1)!.hellos.length === 1, 'the runner did not connect again');
+
+    await send('FAIL 400 Not today');
+    expect(await untilIdle()).toEqual(['running', 'init', 'result', 'idle']);
+    expect(callsOf(id)).toHaveLength(1);
+    expect(results(id).at(-1)).toMatchObject({ is_error: true });
+  });
+});
+
 describe('what a session is doing', { timeout: 3 * SLOW }, () => {
   /** The events as app stores them and the web reads them. */
   const transcriptOf = (id: string) =>
@@ -1322,7 +1582,6 @@ describe('what a session is doing', { timeout: 3 * SLOW }, () => {
       .reduce((t, m, i) => applyEvents(t, [{ seq: i + 1, type: m.type, payload: storedMessage(asSdkMessage(m)!), createdAt: i }]), EMPTY_TRANSCRIPT);
   const thoughts = (id: string) => transcriptOf(id).items.flatMap((item) => (item.kind === 'thinking' ? [item.text] : []));
   /** Claude Code's background calls have no tools. */
-  const ownCalls = (from: number) => api.calls.slice(from).filter((c) => c.path === '/v1/messages' && (c.body?.tools?.length ?? 0) > 0);
   /** Claude Code writes a new prompt id into this block for every request. */
   const stable = (system: unknown) => (system as { text: string }[]).filter((b) => !b.text.startsWith('x-anthropic-billing-header'));
 
@@ -1333,7 +1592,7 @@ describe('what a session is doing', { timeout: 3 * SLOW }, () => {
       const from = api.calls.length;
       await startSession(id, { ...config, sessionId: id, workspace: 'thinking', ...(asked && { thinking }) });
       await turn(id, `THINK The tests come first.\n${bash('echo hi')}`);
-      return ownCalls(from);
+      return requestsOf(id, from);
     };
     const before = await run(`thinking-off-${auth}`, false);
     const after = await run(`thinking-on-${auth}`, true);

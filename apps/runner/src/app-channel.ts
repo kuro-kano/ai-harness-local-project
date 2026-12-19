@@ -1,6 +1,7 @@
 import type { Logger } from 'pino';
+import type { z } from 'zod';
 import { RPC_ERROR, RpcError } from '@harness/shared';
-import type { PermissionRequestParams, PermissionResult, SessionEndedParams } from '@harness/shared';
+import type { AppApi, HarnessCallParams, HarnessCallResult, PermissionRequestParams, PermissionResult, SessionEndedParams } from '@harness/shared';
 import type { RunnerPeer } from './connection.ts';
 
 type Notification =
@@ -78,12 +79,40 @@ export class AppChannel {
   }
 
   /**
-   * Asks app and waits as long as it takes. If the connection drops, the same request is sent
-   * again after the next hello; app matches it to its card by toolUseId. Once `signal` aborts,
-   * the answer no longer matters: app is told to drop the card.
+   * Asks app about a call; app matches a request that comes again to its card by toolUseId. Once
+   * `signal` aborts, the answer no longer matters: app is told to drop the card.
    */
   async requestPermission(params: PermissionRequestParams, signal: AbortSignal): Promise<PermissionResult> {
-    const cancelled: PermissionResult = { behavior: 'deny', message: 'The call was cancelled.' };
+    try {
+      const { answer, asked } = await this.#ask('permission.request', params, signal);
+      if (answer) return answer;
+      if (asked) this.notify({ method: 'permission.cancelled', params: { id: params.id, toolUseId: params.toolUseId } });
+      return { behavior: 'deny', message: 'The call was cancelled.' };
+    } catch (error) {
+      this.#log.error({ err: error, session: params.id, tool: params.toolName }, 'permission.request failed; denying the call');
+      return { behavior: 'deny', message: 'The harness could not ask the user for approval.' };
+    }
+  }
+
+  /** Passes a call of a harness tool to app, which knows one that comes again by its toolUseId. The model reads the answer. */
+  async harnessCall(params: HarnessCallParams, signal: AbortSignal): Promise<HarnessCallResult> {
+    try {
+      return (await this.#ask('harness.call', params, signal)).answer ?? { content: 'The call was cancelled.', isError: true };
+    } catch (error) {
+      this.#log.error({ err: error, session: params.id, tool: params.tool }, 'harness.call failed');
+      return { content: 'The harness could not handle this call.', isError: true };
+    }
+  }
+
+  /**
+   * Waits for an answer as long as it takes. If the connection drops, the same request is sent again
+   * after the next hello. No answer once `signal` aborts; `asked` says whether app has heard of it.
+   */
+  async #ask<M extends 'permission.request' | 'harness.call'>(
+    method: M,
+    params: z.input<AppApi['requests'][M]['params']>,
+    signal: AbortSignal,
+  ): Promise<{ answer: z.output<AppApi['requests'][M]['result']> | null; asked: boolean }> {
     let asked = false;
     let onAbort = () => {};
     const aborted = new Promise<'aborted'>((resolve) => {
@@ -93,24 +122,18 @@ export class AppChannel {
     });
     try {
       for (;;) {
-        if (!(await this.#connected(aborted))) break;
+        if (!(await this.#connected(aborted))) return { answer: null, asked };
         const peer = this.#peer;
         if (!peer) continue;
         asked = true;
         try {
-          const answer = await Promise.race([peer.request('permission.request', params, { timeoutMs: null }), aborted]);
-          if (answer === 'aborted') break;
-          return answer;
+          const answer = await Promise.race([peer.request(method, params, { timeoutMs: null }), aborted]);
+          return { answer: answer === 'aborted' ? null : answer, asked };
         } catch (error) {
-          if (!(error instanceof RpcError) || error.code !== RPC_ERROR.NOT_CONNECTED) {
-            this.#log.error({ err: error, session: params.id, tool: params.toolName }, 'permission.request failed; denying the call');
-            return { behavior: 'deny', message: 'The harness could not ask the user for approval.' };
-          }
+          if (!(error instanceof RpcError) || error.code !== RPC_ERROR.NOT_CONNECTED) throw error;
           if (this.#peer === peer) this.#peer = null;
         }
       }
-      if (asked) this.notify({ method: 'permission.cancelled', params: { id: params.id, toolUseId: params.toolUseId } });
-      return cancelled;
     } finally {
       signal.removeEventListener('abort', onAbort);
     }

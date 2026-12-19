@@ -467,8 +467,9 @@ export class SessionManager implements SessionTraffic {
       if (live.auth === 'plan') this.#meter(id, live, message);
       return;
     }
-    // Progress for a spinner, several a second while the model thinks. Nothing reads it.
-    if (message.type === 'system' && message.subtype === 'thinking_tokens') return;
+    // Progress for a spinner, several a second while the model thinks, and whether Claude Code is at
+    // work. Nothing reads the first; the second is for the queue (P3 step 5), not for the transcript.
+    if (message.type === 'system' && (message.subtype === 'thinking_tokens' || message.subtype === 'session_state_changed')) return;
     this.#deps.events.add(id, message.type, storedMessage(message));
     if (message.type === 'system' && typeof message.permissionMode === 'string') this.#modeReported(id, live, message.permissionMode);
     if (message.type === 'system' && message.subtype === 'init') this.#turnStarted(id, live, message);

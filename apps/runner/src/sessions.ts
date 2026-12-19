@@ -1,9 +1,10 @@
 import type { CanUseTool, Options, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Logger } from 'pino';
-import { RPC_ERROR, RpcError } from '@harness/shared';
+import { HARNESS_SERVER, RPC_ERROR, RpcError } from '@harness/shared';
 import type { SessionConfig, SessionEndReason, SessionPermissionMode } from '@harness/shared';
 import type { AppChannel } from './app-channel.ts';
 import { AsyncQueue } from './async-queue.ts';
+import { harnessTools } from './harness-tools.ts';
 import { assertModeFits, buildQueryOptions } from './query-options.ts';
 import { assertWorkspaceDir } from './workspace.ts';
 
@@ -71,7 +72,10 @@ export class SessionService {
 
     const input = new AsyncQueue<SDKUserMessage>();
     const ended = new AbortController();
+    const harness = config.harness && harnessTools(config.harness, (call, signal) => channel.harnessCall({ id, ...call }, AbortSignal.any([signal, ended.signal])));
     const canUseTool: CanUseTool = async (toolName, toolInput, o) => {
+      const verdict = harness?.verdict(toolName, o.mcpServer);
+      if (verdict === 'allow') return { behavior: 'allow', updatedInput: toolInput };
       const answer = await channel.requestPermission(
         {
           id,
@@ -83,7 +87,8 @@ export class SessionService {
           description: o.description,
           decisionReason: o.decisionReason,
           blockedPath: o.blockedPath,
-          suppressAlwaysAllowRule: o.suppressAlwaysAllowRule,
+          // The rule is there already and changes nothing in plan mode, so "always" would be an empty promise.
+          suppressAlwaysAllowRule: verdict === 'card' || o.suppressAlwaysAllowRule,
           defaultToNo: o.defaultToNo,
         },
         AbortSignal.any([o.signal, ended.signal]),
@@ -95,10 +100,15 @@ export class SessionService {
       stderrTail = (stderrTail + data).slice(-STDERR_TAIL);
       log.debug({ session: id, stderr: data.trimEnd() }, 'claude stderr');
     };
+    const options = buildQueryOptions(config, { env, sessionsDir, executable: this.#deps.claudeExecutable(), oauthToken, stderr });
     const query = this.#deps.query({
       prompt: input,
       options: {
-        ...buildQueryOptions(config, { env, sessionsDir, executable: this.#deps.claudeExecutable(), oauthToken, stderr }),
+        ...options,
+        ...(harness && {
+          mcpServers: { ...options.mcpServers, [HARNESS_SERVER]: harness.server },
+          hooks: { ...options.hooks, PreToolUse: [...(options.hooks?.PreToolUse ?? []), { hooks: [harness.noteMode] }] },
+        }),
         canUseTool,
       },
     });

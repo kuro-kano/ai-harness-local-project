@@ -39,7 +39,8 @@ const ANTHROPIC_HOST = 'api.anthropic.com';
  * with a throwaway certificate, so plan sessions run unchanged without reaching the network.
  *
  * A user message `CALL {"name":…,"input":…}` makes the "model" say something and call that tool once; after the
- * tool's result, and for anything else, it answers with text. Structured output (the Planner) works
+ * tool's result, and for anything else, it answers with text. Several `CALL` lines in one message
+ * are calls of one answer. While `hold.until` is set, answers wait for it. Structured output (the Planner) works
  * the same way: Claude Code offers a StructuredOutput tool, so `CALL {"name":"StructuredOutput",
  * "input":<plan>}` answers through it. `THINK <text>` puts a thinking block in front of the answer,
  * with the text only when the request asks for summaries, as the 5.5 models do. `FAIL <status> <message>` makes the API call fail, until a
@@ -53,6 +54,7 @@ export async function fakeAnthropic(dir: string) {
   const refusedHosts: string[] = [];
   const plan: { headers: Record<string, string>; refuse: boolean } = { headers: {}, refuse: false };
   const review = { silent: false };
+  const hold: { until: Promise<void> | null } = { until: null };
   const answer = (via: ApiCall['via']) => (req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
@@ -76,7 +78,10 @@ export async function fakeAnthropic(dir: string) {
       if (failure) return sendJson(res, failure.status, { type: 'error', error: { type: 'fake_error', message: failure.message } });
       // Without an answer Claude Code leaves out the tools an organization could forbid.
       if (path === '/api/claude_code/policy_limits') return sendJson(res, 200, { restrictions: {} });
-      if (req.method === 'POST' && path === '/v1/messages' && body) return sendMessage(res, review.silent ? { ...body, safeguards: undefined } : body);
+      if (req.method === 'POST' && path === '/v1/messages' && body) {
+        const message = review.silent ? { ...body, safeguards: undefined } : body;
+        return void Promise.resolve(hold.until).then(() => sendMessage(res, message));
+      }
       if (req.method === 'POST' && path === '/v1/messages/count_tokens') return sendJson(res, 200, { input_tokens: 10 });
       return sendJson(res, 404, { type: 'error', error: { type: 'not_found_error', message: 'Not found' } });
     });
@@ -113,6 +118,7 @@ export async function fakeAnthropic(dir: string) {
     refusedHosts,
     plan,
     review,
+    hold,
     gatewayUrl: `http://127.0.0.1:${portOf(gateway)}`,
     /** Environment that sends all other traffic to the proxy. */
     env: { HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, NO_PROXY: '127.0.0.1', NODE_EXTRA_CA_CERTS: cert.cert },
@@ -212,8 +218,9 @@ function thinkingBlocks(body: NonNullable<ApiCall['body']>): Block[] {
 
 function nextBlocks(body: NonNullable<ApiCall['body']>): Block[] {
   const last = blocksOf(body.messages?.findLast((m) => m.role === 'user'));
-  const command = last.map((b) => (typeof b.text === 'string' ? /^CALL (\{.*\})$/m.exec(b.text)?.[1] : undefined)).find(Boolean);
+  const commands = last.map((b) => (typeof b.text === 'string' ? [...b.text.matchAll(/^CALL (\{.*\})$/gm)].map((m) => m[1]!) : [])).find((found) => found.length > 0);
   // Only the main conversation has tools; background calls (titles and so on) get text.
-  if (!command || !body.tools?.length) return [{ type: 'text', text: 'All done.' }];
-  return [{ type: 'text', text: 'On it.' }, { type: 'tool_use', id: `toolu_${++nextId}`, ...(JSON.parse(command) as { name: string; input: unknown }) }];
+  if (!commands || !body.tools?.length) return [{ type: 'text', text: 'All done.' }];
+  const calls = commands.map((command) => ({ type: 'tool_use', id: `toolu_${++nextId}`, ...(JSON.parse(command) as { name: string; input: unknown }) }));
+  return [{ type: 'text', text: 'On it.' }, ...calls];
 }

@@ -101,15 +101,17 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
   - [x] `session-files.ts`: the Bash check knows the snapshots folder
   - [x] Measured in the runner image, into this file, on a copy of this repo with its `node_modules` (about 42,000 files, 850 MB): time and size of the first snapshot, one after a change, one with nothing changed, and the first again without `node_modules` in `.gitignore`. The size of the snapshots folder after 60 snapshots, with a change before each. The numbers are in the log
   - [x] "Not covered" in DESIGN.md: ignored files (`.env`), the skipped folders (install or build them again), `.git` itself with its commits and branches (`rm -rf .git` still asks), nested repositories, files made and deleted within one turn
-- [ ] Step 3. Harness tools in the runner (in progress: measured, nothing built; waits for the user's decision on plan mode, see "Now")
-  - [ ] Shared: `harness-tools.ts` (names, inputs, descriptions per role), `SessionConfig.harness` (optional: older snapshots have none), a call id in `HarnessCallParams`
-  - [ ] Runner: one `createSdkMcpServer` per session (`alwaysLoad: true`), and `AppChannel.harnessCall()`, which sends the same call again after a reconnect, like `requestPermission()`
-  - [ ] Contract tests with the real CLI: tools in the first request; no card in `default`, `acceptEdits`, `dontAsk` and `auto`; still there after a resume; main and worker see only their own
-  - [x] Measured with the real CLI: a message sent during a tool call reaches the model; the turn-over event comes only when no message is left in line. Both hold (the log has the numbers)
-  - [ ] Harness tools in plan mode, as the user decides
-  - [ ] New rows in DESIGN.md's SDK table
+- [x] Step 3. Harness tools in the runner
+  - [x] Shared: `harness-tools.ts` (names, inputs, descriptions per role), `SessionConfig.harness` (optional: older snapshots have none), a call id in `HarnessCallParams` (`toolUseId`, the same one as in `permission.request`)
+  - [x] Runner: one `createSdkMcpServer` per session (`alwaysLoad: true`), and `AppChannel.harnessCall()`, which sends the same call again after a reconnect, like `requestPermission()`
+  - [x] Harness tools in plan mode (decided by the user on 2026-12-20): the runner allows them itself in `canUseTool`, in every mode; only `spawn_worker` and `message_worker` keep the approval card while the session is in plan mode; no tool has `readOnlyHint`
+  - [x] Contract tests with the real CLI: tools in the first request; no card in `default`, `acceptEdits`, `dontAsk` and `auto`; still there after a resume; main and worker see only their own; in plan mode, entered from each of the four modes, a card for exactly these two, and one per call; without the allow rule the runner answers itself; a call of an interrupted turn is not sent again
+  - [x] Measured with the real CLI: a message sent during a tool call reaches the model; the turn-over event comes only when no message is left in line. Both hold (the log has the numbers), and both have a contract test now
+  - [x] `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` in every session; app neither stores nor sends the event
+  - [x] New rows in DESIGN.md's SDK table (35 to 39)
 - [ ] Step 4. Worker sessions, mailbox and fallbacks
   - [ ] App: `services/mailbox.ts`, `sessions/orchestrator.ts`, `sessions/protocol.ts` (the two protocol blocks); `harness.call` through `runner-hub.ts` and `planner/traffic.ts`; `startMain()` split so that workers start the same way
+  - [ ] `buildSnapshot()` sets `harness` to the role of the session (until then no session has the tools). `harness.call` has the `toolUseId` of the call: app keeps what it answered, also across its own restart, and never acts on the same id twice
   - [ ] The six tools; a message goes into the open session or resumes a closed one; reports and questions in tags that their content cannot close (`dataBlock()` of `planner/input.ts`, shared)
   - [ ] Worker reports are sent with `isSynthetic: true` (decided by the user on 2026-12-20, DESIGN.md "Worker, คิว และ write lock"), also those that app writes for a worker: `session.send` gets a field for it. Contract test: the model reads "NOT USER INPUT" in front of a report, during a turn and between turns, and not "The user sent a new message"
   - [ ] Worker turns that can write get a snapshot first: the first brief, a follow-up, an answer from main, Resume. Tests: each of these has one, and a worker that cannot write has none
@@ -135,6 +137,7 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
 - [ ] Step 7. Workers outside the plan
   - [ ] `plan_delta` in `PendingApproval` and `ApprovalDecision`; a card in `card-tray.tsx`, also for "รอฉันกด"; the answer reaches main as a message
   - [ ] It always waits for the user, also with auto-accept on; it survives a restart, and Stop closes it
+  - [ ] One card, not two (decided by the user on 2026-12-20, DESIGN.md "Harness tools"): in plan mode the runner asks for `spawn_worker` first. When that call gets a plan delta card anyway, app answers the `permission.request` with allow itself and opens no approval card. Test in app, for a key outside the plan and for a manual worker; the runner's half has its contract test
   - [ ] The worker it starts has auto-accept off, also when main has it on. Test
   - [ ] `pages/task-view.tsx` takes every card but `budget` to have a `toolUseId`; this one has none
 - [ ] Step 8. UI, after `docs/ui/Running.dc.html` and `States.dc.html`
@@ -156,14 +159,13 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan (version 4, approved), steps 0 to 2, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and three commits after it: `gitFiles()`, the notice to the sessions after a restore, and the list of points on the restore page. The user's browser checks of step 2 and of the notice passed on 2026-12-19, and the one of the list of points on 2026-12-20; the notice and the list come from what the user found there.
-- In progress: step 3, stopped on 2026-12-20 after its measurements, before any code. In plan mode Claude Code asks for a card for every harness tool, also with the allow rule `mcp__harness__*`. DESIGN.md says that they are allowed and answer at once. The user decides:
-  - A (recommended). The runner answers for harness tools itself, in its `canUseTool`: no card in any mode, and the calls of one answer still run one after the other. What needs the user's OK keeps its own card (Plan delta).
-  - B. `readOnlyHint` on every harness tool: no card in plan mode either, but the calls of one answer run at the same time, and the hint is not true for `spawn_worker` and `message_worker`.
-  - C. Keep the card in plan mode, for all of them or only for `spawn_worker` and `message_worker`. A worker in the background then waits for the user.
-- Next: the decision into DESIGN.md ("Harness tools" and the SDK table), then the rest of step 3.
+- Done: the plan (version 4, approved), steps 0 to 3, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and three commits after step 2: `gitFiles()`, the notice to the sessions after a restore, and the list of points on the restore page. The user's browser checks of step 2 and of the notice passed on 2026-12-19, and the one of the list of points on 2026-12-20; the notice and the list come from what the user found there.
+- In progress: nothing.
+- Next: step 4, worker sessions, mailbox and fallbacks.
 - Decisions not in DESIGN.md: none.
 - Open:
+  - For step 7, not decided: in plan mode a `spawn_worker` that starts nothing (a new key without an agent, which only gets the list of agents; a key of the plan with an agent, which is refused) still shows an approval card, because the runner cannot tell. App could answer those itself too.
+  - Nothing of step 3 can be seen in the browser: no session has the tools before step 4. An approval card for `mcp__harness__spawn_worker` would look like the one of any other tool; step 8 has the UI.
   - For step 5, not decided: Claude Code starts a turn by itself when a background command ends. It can write files in it, without a message from app, so without a snapshot (already so today, since step 2) and without the write lock. `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` stops it: Bash then has no `run_in_background`. The price is that no agent can leave a dev server running, and that the tools in the cached prefix change once.
   - For step 5: `idle` can belong to the turn before. A message sent right after a `result` is followed by the `idle` of the old turn and then by `running`. The lock must not be given away on that `idle`.
   - For step 4, not decided: which other messages are sent with `isSynthetic` too. The decision names worker reports. A question from `ask_parent` is a worker's text as well, and so are main's messages to a worker. And the restore notice goes in front of every message (`#compose()`): it says "this was the user's choice", which would then stand below "NOT USER INPUT".
@@ -398,3 +400,19 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
   - Two calls in one answer run one after the other without `readOnlyHint`, and at the same time with it.
   - Wrong input never reaches the handler: the model gets "MCP error -32602: Input validation error". A field that is not in the schema is dropped without a word. `isError: true` reaches the model as an error.
 - Tests: not run, because no code has changed since feae149 (1,211 tests passed there).
+
+### Step 3: Harness tools in the runner (2026-12-20)
+- Before it, as a commit of its own: 07d8fbd, the decision that worker reports are sent with `isSynthetic` (`docs/DESIGN.md`, this file). It is built in step 4.
+- Files, new: `packages/shared/src/harness-tools.ts`, `packages/shared/test/harness-tools.test.ts`, `apps/runner/src/harness-tools.ts`.
+- Files, changed: in `packages/shared`: `index.ts`, `session-config.ts`, `rpc/methods.ts`, `test/schemas.test.ts`. In `apps/runner`: `app-channel.ts`, `sessions.ts`, `query-options.ts`, `test/contract.test.ts`, `test/fake-anthropic.ts`, `test/query-options.test.ts`, `test/sessions.test.ts`. In `apps/app`: `sessions/manager.ts`, `test/sessions.test.ts`. `docs/DESIGN.md` ("Harness tools", SDK table rows 35 to 39, the runner and app table, the env table), this file.
+- Plan mode, as the user decided on 2026-12-20: the runner answers "allow" itself in `canUseTool`, in every mode. `spawn_worker` and `message_worker` ask the user while the session is in plan mode. It knows the mode of a call from `permission_mode` in a `PreToolUse` hook, which runs right before `canUseTool`. A call without a mode counts as plan mode. No tool has `readOnlyHint`.
+- One card, not two: `permission.request` and the `harness.call` after it have the same `toolUseId`, and Claude Code asks once per call. App's half (answer the request itself when a plan delta card follows) comes with that card in step 7. The contract test plays it.
+- Choices that the user did not name, all in DESIGN.md: the card of these two tools has no "Always", because the rule exists already and changes nothing in plan mode; the model does not read the text of app's own errors; a worker key has only letters, digits, "-" and "_"; a server that only has the name `harness` is asked about as usual.
+- Measured in a fourth round, with the same setup (`checks/out/harness-tools-measure-4.ts`, git ignores that folder): a message with `isSynthetic: true` starts with "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]", during a turn and at the start of one. Without it, a message during a turn starts with "The user sent a new message while you were working".
+- Not visible yet: app sets `harness` on no session and has no handler for `harness.call` before step 4, so a session works as before.
+- What `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` changed for code that was there: a `result` is no longer the last message of a turn. App and the Planner look for the `result` itself, and the idle timer of the runner does not stop for `idle` (tested). Only contract tests took the last message; they look for the `result` now.
+- Contract tests pick API calls by session now (`requestsOf()`), not by time. An older test leaves `sleep 60` in the background, and Claude Code starts a turn by itself when it ends. With the new tests the file runs longer, and that turn fell into the tests of the thinking summaries. It is the turn of the open point for step 5.
+- For running tests: one whole `contract.test.ts` has up to 70 Claude Code processes open. Three at the same time made this machine hang (load 125); one at a time is fine.
+- Broken once: 34 changes, one at a time, each in a copy of the repo, with the unit tests or with the real CLI. Two went unnoticed in the first round: a call of an interrupted turn that the runner does not give up (it would reach app again after a reconnect), and, with the real CLI, a missing mode hook (with the allow rule Claude Code asks only in plan mode). Each has a test now that fails with it.
+- Images: not built, no Docker used. App and runner have to be built together, because `harness.call` and `SessionConfig` have new fields.
+- Tests: typecheck and lint pass; 1,244 tests pass in 65 files, with git 2.53. `checks/dod.mjs` and `checks/ui.mjs` were not run (step 9 runs them).

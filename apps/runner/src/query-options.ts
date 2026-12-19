@@ -44,6 +44,9 @@ export function sessionEnv(config: Pick<SessionConfig, 'sessionId' | 'auth' | 'e
     CLAUDE_CODE_TMPDIR: path.join(folder, 'tmp'),
     // Nothing carries over between sessions.
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    // `system/session_state_changed`: its `idle` says that no message is left in line, which a `result`
+    // does not (DESIGN.md "ความต่างของ SDK" row 38).
+    CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
   };
   if (config.auth === 'gateway') {
     // From app's config only: a value of the runner's own must not stand in for a missing one.

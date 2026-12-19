@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Effort, SessionPermissionMode } from '../enums.ts';
+import { HarnessToolName } from '../harness-tools.ts';
 import { SessionConfig } from '../session-config.ts';
 import { ListedSnapshot, RestorePaths, RestoreResult, SnapshotChanges, SnapshotId } from '../snapshots.ts';
 import { WorkspaceName } from '../workspace.ts';
@@ -168,12 +169,19 @@ export type PermissionResult = z.infer<typeof PermissionResult>;
 /** From the harness tools (mcp__harness__*). Every tool answers at once. */
 export const HarnessCallParams = z.strictObject({
   id: z.string().min(1),
-  tool: z.string().min(1),
+  /**
+   * Identifies the call. The same call comes again after a reconnect, and app must not act on it
+   * twice. A call that asked for approval first has the same id in its permission.request.
+   */
+  toolUseId: z.string().min(1),
+  tool: HarnessToolName,
+  /** Checked against the tool's input (HARNESS_TOOLS). */
   args: z.record(z.string(), z.unknown()),
 });
 export type HarnessCallParams = z.infer<typeof HarnessCallParams>;
 
 export const HarnessCallResult = z.object({
+  /** What the model reads. */
   content: z.string(),
   isError: z.boolean().optional(),
 });

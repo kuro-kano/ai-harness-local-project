@@ -4,8 +4,11 @@ import path from 'node:path';
 import { pino } from 'pino';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { JsonRpcPeer, RPC_ERROR, appApi, runnerApi } from '@harness/shared';
-import type { PermissionRequestParams, PermissionResult, SessionConfig } from '@harness/shared';
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { HARNESS_TOOLS, JsonRpcPeer, RPC_ERROR, appApi, harnessToolId, runnerApi } from '@harness/shared';
+import type { HarnessCallParams, HarnessCallResult, HarnessToolName, PermissionRequestParams, PermissionResult, SessionConfig } from '@harness/shared';
 import { AppChannel } from '../src/app-channel.ts';
 import type { RunnerPeer } from '../src/connection.ts';
 import { SessionService } from '../src/sessions.ts';
@@ -32,6 +35,7 @@ function setup({ ignoreInputEnd, setMode, ...deps }: Parameters<typeof fakeQuery
   const channel = new AppChannel({ log });
   const notes: Note[] = [];
   const asks: { params: PermissionRequestParams; answer: (r: PermissionResult) => void; fail: (e: Error) => void }[] = [];
+  const calls: { params: HarnessCallParams; answer: (r: HarnessCallResult) => void; fail: (e: Error) => void }[] = [];
   /** Connects a new pair of peers, as after a reconnect. */
   const connect = () => {
     const runnerPeer: RunnerPeer = new JsonRpcPeer({ local: runnerApi, remote: appApi, send: (text) => void appPeer.receive(text) });
@@ -40,6 +44,7 @@ function setup({ ignoreInputEnd, setMode, ...deps }: Parameters<typeof fakeQuery
       appPeer.on(method, (params) => void notes.push([method, params]));
     }
     appPeer.handle('permission.request', (params) => new Promise((answer, fail) => asks.push({ params, answer, fail })));
+    appPeer.handle('harness.call', (params) => new Promise((answer, fail) => calls.push({ params, answer, fail })));
     channel.attach(runnerPeer);
     return () => {
       runnerPeer.close();
@@ -60,7 +65,7 @@ function setup({ ignoreInputEnd, setMode, ...deps }: Parameters<typeof fakeQuery
   });
   const start = (overrides: Partial<SessionConfig> = {}) => sessions.start(sessionConfig({ cwd: path.join(root, 'demo'), ...overrides }));
   const ended = () => notes.filter(([m]) => m === 'session.ended').map(([, p]) => p);
-  return { sessions, queries, notes, asks, start, ended, connect, disconnect };
+  return { sessions, queries, notes, asks, calls, start, ended, connect, disconnect };
 }
 
 const RESULT = { type: 'result', subtype: 'success' };
@@ -246,6 +251,7 @@ describe('idle close', () => {
     queries[0]!.emit(RESULT);
     // Not part of a turn, so the timer goes on.
     queries[0]!.emit({ type: 'rate_limit_event' });
+    queries[0]!.emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
     await flush();
     vi.advanceTimersByTime(5000);
     await flush();
@@ -367,5 +373,173 @@ describe('canUseTool', () => {
     await until(() => asks.length === 1);
     asks[0]!.fail(new Error('boom'));
     expect(await answer).toEqual({ behavior: 'deny', message: 'The harness could not ask the user for approval.' });
+  });
+});
+
+describe('harness tools', () => {
+  type Fake = ReturnType<typeof setup>['queries'][number];
+
+  /** Claude Code's side of the in-process server. */
+  async function claude({ options }: Fake) {
+    const client = new Client({ name: 'claude', version: '0' });
+    const [here, there] = InMemoryTransport.createLinkedPair();
+    await (options.mcpServers!.harness as McpSdkServerConfigWithInstance).instance.connect(there);
+    await client.connect(here);
+    return client;
+  }
+  const call = (client: Client, name: HarnessToolName, args: Record<string, unknown>, toolUseId = 'toolu_1') =>
+    client.callTool({ name, arguments: args, _meta: { 'claudecode/toolUseId': toolUseId } });
+
+  /** As Claude Code does it: every hook first, then the question. */
+  async function ask({ options }: Fake, tool: HarnessToolName, input: Record<string, unknown>, { mode, source = 'sdk' }: { mode?: string; source?: string }) {
+    const signal = new AbortController().signal;
+    const event = { hook_event_name: 'PreToolUse', session_id: 's', transcript_path: 't', cwd: '/workspaces/demo', permission_mode: mode, tool_name: harnessToolId(tool), tool_input: input, tool_use_id: 'toolu_1' } as const;
+    for (const { hooks } of options.hooks!.PreToolUse!) for (const hook of hooks) expect(await hook(event, 'toolu_1', { signal })).toEqual({});
+    return options.canUseTool!(harnessToolId(tool), input, { signal, toolUseID: 'toolu_1', requestId: 'r1', mcpServer: { name: 'harness', source } });
+  }
+
+  it('each role has its own tools, always loaded and without a hint that they only read; a session without a role has none', async () => {
+    const { queries, sessions, start } = setup();
+    for (const role of ['main', 'worker'] as const) {
+      await start({ harness: role, mcpServers: { files: { command: 'mcp-files' }, harness: { command: 'not-this-one' } } });
+      const fake = queries.at(-1)!;
+      expect(Object.keys(fake.options.mcpServers!)).toEqual(['files', 'harness']);
+      // Beside the hook that closes other sessions' folders, not in its place.
+      expect(fake.options.hooks!.PreToolUse).toHaveLength(2);
+      const { tools } = await (await claude(fake)).listTools();
+      expect(tools.map((t) => t.name)).toEqual(Object.keys(HARNESS_TOOLS[role]));
+      for (const tool of tools) {
+        expect(tool._meta, tool.name).toMatchObject({ 'anthropic/alwaysLoad': true });
+        expect(tool.annotations?.readOnlyHint, tool.name).toBeUndefined();
+      }
+      await sessions.close('s1');
+    }
+    await start();
+    expect(queries.at(-1)!.options.mcpServers).toEqual({});
+    expect(queries.at(-1)!.options.hooks!.PreToolUse).toHaveLength(1);
+  });
+
+  it('passes a call to app and its answer to the model, an error as an error', async () => {
+    const { queries, calls, start } = setup();
+    await start({ harness: 'main' });
+    const client = await claude(queries[0]!);
+    const answers = [call(client, 'spawn_worker', { key: 'w1', brief: 'Do it.' }, 'toolu_a'), call(client, 'list_workers', {}, 'toolu_b')];
+    await until(() => calls.length === 2);
+    expect(calls.map((c) => c.params)).toEqual([
+      { id: 's1', toolUseId: 'toolu_a', tool: 'spawn_worker', args: { key: 'w1', brief: 'Do it.' } },
+      { id: 's1', toolUseId: 'toolu_b', tool: 'list_workers', args: {} },
+    ]);
+    calls[0]!.answer({ content: 'started' });
+    calls[1]!.answer({ content: 'No.', isError: true });
+    expect(await Promise.all(answers)).toEqual([{ content: [{ type: 'text', text: 'started' }] }, { content: [{ type: 'text', text: 'No.' }], isError: true }]);
+  });
+
+  it('wrong input does not reach app', async () => {
+    const { queries, calls, start } = setup();
+    await start({ harness: 'main' });
+    const client = await claude(queries[0]!);
+    for (const args of [{}, { key: 'a b' }, { key: 'w1"><x' }, { key: 'w1', brief: 7 }]) {
+      expect(await call(client, 'spawn_worker', args), JSON.stringify(args)).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('Input validation error') }] });
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('sends the same call again after a reconnect, and the model gets one answer', async () => {
+    const { queries, calls, start, connect, disconnect } = setup();
+    await start({ harness: 'worker' });
+    const answer = call(await claude(queries[0]!), 'ask_parent', { question: 'Which one?' });
+    await until(() => calls.length === 1);
+    disconnect();
+    await flush();
+    connect();
+    await until(() => calls.length === 2);
+    expect(calls[1]!.params).toEqual(calls[0]!.params);
+    calls[1]!.answer({ content: 'sent, end your turn' });
+    expect(await answer).toEqual({ content: [{ type: 'text', text: 'sent, end your turn' }] });
+  });
+
+  it('a call without an id from Claude Code gets one, the same after a reconnect', async () => {
+    const { queries, calls, start, connect, disconnect } = setup();
+    await start({ harness: 'main' });
+    void (await claude(queries[0]!)).callTool({ name: 'list_workers', arguments: {} }).catch(() => {});
+    await until(() => calls.length === 1);
+    disconnect();
+    await flush();
+    connect();
+    await until(() => calls.length === 2);
+    expect(calls[0]!.params.toolUseId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(calls[1]!.params).toEqual(calls[0]!.params);
+  });
+
+  it('a call of an interrupted turn is given up: it does not reach app again after a reconnect', async () => {
+    const { queries, calls, start, connect, disconnect } = setup();
+    await start({ harness: 'main' });
+    const client = await claude(queries[0]!);
+    const turn = new AbortController();
+    const gone = client.callTool({ name: 'spawn_worker', arguments: { key: 'w1' } }, undefined, { signal: turn.signal }).catch(() => 'gone');
+    await until(() => calls.length === 1);
+    turn.abort();
+    expect(await gone).toBe('gone');
+    await flush();
+    disconnect();
+    await flush();
+    connect();
+    // Sent after the reconnect, so the old call would have come before it.
+    void call(client, 'list_workers', {}, 'toolu_2');
+    await until(() => calls.some((c) => c.params.toolUseId === 'toolu_2'));
+    expect(calls.map((c) => c.params.tool)).toEqual(['spawn_worker', 'list_workers']);
+  });
+
+  it("the model does not read app's own errors, and nothing waits for app once the process is gone", async () => {
+    const { queries, calls, notes, start } = setup();
+    await start({ harness: 'main' });
+    const client = await claude(queries[0]!);
+    const failed = call(client, 'list_workers', {});
+    await until(() => calls.length === 1);
+    calls[0]!.fail(new Error('SQLITE_BUSY at /data/harness.db'));
+    expect(await failed).toEqual({ content: [{ type: 'text', text: 'The harness could not handle this call.' }], isError: true });
+
+    const waiting = call(client, 'list_workers', {});
+    await until(() => calls.length === 2);
+    queries[0]!.exit(new Error('killed'));
+    expect(await waiting).toEqual({ content: [{ type: 'text', text: 'The call was cancelled.' }], isError: true });
+    await until(() => notes.length === 1);
+    // Not an approval, so there is no card to drop.
+    expect(notes.map(([method]) => method)).toEqual(['session.ended']);
+  });
+
+  it('allows its own tools when Claude Code asks, in every mode; in plan mode the two that set other sessions to work ask the user', async () => {
+    const { queries, asks, start } = setup();
+    await start({ harness: 'main' });
+    const fake = queries[0]!;
+    const allow = { behavior: 'allow', updatedInput: { key: 'w1' } };
+    for (const mode of ['default', 'acceptEdits', 'dontAsk', 'auto']) {
+      for (const tool of ['spawn_worker', 'message_worker', 'list_workers'] as const) expect(await ask(fake, tool, { key: 'w1' }, { mode }), `${tool} in ${mode}`).toEqual(allow);
+    }
+    for (const tool of ['list_workers', 'report_progress', 'submit_report', 'ask_parent'] as const) expect(await ask(fake, tool, { key: 'w1' }, { mode: 'plan' }), tool).toEqual(allow);
+    expect(asks).toEqual([]);
+
+    // Without a mode the runner does not guess.
+    for (const mode of ['plan', undefined]) {
+      for (const tool of ['spawn_worker', 'message_worker'] as const) {
+        const answer = ask(fake, tool, { key: 'w1' }, { mode });
+        await until(() => asks.length === 1);
+        const { params, answer: decide } = asks.pop()!;
+        // "Always" is not offered: a rule changes nothing in plan mode.
+        expect(params).toEqual({ id: 's1', toolName: harnessToolId(tool), input: { key: 'w1' }, toolUseId: 'toolu_1', suppressAlwaysAllowRule: true });
+        decide({ behavior: 'deny', message: 'Not yet.' });
+        expect(await answer).toEqual({ behavior: 'deny', message: 'Not yet.' });
+      }
+    }
+    // After plan mode they run again.
+    expect(await ask(fake, 'spawn_worker', { key: 'w1' }, { mode: 'acceptEdits' })).toEqual(allow);
+  });
+
+  it('a tool of another server that has the same name is not one of them', async () => {
+    const { queries, asks, start } = setup();
+    await start({ harness: 'main' });
+    void ask(queries[0]!, 'list_workers', {}, { mode: 'default', source: 'dynamic' });
+    await until(() => asks.length === 1);
+    expect(asks[0]!.params.suppressAlwaysAllowRule).toBeUndefined();
   });
 });
