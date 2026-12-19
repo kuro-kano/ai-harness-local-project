@@ -7,7 +7,7 @@ import { isPlannerId } from './service.ts';
  * (DESIGN.md "Planner"). The SessionManager never sees a Planner id in `runner.hello`: it closes
  * every listed id that has no row in `sessions`.
  */
-export function routeTraffic(planner: SessionTraffic, sessions: SessionTraffic): SessionTraffic {
+export function routeTraffic(planner: Omit<SessionTraffic, 'harnessCall'>, sessions: SessionTraffic): SessionTraffic {
   const to = (id: string) => (isPlannerId(id) ? planner : sessions);
   return {
     hello(hello: RunnerHello) {
@@ -18,5 +18,7 @@ export function routeTraffic(planner: SessionTraffic, sessions: SessionTraffic):
     ended: (params) => to(params.id).ended(params),
     permissionRequest: (params) => to(params.id).permissionRequest(params),
     permissionCancelled: (params) => to(params.id).permissionCancelled(params),
+    // The Planner has no harness tools.
+    harnessCall: (params) => sessions.harnessCall(params),
   };
 }

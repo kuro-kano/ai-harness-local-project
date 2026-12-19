@@ -17,6 +17,7 @@ import { BudgetService } from './services/budget.ts';
 import { EventsHub } from './services/events-hub.ts';
 import { HealthService } from './services/health.ts';
 import { LimitRefreshService } from './services/limit-refresh.ts';
+import { MailboxService } from './services/mailbox.ts';
 import { McpService } from './services/mcp.ts';
 import { ModelsService } from './services/models.ts';
 import { OllamaClient } from './services/ollama.ts';
@@ -106,6 +107,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     usage,
     planLimits,
     restores,
+    mailbox: new MailboxService(db),
     limitResumeDelayMs: options.limitResumeDelayMs,
   });
   const undo = new UndoService({ db, runner, sessions, restores });

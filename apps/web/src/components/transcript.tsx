@@ -1,10 +1,10 @@
 import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
-import type { RestoreNotice, SessionDto } from '@harness/shared';
+import type { HarnessMessageEvent, RestoreNotice, SessionDto } from '@harness/shared';
 import { currentActivity } from '@/lib/activity.ts';
 import { SESSION_ERROR_TEXT } from '@/lib/error-text.ts';
 import { formatReset, formatTime } from '@/lib/format.ts';
-import { harnessText, planPromptText } from '@/lib/message-text.ts';
+import { fromMainText, fromWorkersText, harnessText, planPromptText } from '@/lib/message-text.ts';
 import { SavedOutputsContext, savedSizes } from '@/lib/saved-output.ts';
 import type { SavedOutputs } from '@/lib/saved-output.ts';
 import { isShownAsTodo } from '@/lib/todos.ts';
@@ -127,6 +127,12 @@ function Restored({ notice: { files, total }, agent }: { notice: RestoreNotice; 
   );
 }
 
+function authorOf(message: HarnessMessageEvent): string {
+  if (message.origin === 'plan') return planPromptText(message.planVersion);
+  if (message.origin === 'main') return fromMainText(message.type);
+  return message.origin === 'worker' ? fromWorkersText(message.from) : 'คุณ';
+}
+
 const Entry = memo(function Entry({ item, name, agent }: { item: Other; name: string; agent: string }) {
   switch (item.kind) {
     case 'message': {
@@ -143,7 +149,7 @@ const Entry = memo(function Entry({ item, name, agent }: { item: Other; name: st
         );
       }
       return (
-        <Said who={item.origin === 'plan' ? planPromptText(item.planVersion) : 'คุณ'} at={item.at}>
+        <Said who={authorOf(item)} at={item.at}>
           <p className="m-0 text-body leading-[1.65] [overflow-wrap:anywhere] whitespace-pre-wrap">{item.text}</p>
           {restored}
         </Said>

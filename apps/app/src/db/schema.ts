@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
-import type { Plan, PlannerError, SessionConfigSnapshot, WrittenFile } from '@harness/shared';
+import type { HarnessCallResult, Plan, PlannerError, SessionConfigSnapshot, WrittenFile } from '@harness/shared';
 
 /**
  * Every table in DESIGN.md "Data model & interfaces". Times are epoch milliseconds.
@@ -170,6 +170,23 @@ export const mailbox = sqliteTable(
     deliveredAt: integer('delivered_at'),
   },
   (t) => [index('mailbox_to_idx').on(t.toSession, t.deliveredAt)],
+);
+
+/**
+ * What app answered to each call of a harness tool, stored together with what the call did: the runner
+ * sends a call again when the answer was lost with the connection, also after app has restarted.
+ */
+export const harnessCalls = sqliteTable(
+  'harness_calls',
+  {
+    sessionId: text('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    toolUseId: text('tool_use_id').notNull(),
+    answerJson: text('answer_json', { mode: 'json' }).$type<HarnessCallResult>().notNull(),
+    createdAt: integer('created_at').notNull().default(now),
+  },
+  (t) => [primaryKey({ columns: [t.sessionId, t.toolUseId] })],
 );
 
 export const approvals = sqliteTable(

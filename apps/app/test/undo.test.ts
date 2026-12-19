@@ -237,6 +237,40 @@ describe('the undo screen', () => {
     expect(await shown()).toEqual([null, null, null]);
   });
 
+  it('a point that several turns share is about the last of them, and so is a restore to it', async () => {
+    const first = Date.now() - 60_000;
+    let id = String(first);
+    const list: ListedSnapshot[] = [];
+    const written = [{ path: 'a', before: 'new', after: 'old' }];
+    await boot({ onSnapshot: () => id, snapshots: { list: () => list, restore: () => ({ sessionId: list[0]!.sessionId, takenAt: first, written }) } });
+    const workspace = addWorkspace('demo');
+    const { sessionId } = await start(workspace);
+    list.push(info(id, sessionId));
+    const row = async () => ((await call('GET', '/workspaces/demo/snapshots')).body as { snapshots: { takenAt: number; sessionId: string; message: object; session: { id: string } }[] }).snapshots[0]!;
+    // The first turn only reads, so the second one begins with the same files.
+    await play(sessionId, INIT, SUCCESS);
+    expect(await row()).toMatchObject({ sessionId, message: { origin: 'user', text: 'Fix the bug' } });
+    const { sessionId: other } = await start(workspace);
+    await play(other, INIT, SUCCESS);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const asked = Date.now();
+    await post(`/sessions/${other}/messages`, { text: 'now write it' });
+    await play(other, INIT, SUCCESS);
+    const last = await row();
+    expect(last).toMatchObject({ id, sessionId: other, session: { id: other }, message: { origin: 'user', text: 'now write it' } });
+    expect(last.message).toEqual({ origin: 'user', text: 'now write it' });
+    expect(last.takenAt).toBeGreaterThanOrEqual(asked);
+
+    // A turn after the change has a point of its own.
+    const shared = id;
+    id = String(Date.now());
+    await post(`/sessions/${other}/messages`, { text: 'and the docs' });
+    await play(other, INIT, SUCCESS);
+    expect(await row()).toEqual(last);
+    expect((await post(`/workspaces/demo/snapshots/${shared}/restore`, { paths: ['a'] })).status).toBe(200);
+    expect(h.ctx.db.select().from(restores).all()).toMatchObject([{ sessionId: other, turn: 2, restoredTo: last.takenAt }]);
+  });
+
   it('compares and restores', async () => {
     const asked: unknown[] = [];
     const changes = { changes: [{ path: 'a.ts', change: 'deleted' as const }], total: { deleted: 1, changed: 0, added: 0 } };

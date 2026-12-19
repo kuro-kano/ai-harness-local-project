@@ -14,11 +14,12 @@ import { silentLogger, tempDir } from './helpers.ts';
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** Entries in drizzle/meta/_journal.json. */
-const MIGRATIONS = 8;
+const MIGRATIONS = 9;
 
 const TABLES = [
   'approvals',
   'events',
+  'harness_calls',
   'mailbox',
   'permission_rules',
   'plan_limits',

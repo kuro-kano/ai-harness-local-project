@@ -1,5 +1,5 @@
 import { and, asc, eq, gt, gte, isNotNull, lt, sql } from 'drizzle-orm';
-import { RESTORE_NOTICE_MAX_PATHS } from '@harness/shared';
+import { HARNESS_EVENT, RESTORE_NOTICE_MAX_PATHS } from '@harness/shared';
 import type { RestoreNotice, RestoreResult, WrittenFile } from '@harness/shared';
 import { dataBlock, visible } from '../data-block.ts';
 import type { Db } from '../db/client.ts';
@@ -21,12 +21,16 @@ export class RestoresService {
     this.#db = db;
   }
 
-  /** Does a restore, and stores what it wrote before anybody who waits for it goes on. */
-  run(workspaceId: string, restore: () => Promise<RestoreResult>): Promise<RestoreResult> {
+  /** Goes back to a snapshot, and stores what was written before anybody who waits for it goes on. */
+  run(workspaceId: string, snapshotId: string, restore: () => Promise<RestoreResult>): Promise<RestoreResult> {
     const result = restore().then((done) => {
       if (done.written.length > 0) {
-        const { sessionId, written: filesJson, savedAs, takenAt: restoredTo } = done;
-        this.#db.insert(restores).values({ workspaceId, sessionId, turn: this.#turnAfter(done), filesJson, savedAs, restoredTo }).run();
+        // As the list shows it: the last turn that began with these files.
+        const { sessionId, takenAt } = lastTurnOf(done, this.lastTurns(workspaceId).get(snapshotId));
+        this.#db
+          .insert(restores)
+          .values({ workspaceId, sessionId, turn: this.#turnAfter(sessionId, takenAt), filesJson: done.written, savedAs: done.savedAs, restoredTo: takenAt })
+          .run();
       }
       return done;
     });
@@ -82,8 +86,25 @@ export class RestoresService {
     return new Map(rows.map(({ id, to, files }) => [id!, { to: to!, files }]));
   }
 
-  /** The turn that a snapshot came before: Claude Code sends system/init at the start of every one. */
-  #turnAfter({ sessionId, takenAt }: RestoreResult): number | null {
+  /**
+   * The last turn that began with each snapshot of a workspace: turns that begin with the same files
+   * share one, and the runner only knows the first. Not for turns from before P3 step 4.
+   */
+  lastTurns(workspaceId: string): Map<string, LastTurn> {
+    const snapshot = sql<string>`json_extract(${events.payloadJson}, '$.snapshot')`;
+    const rows = this.#db
+      .select({ snapshot, sessionId: events.sessionId, at: events.createdAt, payload: events.payloadJson })
+      .from(events)
+      .innerJoin(sessions, eq(events.sessionId, sessions.id))
+      .innerJoin(tasks, eq(sessions.taskId, tasks.id))
+      .where(and(eq(tasks.workspaceId, workspaceId), eq(events.type, HARNESS_EVENT.message), isNotNull(snapshot)))
+      .orderBy(asc(events.id))
+      .all();
+    return new Map(rows.map(({ snapshot, ...turn }) => [snapshot, turn]));
+  }
+
+  /** The turn that began at that time: Claude Code sends system/init at the start of every one. */
+  #turnAfter(sessionId: string | null, takenAt: number): number | null {
     if (sessionId === null || !this.#db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, sessionId)).get()) return null;
     const before = this.#db
       .select({ count: sql<number>`count(*)` })
@@ -92,6 +113,14 @@ export class RestoresService {
       .get();
     return (before?.count ?? 0) + 1;
   }
+}
+
+export type LastTurn = { sessionId: string; at: number; payload: unknown };
+
+/** Whose turn a snapshot came before, and when that began. The first turn sent its message before the snapshot was taken. */
+export function lastTurnOf<T extends { sessionId: string | null; takenAt: number }>(snapshot: T, turn: LastTurn | undefined): Pick<T, 'sessionId' | 'takenAt'> {
+  if (!turn) return { sessionId: snapshot.sessionId, takenAt: snapshot.takenAt };
+  return { sessionId: turn.sessionId, takenAt: Math.max(snapshot.takenAt, turn.at) };
 }
 
 type Reader = { id: string; taskId: string };
@@ -129,7 +158,11 @@ export function restoreNotice(restored: readonly Restored[]): RestoreNotice | nu
 
 /** The text of a message as the session gets it. */
 export function withNotice(text: string, notice: RestoreNotice | null): string {
-  if (!notice) return text;
+  return notice ? `${noticeText(notice)}\n\n${text}` : text;
+}
+
+/** The block alone, for a message that has to stay apart from it. */
+export function noticeText(notice: RestoreNotice): string {
   const lines = [
     `The user restored these files to how they were ${notice.from.length === 1 ? notice.from[0] : 'at several earlier points'}. ` +
       "This was the user's choice: treat the files as they are now, read them again before you rely on or edit them, and do not redo the undone changes unless the user asks.",
@@ -137,5 +170,5 @@ export function withNotice(text: string, notice: RestoreNotice | null): string {
     ...notice.files.map(({ path, change }) => `- ${change.replace('_', ' ')}: ${visible(path)}`),
     ...(notice.total > notice.files.length ? [`- and ${notice.total - notice.files.length} more`] : []),
   ];
-  return `${dataBlock('files_restored', lines.join('\n'), ` snapshot="${notice.from.join(', ')}"`)}\n\n${text}`;
+  return dataBlock('files_restored', lines.join('\n'), ` snapshot="${notice.from.join(', ')}"`);
 }

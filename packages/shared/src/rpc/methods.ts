@@ -84,7 +84,11 @@ export const runnerApi = {
     /** Saves the files as they are, then brings back the ones named. Paths that have not changed are left alone. */
     'snapshot.restore': { params: SnapshotRef.extend({ paths: RestorePaths }), result: RestoreResult },
     'session.start': { params: z.strictObject({ config: SessionConfig }), result: Ok },
-    'session.send': { params: z.strictObject({ id: z.string().min(1), message: z.string() }), result: Ok },
+    /**
+     * `synthetic`: a worker wrote the text, or app wrote it in a worker's name. Claude Code then tells
+     * the model that it does not come from the user (DESIGN.md "ความต่างของ SDK" row 37).
+     */
+    'session.send': { params: z.strictObject({ id: z.string().min(1), message: z.string(), synthetic: z.literal(true).optional() }), result: Ok },
     'session.interrupt': { params: SessionRef, result: Ok },
     'session.close': { params: SessionRef, result: Ok },
     /** Also during a turn. The result is the mode now in effect, null when Claude Code does not name one. */

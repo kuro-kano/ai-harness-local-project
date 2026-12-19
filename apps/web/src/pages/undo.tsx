@@ -8,7 +8,7 @@ import { EmptyState } from '@/components/empty-state.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { errorText } from '@/lib/error-text.ts';
 import { formatBytes, formatDayName, formatTime, formatUpdated, sessionName } from '@/lib/format.ts';
-import { harnessText, planPromptText } from '@/lib/message-text.ts';
+import { fromMainText, fromWorkersText, harnessText, planPromptText } from '@/lib/message-text.ts';
 import { useRestore, useSnapshotChanges, useSnapshots } from '@/lib/queries.ts';
 import { cn } from '@/lib/utils.ts';
 
@@ -86,8 +86,10 @@ function noteOf({ takenAt, sessionId, session, message, restore }: SnapshotDto):
 }
 
 /** In quotes only what the user typed. */
-function messageText({ origin, text, planVersion }: SnapshotMessage): string {
+function messageText({ origin, text, planVersion, type, from }: SnapshotMessage): string {
   if (origin === 'plan') return planPromptText(planVersion);
+  if (origin === 'main') return fromMainText(type);
+  if (origin === 'worker') return fromWorkersText(from);
   return origin === 'harness' ? harnessText(text) : `“${text}”`;
 }
 

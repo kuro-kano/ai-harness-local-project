@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, max } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, max, sql } from 'drizzle-orm';
 import type { SessionEventDto, SessionEventsResponse } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { events } from '../db/schema.ts';
@@ -64,6 +64,19 @@ export class SessionEventsService {
   /** Every event of a type, oldest first. */
   ofType(sessionId: string, type: string): SessionEventDto[] {
     return this.#db.select(DTO).from(events).where(and(eq(events.sessionId, sessionId), eq(events.type, type))).orderBy(asc(events.seq)).all();
+  }
+
+  /** The newest text that the model wrote, or null. One assistant message holds one content block. */
+  lastText(sessionId: string): string | null {
+    const row = this.#db
+      .select({ payload: events.payloadJson })
+      .from(events)
+      .where(and(eq(events.sessionId, sessionId), eq(events.type, 'assistant'), sql`json_extract(${events.payloadJson}, '$.message.content[0].type') = 'text'`))
+      .orderBy(desc(events.seq))
+      .limit(1)
+      .get();
+    const text = (row?.payload as { message: { content: { text?: unknown }[] } } | undefined)?.message.content[0]?.text;
+    return typeof text === 'string' ? text : null;
   }
 
   /** The newest event of a type, or null. */

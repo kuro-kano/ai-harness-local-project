@@ -5,6 +5,7 @@ import type { Db } from '../db/client.ts';
 import { events, sessions, tasks, workspaces } from '../db/schema.ts';
 import { HttpError } from '../http-error.ts';
 import type { SessionManager } from '../sessions/manager.ts';
+import { lastTurnOf } from './restores.ts';
 import type { RestoresService } from './restores.ts';
 import type { RunnerHub } from './runner-hub.ts';
 import { runnerError } from './workspaces.ts';
@@ -25,9 +26,9 @@ export class UndoService {
   readonly #db: Db;
   readonly #runner: Pick<RunnerHub, 'request'>;
   readonly #sessions: Pick<SessionManager, 'writersIn'>;
-  readonly #restores: Pick<RestoresService, 'run' | 'bySnapshot'>;
+  readonly #restores: Pick<RestoresService, 'run' | 'bySnapshot' | 'lastTurns'>;
 
-  constructor(deps: { db: Db; runner: Pick<RunnerHub, 'request'>; sessions: Pick<SessionManager, 'writersIn'>; restores: Pick<RestoresService, 'run' | 'bySnapshot'> }) {
+  constructor(deps: { db: Db; runner: Pick<RunnerHub, 'request'>; sessions: Pick<SessionManager, 'writersIn'>; restores: Pick<RestoresService, 'run' | 'bySnapshot' | 'lastTurns'> }) {
     this.#db = deps.db;
     this.#runner = deps.runner;
     this.#sessions = deps.sessions;
@@ -39,18 +40,23 @@ export class UndoService {
     const { snapshots } = await this.#runner.request('snapshot.list', { workspace: name }, { timeoutMs: READ_TIMEOUT_MS }).catch((error: unknown) => {
       throw toHttpError(error, 'workspace_folder_missing');
     });
-    const known = this.#describe(snapshots.flatMap((s) => s.sessionId ?? []));
+    const turns = this.#restores.lastTurns(workspaceId);
+    const points = snapshots.map((s) => ({ ...s, ...lastTurnOf(s, turns.get(s.id)) }));
+    const known = this.#describe(points.flatMap((s) => s.sessionId ?? []));
     const busy = this.#describe(this.#sessions.writersIn(workspaceId).map((s) => s.id));
     const messages = this.#messages([...known.keys()]);
     const restored = this.#restores.bySnapshot(workspaceId);
     return {
-      snapshots: snapshots.map((s) => ({
-        ...s,
-        session: (s.sessionId !== null && known.get(s.sessionId)) || null,
-        // It was stored before the snapshot was taken. A later turn that found the same files has the same snapshot.
-        message: messages.findLast((m) => m.sessionId === s.sessionId && m.at <= s.takenAt)?.message ?? null,
-        restore: restored.get(s.id) ?? null,
-      })),
+      snapshots: points.map((s) => {
+        const turn = turns.get(s.id);
+        return {
+          ...s,
+          session: (s.sessionId !== null && known.get(s.sessionId)) || null,
+          // Turns from before P3 step 4 did not store their snapshot: their message came right before it.
+          message: turn ? shown(turn.payload) : (messages.findLast((m) => m.sessionId === s.sessionId && m.at <= s.takenAt)?.message ?? null),
+          restore: restored.get(s.id) ?? null,
+        };
+      }),
       busy: [...busy.values()],
     };
   }
@@ -72,7 +78,7 @@ export class UndoService {
     const [writer] = this.#sessions.writersIn(workspaceId);
     if (writer) throw new HttpError(409, 'workspace_busy', `The session ${writer.key ?? writer.id} is at work in workspaces/${name}. Stop it, or wait until it is done.`);
     const restore = () => this.#runner.request('snapshot.restore', { workspace: name, id, paths }, { timeoutMs: RESTORE_TIMEOUT_MS });
-    const { restored, failed, savedAs } = await this.#restores.run(workspaceId, restore).catch((error: unknown) => {
+    const { restored, failed, savedAs } = await this.#restores.run(workspaceId, id, restore).catch((error: unknown) => {
       throw toHttpError(error, 'snapshot_not_found');
     });
     return { restored, failed, savedAs };
@@ -92,10 +98,7 @@ export class UndoService {
       .where(and(inArray(events.sessionId, [...ids]), eq(events.type, HARNESS_EVENT.message)))
       .orderBy(asc(events.id))
       .all()
-      .map(({ sessionId, at, payload }) => {
-        const { restored: _, text, ...message } = HarnessMessageEvent.parse(payload);
-        return { sessionId, at, message: { ...message, text: firstLine(text) } };
-      });
+      .map(({ sessionId, at, payload }) => ({ sessionId, at, message: shown(payload) }));
   }
 
   #describe(ids: readonly string[]): Map<string, SnapshotSession> {
@@ -107,6 +110,12 @@ export class UndoService {
       .all();
     return new Map(rows.map((row) => [row.id, row]));
   }
+}
+
+/** A message as the list shows it. */
+function shown(payload: unknown): SnapshotMessage {
+  const { restored: _restored, snapshot: _snapshot, text, ...message } = HarnessMessageEvent.parse(payload);
+  return { ...message, text: firstLine(text) };
 }
 
 /** The start of a text, on one line. Not half of a character that takes two. */

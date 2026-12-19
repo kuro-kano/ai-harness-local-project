@@ -23,6 +23,8 @@ export type FakeQuery = {
   options: Options;
   /** Texts the "CLI" read from its input. */
   received: string[];
+  /** Those of them that came with `isSynthetic`. */
+  synthetic: string[];
   emit: (message: Record<string, unknown>) => void;
   /** Ends the process: cleanly, or with an error. */
   exit: (error?: Error) => void;
@@ -42,6 +44,7 @@ export function fakeQuery(behaviour: { ignoreInputEnd?: boolean; setMode?: (mode
     const fake: FakeQuery = {
       options,
       received: [],
+      synthetic: [],
       emit: (message) => void out.push(message as unknown as SDKMessage),
       exit: (error) => {
         failure = error;
@@ -54,7 +57,10 @@ export function fakeQuery(behaviour: { ignoreInputEnd?: boolean; setMode?: (mode
     };
     queries.push(fake);
     void (async () => {
-      for await (const m of prompt as AsyncIterable<SDKUserMessage>) fake.received.push(m.message.content as string);
+      for await (const m of prompt as AsyncIterable<SDKUserMessage>) {
+        fake.received.push(m.message.content as string);
+        if (m.isSynthetic) fake.synthetic.push(m.message.content as string);
+      }
       fake.inputEnded = true;
       if (!behaviour.ignoreInputEnd) out.end();
     })();

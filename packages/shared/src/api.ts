@@ -11,11 +11,11 @@ import {
   SessionStatus,
   TaskStatus,
 } from './enums.ts';
-import { Plan, PlanValidationContext } from './plan.ts';
+import { Plan, PlanValidationContext, Report } from './plan.ts';
 import { PlannerError, PlannerState } from './planner.ts';
 import { WorkspaceScanResult } from './rpc/methods.ts';
 import { SettingsSchema } from './settings.ts';
-import { ListedSnapshot, RestoreNotice, RestorePaths, RestoreResult, SnapshotChanges } from './snapshots.ts';
+import { ListedSnapshot, RestoreNotice, RestorePaths, RestoreResult, SnapshotChanges, SnapshotId } from './snapshots.ts';
 import { WorkspaceName } from './workspace.ts';
 
 /** Request and response bodies of the browser ↔ app REST API. Times are epoch milliseconds. */
@@ -63,15 +63,32 @@ export type WorkspaceScanResponse = z.infer<typeof WorkspaceScanResponse>;
 export const SnapshotSession = z.object({ id: z.string(), role: SessionRole, key: z.string().nullable(), taskId: z.string(), taskTitle: z.string() });
 export type SnapshotSession = z.infer<typeof SnapshotSession>;
 
+/** What main says to a worker: its first message, more work, or the answer to its question. */
+export const FromMain = z.enum(['brief', 'instruction', 'answer']);
+export type FromMain = z.infer<typeof FromMain>;
+
+/** What a message to main holds from its workers, one for each block in its text. `status`: how a worker reported. */
+export const FromWorker = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('report'), key: z.string(), status: Report.shape.status }),
+  z.object({ type: z.literal('question'), key: z.string() }),
+]);
+export type FromWorker = z.infer<typeof FromWorker>;
+
 /** What a turn began with, as in HarnessMessageEvent. */
 export const SnapshotMessage = z.object({
-  origin: z.enum(['user', 'harness', 'plan']),
+  origin: z.enum(['user', 'harness', 'plan', 'main', 'worker']),
   /** On one line, and only its start. */
   text: z.string(),
   planVersion: z.number().int().positive().optional(),
+  type: FromMain.optional(),
+  from: z.array(FromWorker).optional(),
 });
 export type SnapshotMessage = z.infer<typeof SnapshotMessage>;
 
+/**
+ * Turns that begin with the same files share a snapshot. `takenAt`, `sessionId`, `session` and
+ * `message` are then about the last of them, the one right before the files changed.
+ */
 export const SnapshotDto = ListedSnapshot.extend({
   /** Whose turn came after it. Null for one that a restore took (`sessionId` is null too), and for a session that is gone. */
   session: SnapshotSession.nullable(),
@@ -334,15 +351,20 @@ const MessageBody = z.object({
   text: z.string(),
   /** The notice that went to the session in front of the text (DESIGN.md "ย้อนไฟล์ (undo)"). */
   restored: RestoreNotice.optional(),
+  /** The snapshot of the workspace that its turn began with. None for a message that joined a turn, or of a session that cannot write. */
+  snapshot: SnapshotId.optional(),
 });
 /**
- * `plan`: the approved prompt of plan v`planVersion`, main's first message. It counts as the
- * user's, so Resume after a failed start sends it again.
+ * `plan`: the approved prompt of plan v`planVersion`, main's first message. `main`: what main said to
+ * this worker. Both count like the user's, so Resume after a failed start sends them again. `worker`:
+ * reports and questions of workers, in the blocks that main reads; the only ones sent as `synthetic`.
  */
 export const HarnessMessageEvent = z.discriminatedUnion('origin', [
   MessageBody.extend({ origin: z.literal('user') }),
   MessageBody.extend({ origin: z.literal('harness') }),
   MessageBody.extend({ origin: z.literal('plan'), planVersion: z.number().int().positive() }),
+  MessageBody.extend({ origin: z.literal('main'), type: FromMain }),
+  MessageBody.extend({ origin: z.literal('worker'), from: z.array(FromWorker).min(1) }),
 ]);
 export type HarnessMessageEvent = z.infer<typeof HarnessMessageEvent>;
 export const HarnessNotRunEvent = z.object({ toolUseId: z.string(), toolName: z.string() });

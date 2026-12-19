@@ -78,9 +78,11 @@ describe('SessionService', () => {
     await start();
     expect(sessions.liveIds).toEqual(['s1']);
     sessions.send('s1', 'one');
-    sessions.send('s1', 'two');
-    await until(() => queries[0]!.received.length === 2);
-    expect(queries[0]!.received).toEqual(['one', 'two']);
+    sessions.send('s1', 'two', true);
+    sessions.send('s1', 'three', false);
+    await until(() => queries[0]!.received.length === 3);
+    expect(queries[0]!.received).toEqual(['one', 'two', 'three']);
+    expect(queries[0]!.synthetic).toEqual(['two']);
     const sent = [{ type: 'system', subtype: 'init' }, { type: 'stream_event', event: {} }, { type: 'rate_limit_event', rate_limit_info: {} }, RESULT];
     sent.forEach(queries[0]!.emit);
     await until(() => notes.length === 4);

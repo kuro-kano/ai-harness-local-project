@@ -132,10 +132,11 @@ export class SessionService {
     log.info({ session: id, auth: config.auth, model: config.model, resumed: config.resume !== undefined }, 'session started');
   }
 
-  send(id: string, text: string): void {
+  /** `synthetic`: Claude Code tells the model that the text does not come from the user. */
+  send(id: string, text: string, synthetic = false): void {
     const session = this.#live(id);
     clearTimeout(session.idleTimer);
-    session.input.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
+    session.input.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, ...(synthetic && { isSynthetic: true }) });
   }
 
   async interrupt(id: string): Promise<void> {

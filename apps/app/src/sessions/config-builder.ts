@@ -44,7 +44,7 @@ export type SnapshotInput = {
   cwd: string;
   /** The workspace's CLAUDE.md, at any length. */
   claudeMd: string | null;
-  /** The protocol block of the session's role, after HARNESS_PROMPT; empty until P3. */
+  /** The protocol block of the session's role, after HARNESS_PROMPT (sessions/protocol.ts). */
   protocol: string;
   idleTimeoutMs: number;
   /** An approved plan's model and effort, in place of the agent's (DESIGN.md "Planner": Confirm). */
@@ -83,6 +83,8 @@ export function buildSnapshot(input: SnapshotInput): SessionConfigSnapshot {
     cwd: input.cwd,
     systemPrompt: systemPrompt(input),
     mcp: unique(agent.mcp),
+    // Sessions from before P3 have none of this, and so no harness tools.
+    harness: role,
     idleTimeoutMs: input.idleTimeoutMs,
   };
 }

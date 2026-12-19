@@ -17,6 +17,8 @@ export type SdkMessage = {
   error?: unknown;
   /** On `stream_event`. */
   event?: unknown;
+  /** On `system/session_state_changed`. */
+  state?: unknown;
   /** On `rate_limit_event`. */
   rate_limit_info?: unknown;
   message?: unknown;

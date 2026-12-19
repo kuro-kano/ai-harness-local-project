@@ -76,6 +76,10 @@ describe('harness.message', () => {
     expect(HarnessMessageEvent.safeParse({ origin: 'plan', text: 'Do it.' }).success).toBe(false);
     expect(HarnessMessageEvent.parse({ origin: 'user', text: 'hi' })).toEqual({ origin: 'user', text: 'hi' });
     expect(HarnessMessageEvent.safeParse({ origin: 'agent', text: 'hi' }).success).toBe(false);
+    for (const type of ['brief', 'instruction', 'answer'] as const) expect(HarnessMessageEvent.safeParse({ origin: 'main', type, text: 'hi' }).success).toBe(true);
+    const from = [{ type: 'report', key: 'w1', status: 'done' }, { type: 'question', key: 'w2' }];
+    expect(HarnessMessageEvent.parse({ origin: 'worker', from, text: 'hi' })).toEqual({ origin: 'worker', from, text: 'hi' });
+    for (const wrong of [{ origin: 'main' }, { origin: 'main', type: 'report' }, { origin: 'worker' }, { origin: 'worker', from: [] }]) expect(HarnessMessageEvent.safeParse({ ...wrong, text: 'hi' }).success).toBe(false);
     const restored = { from: ['before turn 4'], files: [{ path: 'a.ts', change: 'deleted' }], total: 1 };
     for (const origin of ['user', 'harness'] as const) expect(HarnessMessageEvent.parse({ origin, text: 'hi', restored })).toEqual({ origin, text: 'hi', restored });
     expect(HarnessMessageEvent.safeParse({ origin: 'user', text: 'hi', restored: { ...restored, files: [] } }).success).toBe(false);

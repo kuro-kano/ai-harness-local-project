@@ -78,6 +78,10 @@ const requestsOf = (id: string, from = 0) => {
   const own = messages(id).flatMap((m) => (m.subtype === 'init' ? [m.session_id] : []));
   return api.calls.slice(from).filter((c) => c.path === '/v1/messages' && (c.body?.tools?.length ?? 0) > 0 && own.includes(String(c.headers['x-claude-code-session-id'])));
 };
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Where turns begin and end, and the states Claude Code reports. */
+const course = (id: string) => messages(id).flatMap((m) => (m.subtype === 'session_state_changed' ? [m.state] : m.type === 'result' ? ['result'] : m.subtype === 'init' ? ['init'] : []));
+const idles = (id: string) => course(id).filter((s) => s === 'idle').length;
 const call = (name: string, input: Record<string, unknown>) => `CALL ${JSON.stringify({ name, input })}`;
 const bash = (command: string) => call('Bash', { command, description: 'contract test' });
 
@@ -796,8 +800,9 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     await startSession(id, config);
     await turn(id, 'hi');
     const { tools } = messages(id).find((m) => m.subtype === 'init') as unknown as { tools: string[] };
-    // Every tool its AGENT.md names, the todo list too, and no other.
-    expect([...tools].sort()).toEqual([...snapshot.tools].sort());
+    // Every tool its AGENT.md names, the todo list too, the harness tools of its role, and no other.
+    const harness = Object.keys(HARNESS_TOOLS.main).map((name) => harnessToolId(name as HarnessToolName));
+    expect([...tools].sort()).toEqual([...snapshot.tools, ...harness].sort());
     expect(tools).toEqual(expect.arrayContaining(['TaskCreate', 'TaskUpdate', 'TaskList']));
     expect(unexpectedTools(snapshot, tools)).toEqual([]);
     expect(unexpectedTools(snapshot, preset)).toEqual(expect.arrayContaining(alwaysDenied));
@@ -1338,10 +1343,6 @@ describe('harness tools', { timeout: 3 * SLOW }, () => {
   const callsOf = (id: string) => harnessCalls.filter((c) => c.id === id);
   const deny = (): PermissionResult => ({ behavior: 'deny', message: 'Not before the plan.' });
   const allow = (): PermissionResult => ({ behavior: 'allow' });
-  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  /** Where turns begin and end, and the states Claude Code reports. */
-  const course = (id: string) => messages(id).flatMap((m) => (m.subtype === 'session_state_changed' ? [m.state] : m.type === 'result' ? ['result'] : m.subtype === 'init' ? ['init'] : []));
-  const idles = (id: string) => course(id).filter((s) => s === 'idle').length;
   afterEach(() => {
     onHarnessCall = harnessOk;
     api.hold.until = null;
@@ -1571,6 +1572,119 @@ describe('harness tools', { timeout: 3 * SLOW }, () => {
     expect(await untilIdle()).toEqual(['running', 'init', 'result', 'idle']);
     expect(callsOf(id)).toHaveLength(1);
     expect(results(id).at(-1)).toMatchObject({ is_error: true });
+  });
+});
+
+/** What the model reads in front of a message with `synthetic`. */
+const NOT_USER = '[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\n';
+
+describe('messages that a worker wrote (`synthetic`)', { timeout: 3 * SLOW }, () => {
+  const options: SessionOptions = { harness: 'main', tools: ['Read'], allowedTools: ['mcp__harness__*'] };
+  const NOTICE = '<files_restored snapshot="before turn 2">\nNOTICE\n</files_restored>';
+  const report = (key: string) => `<worker_report key="${key}" status="done">\nREPORT\n</worker_report>`;
+  type Message = { message: string; synthetic?: true };
+  /** As app sends them: one right after the other, without waiting for an answer. */
+  const sendAll = (id: string, ...list: Message[]) => Promise.all(list.map((m) => peer().request('session.send', { id, ...m })));
+  const fromWorker = (key: string): Message => ({ message: report(key), synthetic: true });
+  /** What the model has read since `from`, message by message, without what Claude Code adds about its surroundings. */
+  const read = (id: string, from: number) => {
+    const [first, last] = [requestsOf(id, from)[0]!, requestsOf(id, from).at(-1)!].map((c) => c.body!.messages!);
+    return last!.slice(first!.length - 1).map((m) => blocksOf(m).flatMap((b) => (typeof b.text === 'string' ? [b.text] : [])).join('\n'));
+  };
+  /** What has happened since the first `seen` entries, once the session is idle again. */
+  const courseUntilIdle = async (id: string, seen: number) => {
+    const before = course(id).slice(0, seen).filter((s) => s === 'idle').length;
+    await waitFor(() => idles(id) > before, 'the turn did not end');
+    return course(id).slice(seen);
+  };
+  afterEach(() => {
+    onHarnessCall = harnessOk;
+    api.hold.until = null;
+  });
+
+  it('between turns: a report says that it is not the user\'s, and each one gets a turn', async () => {
+    const id = 'synthetic-between';
+    await startSession(id, options);
+    await turn(id, 'Hello');
+    await waitFor(() => idles(id) === 1, 'not idle');
+    for (const list of [[fromWorker('w1')], [fromWorker('w1'), fromWorker('w2')], [{ message: 'Go on.' }, fromWorker('w1')], [fromWorker('w1'), { message: 'Go on.' }]]) {
+      const [from, seen] = [api.calls.length, course(id).length];
+      await sendAll(id, ...list);
+      expect(await courseUntilIdle(id, seen)).toEqual(['running', ...list.flatMap(() => ['init', 'result']), 'idle']);
+      const texts = list.map((m) => (m.synthetic ? `${NOT_USER}${m.message}` : m.message));
+      expect(read(id, from).filter((text) => text && text !== 'All done.')).toEqual(texts);
+    }
+  });
+
+  it.each(['between turns', 'right after a resume'])('%s: a restore notice in front of a report gets a turn of its own, and neither is lost', async (when) => {
+    const id = `synthetic-notice-${when === 'between turns' ? 'open' : 'resumed'}`;
+    await startSession(id, options);
+    await turn(id, 'Hello');
+    await waitFor(() => idles(id) === 1, 'not idle');
+    if (when !== 'between turns') {
+      await peer().request('session.close', { id });
+      await startSession(id, { ...options, resume: messages(id).find((m) => m.subtype === 'init')!.session_id! });
+    }
+    const [from, seen] = [api.calls.length, course(id).length];
+    await sendAll(id, { message: NOTICE }, fromWorker('w1'));
+    expect(await courseUntilIdle(id, seen)).toEqual(['running', 'init', 'result', 'init', 'result', 'idle']);
+    expect(read(id, from).filter(Boolean)).toEqual([NOTICE, 'All done.', `${NOT_USER}${report('w1')}`]);
+  });
+
+  it('during a call: both reach the model with the result of the call, in order, and only the notice as the user\'s', async () => {
+    const id = 'synthetic-call';
+    let answer = (_: HarnessCallResult) => {};
+    onHarnessCall = () => new Promise((resolve) => (answer = resolve));
+    await startSession(id, options);
+    const from = api.calls.length;
+    await peer().request('session.send', { id, message: call(harnessToolId('list_workers'), {}) });
+    await waitFor(() => harnessCalls.some((c) => c.id === id), 'no harness call');
+    await sendAll(id, { message: NOTICE }, fromWorker('w1'));
+    // Nothing says when Claude Code has read them.
+    await sleep(500);
+    answer({ content: 'w1 is at work' });
+    expect(await courseUntilIdle(id, 0)).toEqual(['running', 'init', 'result', 'idle']);
+    const texts = read(id, from).join('\n');
+    expect(texts).toMatch(new RegExp(`The user sent a new message while you were working:\\n${NOTICE}`));
+    expect(texts.match(/The user sent a new message/g)).toHaveLength(1);
+    expect(texts.split(NOTICE)).toHaveLength(2);
+    expect(texts.split(NOTICE)[1]!.split(`${NOT_USER}${report('w1')}`)).toHaveLength(2);
+  });
+
+  it('while the last answer of a turn is written: each gets a turn after it, in order', async () => {
+    const id = 'synthetic-late';
+    await startSession(id, options);
+    let release = () => {};
+    api.hold.until = new Promise((resolve) => (release = resolve));
+    const from = api.calls.length;
+    await peer().request('session.send', { id, message: 'FIRST' });
+    await waitFor(() => requestsOf(id, from).length > 0, 'no request');
+    await sendAll(id, { message: NOTICE }, fromWorker('w1'));
+    await sleep(500);
+    release();
+    api.hold.until = null;
+    expect(await courseUntilIdle(id, 0)).toEqual(['running', 'init', 'result', 'init', 'result', 'init', 'result', 'idle']);
+    expect(read(id, from).filter(Boolean).slice(1)).toEqual(['All done.', NOTICE, 'All done.', `${NOT_USER}${report('w1')}`]);
+  });
+
+  it('a report that waits in line at a stop is not lost: the session has it when it is resumed', async () => {
+    const id = 'synthetic-stop';
+    onHarnessCall = () => new Promise(() => {});
+    await startSession(id, options);
+    await peer().request('session.send', { id, message: call(harnessToolId('list_workers'), {}) });
+    await waitFor(() => harnessCalls.some((c) => c.id === id), 'no harness call');
+    await sendAll(id, fromWorker('w1'));
+    await sleep(500);
+    await peer().request('session.interrupt', { id });
+    // It still gets its turn, and app closes a stopped session as soon as one starts.
+    const inits = () => course(id).filter((s) => s === 'init').length;
+    await waitFor(() => inits() === 2, 'the report got no turn');
+    await peer().request('session.close', { id });
+    await startSession(id, { ...options, resume: messages(id).find((m) => m.subtype === 'init')!.session_id! });
+    const from = api.calls.length;
+    await turn(id, 'Go on.');
+    const texts = requestsOf(id, from)[0]!.body!.messages!.flatMap((m) => blocksOf(m).map((b) => (typeof b.text === 'string' ? b.text : '')));
+    expect(texts.filter((text) => text.includes(`${NOT_USER}${report('w1')}`))).toHaveLength(1);
   });
 });
 

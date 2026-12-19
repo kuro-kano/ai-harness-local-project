@@ -133,7 +133,7 @@ export type PlannerServiceDeps = {
  * plan that does not pass back once, and keeps its conversation in planner_turns so that it can be
  * replayed when the SDK session cannot be resumed.
  */
-export class PlannerService implements SessionTraffic {
+export class PlannerService implements Omit<SessionTraffic, 'harnessCall'> {
   readonly #deps: PlannerServiceDeps;
   readonly #live = new Map<string, Live>();
   /** Drafts written as `drafting` whose message is not with the runner yet. */
@@ -285,6 +285,7 @@ export class PlannerService implements SessionTraffic {
       const { main } = approved;
       const sessionId = await this.#deps.sessions.startMain({
         taskId,
+        plan: approved,
         workspace: workspace.name,
         agent: this.#deps.agents.forSession(main.agent, 'main'),
         overrides: { model: main.model, effort: main.effort },

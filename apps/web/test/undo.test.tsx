@@ -210,6 +210,8 @@ describe('the list of points', () => {
       snapshot(at(20, 9, 5), { message: { origin: 'user', text: 'สร้างไฟล์ hello-world.py หน่อย' } }),
       snapshot(at(20, 9, 4), { session: worker, message: { origin: 'plan', text: 'You are to build it.', planVersion: 2 } }),
       snapshot(at(20, 9, 3), { message: { origin: 'harness', text: 'The session was interrupted. Continue where you left off.' } }),
+      snapshot(at(20, 9, 3), { session: worker, message: { origin: 'main', type: 'brief', text: 'Read the code.' } }),
+      snapshot(at(20, 9, 3), { message: { origin: 'worker', from: [{ type: 'report', key: 'w1', status: 'done' }], text: '<worker_report key="w1"' } }),
       snapshot(at(20, 9, 2), { message: null }),
       snapshot(at(20, 9, 1), { session: null, message: null }),
       saved(at(20, 9, 0)),
@@ -218,6 +220,8 @@ describe('the list of points', () => {
       '09:05 · main ในงาน แก้ README · “สร้างไฟล์ hello-world.py หน่อย”',
       '09:04 · w1 ในงาน Hello demo · prompt จากแผน v2',
       '09:03 · main ในงาน แก้ README · ให้ทำต่อจากที่ค้างไว้',
+      '09:03 · w1 ในงาน Hello demo · brief จาก main',
+      '09:03 · main ในงาน แก้ README · report จาก w1',
       '09:02 · main ในงาน แก้ README',
       '09:01 · session ที่ลบไปแล้ว',
       '09:00 · เก็บไว้ก่อนย้อนไฟล์',
@@ -226,7 +230,7 @@ describe('the list of points', () => {
     expect(rows.map((row) => texts(row)[1])).toEqual(notes);
     // It is cut to one line, so the whole of it is in the title.
     expect(screen.getByTitle(notes[0]!)).toHaveClass('truncate');
-    expect(texts(rows[5]!)[0]).toBe('ก่อนลบ a.ts และอีก 1 ไฟล์');
+    expect(texts(rows[7]!)[0]).toBe('ก่อนลบ a.ts และอีก 1 ไฟล์');
   });
 
   it('a point before a restore says where that went, also when a turn had it first', async () => {

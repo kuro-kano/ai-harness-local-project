@@ -66,6 +66,7 @@ describe('the seeded agents as SDK options', () => {
         maxTurns: agent.max_turns,
         cwd: '/workspaces/demo',
         mcpServers: {},
+        harness: role,
         idleTimeoutMs: 600_000,
         ...(!local && { thinking: SUMMARIES }),
       });

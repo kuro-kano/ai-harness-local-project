@@ -1,3 +1,5 @@
+import type { FromMain, FromWorker } from '@harness/shared';
+
 /** What the messages that the user did not type are called, in the transcript and on the undo screen. */
 
 /** A message that app sent by itself. The agent reads it in English. */
@@ -6,8 +8,15 @@ export function harnessText(text: string): string {
   if (text.startsWith('The plan usage limit has reset')) return 'limit ของ plan reset แล้ว ให้ทำต่อ';
   if (text.endsWith('was waiting for approval and did not run.')) return 'ให้ทำต่อจากที่ค้างไว้ คำสั่งที่รออนุมัติไม่ได้รัน';
   if (text.startsWith('The session was interrupted')) return 'ให้ทำต่อจากที่ค้างไว้';
+  if (text.startsWith('Your turn ended without a report.')) return 'เตือนให้ส่ง report';
   return text;
 }
 
 /** The prompt of an approved plan, main's first message. */
 export const planPromptText = (version: number | undefined) => `prompt จากแผน v${version}`;
+
+const FROM_MAIN: Record<FromMain, string> = { brief: 'brief จาก main', instruction: 'ข้อความจาก main', answer: 'คำตอบจาก main' };
+/** What main said to a worker. */
+export const fromMainText = (type: FromMain | undefined) => FROM_MAIN[type ?? 'instruction'];
+/** What workers said to main, one message for all that waited. */
+export const fromWorkersText = (from: readonly FromWorker[] | undefined) => (from ?? []).map(({ type, key }) => `${type === 'report' ? 'report ' : 'คำถาม'}จาก ${key}`).join(', ');

@@ -57,6 +57,13 @@
       "when": 1797699808631,
       "tag": "0007_restored_to",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797708186480,
+      "tag": "0008_harness_calls",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 /** Text that somebody else supplied, such as file names, put into a message so that it stays data. */
 
-const DATA_TAGS = ['workspace_files', 'task_request', 'edited_text', 'plan_answer', 'files_restored'] as const;
+const DATA_TAGS = ['workspace_files', 'task_request', 'edited_text', 'plan_answer', 'files_restored', 'worker_report', 'worker_question'] as const;
 type DataTag = (typeof DATA_TAGS)[number];
 const TAG_IN_CONTENT = new RegExp(`<(/?)(${DATA_TAGS.join('|')})`, 'giu');
 

@@ -59,6 +59,20 @@ describe('live transcript', () => {
     expect(transcript.queryByText('คุณ')).not.toBeInTheDocument();
   });
 
+  it('says which messages main and its workers wrote', async () => {
+    const { transcript } = await openTask([
+      event(1, 'harness.message', { text: 'Read the code.', origin: 'main', type: 'brief' }),
+      event(2, 'harness.message', { text: 'Use SQLite.', origin: 'main', type: 'answer' }),
+      event(3, 'harness.message', { text: 'And the tests.', origin: 'main', type: 'instruction' }),
+      event(4, 'harness.message', { text: '<worker_report>', origin: 'worker', from: [{ type: 'report', key: 'w1', status: 'done' }, { type: 'question', key: 'w2' }] }),
+      event(5, 'harness.message', { text: 'Your turn ended without a report. If the work is finished', origin: 'harness' }),
+    ]);
+    expect(await transcript.findByText('Read the code.')).toBeInTheDocument();
+    for (const who of ['brief จาก main', 'คำตอบจาก main', 'ข้อความจาก main', 'report จาก w1, คำถามจาก w2']) expect(transcript.getByText(who)).toBeInTheDocument();
+    expect(transcript.getByText(/เตือนให้ส่ง report$/)).toBeInTheDocument();
+    expect(transcript.queryByText('คุณ')).not.toBeInTheDocument();
+  });
+
   it('shows under a message which restored files the session was told of, and the list on demand', async () => {
     const files = [{ path: 'src/a.ts', change: 'brought_back' }, { path: 'src/b.ts', change: 'changed_back' }, { path: 'src/new.ts', change: 'deleted' }];
     const { transcript, user } = await openTask([

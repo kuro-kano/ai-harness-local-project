@@ -28,6 +28,8 @@ async function boot(options: FakeRunnerOptions = {}, root?: string) {
   cookie = await login(h);
   runner = await connectRunner(h, { snapshots: { restore: restoreResult }, ...options });
 }
+/** What the fake runner answers to snapshot.take. */
+const SNAPSHOT = '1766150000000';
 const file = (path: string, before: string | null, after: string | null): WrittenFile => ({ path, before, after });
 
 async function post(url: string, payload: object = {}) {
@@ -96,11 +98,11 @@ describe('the notice after a restore', () => {
       total: 3,
     };
     // The event has the user's own text, and the notice beside it.
-    expect(messages(coder).at(-1)).toEqual({ origin: 'user', text: 'and the docs', restored });
+    expect(messages(coder).at(-1)).toEqual({ origin: 'user', text: 'and the docs', restored, snapshot: SNAPSHOT });
     expect(seen.filter((e) => e.type === 'session.event' && e.eventType === 'harness.message')).toMatchObject([{ sessionId: coder, payload: { text: 'and the docs', restored } }]);
 
     expect(await say(coder)).toBe('go on');
-    expect(messages(coder).at(-1)).toEqual({ origin: 'user', text: 'go on' });
+    expect(messages(coder).at(-1)).toEqual({ origin: 'user', text: 'go on', snapshot: SNAPSHOT });
     expect(await say(other)).toBe(`${block('before turn 2 of a session of another task', ...lines)}go on`);
     expect(await say(other)).toBe('go on');
     expect(await say(elsewhere)).toBe('go on');
@@ -113,7 +115,7 @@ describe('the notice after a restore', () => {
     await restore(there);
     await restore(back);
     expect(await say(id)).toBe('go on');
-    expect(messages(id).at(-1)).toEqual({ origin: 'user', text: 'go on' });
+    expect(messages(id).at(-1)).toEqual({ origin: 'user', text: 'go on', snapshot: SNAPSHOT });
     // Those two are behind it: only what comes after counts.
     await restore([file('a', 'v5', 'v3')]);
     expect(await say(id)).toBe(`${block('before an earlier restore', '- changed back: a')}go on`);
@@ -275,7 +277,7 @@ describe('the notice after a restore', () => {
     await restore([file('c', null, 'x'), file('src/b.ts', 'old', 'new')]);
     expect((await post(`/sessions/${id}/resume`)).status).toBe(200);
     expect(sent(id).at(-1)).toBe('Fix the bug');
-    expect(messages(id)).toEqual([{ origin: 'user', text: 'Fix the bug' }]);
+    expect(messages(id)).toEqual([{ origin: 'user', text: 'Fix the bug', snapshot: SNAPSHOT }]);
   });
 
   it('stores nothing when a restore wrote nothing or failed', async () => {

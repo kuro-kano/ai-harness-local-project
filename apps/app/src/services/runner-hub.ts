@@ -4,6 +4,8 @@ import type { z } from 'zod';
 import { JsonRpcPeer, RPC_ERROR, RpcError, appApi, runnerApi } from '@harness/shared';
 import type {
   AppApi,
+  HarnessCallParams,
+  HarnessCallResult,
   PermissionCancelledParams,
   PermissionRequestParams,
   PermissionResult,
@@ -37,6 +39,7 @@ export type SessionTraffic = {
   ended(params: SessionEndedParams): void;
   permissionRequest(params: PermissionRequestParams): Promise<PermissionResult>;
   permissionCancelled(params: PermissionCancelledParams): void;
+  harnessCall(params: HarnessCallParams): Promise<HarnessCallResult>;
 };
 
 /** WebSocket close code sent to a runner connection that a newer one replaced. */
@@ -129,6 +132,10 @@ export class RunnerHub {
     peer.handle('permission.request', (p) => {
       if (!this.#traffic) throw new Error('no session core');
       return this.#traffic.permissionRequest(p);
+    });
+    peer.handle('harness.call', (p) => {
+      if (!this.#traffic) throw new Error('no session core');
+      return this.#traffic.harnessCall(p);
     });
 
     socket.on('message', (data, isBinary) => {

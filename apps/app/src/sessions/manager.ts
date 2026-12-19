@@ -24,11 +24,14 @@ import type {
   CreateTaskResponse,
   Effort,
   HarnessAutoAcceptEvent,
+  HarnessCallParams,
+  HarnessCallResult,
   HarnessSnapshotFailedEvent,
   PermissionCancelledParams,
   PermissionRequestParams,
   PermissionResult,
   Plan,
+  PlanWorker,
   RunnerHello,
   SessionAuth,
   SessionConfig,
@@ -36,6 +39,7 @@ import type {
   SessionEndedParams,
   SessionErrorCode,
   SessionEventsResponse,
+  SessionRole,
   SessionStatus,
   ToolResultFile,
 } from '@harness/shared';
@@ -51,11 +55,12 @@ import { BUDGET_RAISED_MESSAGE, requireAddable } from '../services/budget.ts';
 import type { BudgetService } from '../services/budget.ts';
 import type { EventsHub } from '../services/events-hub.ts';
 import type { HealthService } from '../services/health.ts';
+import type { MailboxService } from '../services/mailbox.ts';
 import type { McpService } from '../services/mcp.ts';
 import type { ModelsService } from '../services/models.ts';
 import type { PermissionRulesService } from '../services/permission-rules.ts';
 import type { PlanLimitsService } from '../services/plan-limits.ts';
-import { withNotice } from '../services/restores.ts';
+import { noticeText, withNotice } from '../services/restores.ts';
 import type { RestoresService } from '../services/restores.ts';
 import type { RunnerHub, SessionTraffic } from '../services/runner-hub.ts';
 import type { SessionEventsService, StoredEvent } from '../services/session-events.ts';
@@ -67,6 +72,9 @@ import type { Calls } from './calls.ts';
 import { buildSessionConfig, buildSnapshot, sessionAuth, sessionMode, unexpectedTools } from './config-builder.ts';
 import { asSdkMessage, isRecord, storedMessage, turnOutcome } from './messages.ts';
 import type { SdkMessage } from './messages.ts';
+import { Orchestrator } from './orchestrator.ts';
+import type { NewWorker } from './orchestrator.ts';
+import { mainProtocol, workerProtocol } from './protocol.ts';
 import { UsageTracker } from './usage-tracker.ts';
 
 type Row = typeof sessions.$inferSelect;
@@ -86,6 +94,38 @@ type Live = {
 };
 const newLive = (auth: SessionAuth, limit: SessionLimit | null = null): Live => ({ auth, authFailed: false, tracker: new UsageTracker(), limit, halted: false, unexpectedTools: '', mode: null });
 type Prepared = { config: SessionConfig; snapshot: SessionConfigSnapshot; tokenHash: string | null };
+
+/** What a session starts with, whatever its role. */
+type NewSession = {
+  taskId: string;
+  role: SessionRole;
+  /** `main`, or the worker's key in the plan. */
+  key: string;
+  parentId: string | null;
+  /** The workspace's name. */
+  workspace: string;
+  agent: AgentDefinition;
+  /** The plan's model and effort; omitted on the skip path, which runs the agent as it is. */
+  overrides?: { model: string; effort: Effort };
+  budgetUsd: number;
+  /** The toggle of its row in the Plan card. Ignored on Ollama. */
+  autoAccept: boolean;
+  /** The block of its role (sessions/protocol.ts). */
+  protocol: string;
+  /** The first message, also what Resume sends again when the start fails. */
+  message: HarnessMessage;
+  /** In the transaction that stores the session: what it needs to be there first, and what goes with it. */
+  before?: () => void;
+  after?: (sessionId: string) => void;
+};
+
+/** A message to send. `synthetic`: a worker wrote it. `taken` runs once the runner has it. */
+type Outgoing = { event: StoredEvent; synthetic: boolean; taken?: () => void };
+/** One `session.send`. `sent` is for when the runner has taken it. */
+type Part = { text: string; synthetic?: true; sent: () => void };
+/** How a turn begins: the snapshot it can go back to, or why there is none. A session that cannot write has neither. */
+type Point = { snapshot: string | null; missing: HarnessSnapshotFailedEvent | null };
+const NO_POINT: Point = { snapshot: null, missing: null };
 
 /** Statuses in which a session may be open in the runner after a reconnect. */
 const EXPECTED: readonly SessionStatus[] = ['running', 'waiting', 'idle', 'limited'];
@@ -107,7 +147,7 @@ export type SessionManagerDeps = {
   settings: Pick<SettingsService, 'get'>;
   models: Pick<ModelsService, 'has'>;
   mcp: Pick<McpService, 'pick'>;
-  agents: Pick<AgentsService, 'forSession'>;
+  agents: Pick<AgentsService, 'forSession' | 'ready'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
   runner: Pick<RunnerHub, 'request' | 'hello'>;
   hub: Pick<EventsHub, 'broadcast'>;
@@ -121,6 +161,7 @@ export type SessionManagerDeps = {
   usage: Pick<UsageService, 'record'>;
   planLimits: Pick<PlanLimitsService, 'record'>;
   restores: Pick<RestoresService, 'since'>;
+  mailbox: MailboxService;
   /** How long after a limit's reset a session continues by itself. */
   limitResumeDelayMs?: number;
 };
@@ -137,9 +178,15 @@ export class SessionManager implements SessionTraffic {
   readonly #queues = new Map<string, Promise<unknown>>();
   /** Sessions that wait for a plan limit to reset. */
   readonly #resumeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #orchestrator: Orchestrator;
 
   constructor(deps: SessionManagerDeps) {
     this.#deps = deps;
+    this.#orchestrator = new Orchestrator({
+      ...deps,
+      startWorker: (worker) => this.#startWorker(worker),
+      deliver: (id) => this.#deliverMail(id),
+    });
   }
 
   close(): void {
@@ -174,6 +221,7 @@ export class SessionManager implements SessionTraffic {
     };
     const sessionId = await this.startMain({
       taskId,
+      plan,
       workspace: workspace.name,
       agent,
       budgetUsd,
@@ -204,17 +252,49 @@ export class SessionManager implements SessionTraffic {
    */
   async startMain(start: {
     taskId: string;
+    /** As approved: main reads its title and its workers. */
+    plan: { title: string; workers: readonly PlanWorker[] };
     workspace: string;
     agent: AgentDefinition;
-    /** The plan's model and effort; omitted on the skip path, which runs the agent as it is. */
     overrides?: { model: string; effort: Effort };
     budgetUsd: number;
-    /** The Plan card's toggle for this session. Ignored on Ollama. */
     autoAccept?: boolean;
-    /** The first message, also what Resume sends again when the start fails. */
     message: HarnessMessage;
     write: () => void;
   }): Promise<string> {
+    const { plan, write, autoAccept = false, ...session } = start;
+    const { id, begin } = await this.#create({ ...session, autoAccept, role: 'main', key: 'main', parentId: null, protocol: mainProtocol(plan), before: write });
+    await begin();
+    return id;
+  }
+
+  /** Starts a worker for main. Main does not wait until it is open: what goes wrong then comes back as a report. */
+  async #startWorker({ main, key, agent, overrides, budgetUsd, autoAccept, brief, write }: NewWorker): Promise<void> {
+    const { db, mailbox } = this.#deps;
+    const { taskId, id: parentId } = main;
+    const task = db.select({ title: tasks.title, workspace: workspaces.name }).from(tasks).innerJoin(workspaces, eq(tasks.workspaceId, workspaces.id)).where(eq(tasks.id, taskId)).get();
+    if (!task) throw new Error(`task ${taskId} has no workspace`);
+    const { begin } = await this.#create({
+      taskId,
+      role: 'worker',
+      key,
+      parentId,
+      workspace: task.workspace,
+      agent,
+      overrides,
+      budgetUsd,
+      autoAccept,
+      protocol: workerProtocol({ key, title: task.title }),
+      message: { origin: 'main', type: 'brief', text: brief },
+      before: write,
+      // Delivered: it is in the worker's transcript, and Resume after a failed start sends it from there.
+      after: (id) => mailbox.add({ taskId, from: parentId, to: id, type: 'brief', body: { text: brief } }, true),
+    });
+    void begin();
+  }
+
+  /** Stores a new session with its first message. `begin` opens it and sends that, and does not throw. */
+  async #create(start: NewSession): Promise<{ id: string; begin: () => Promise<void> }> {
     const { db, settings, models, events, hub } = this.#deps;
     const { workspacesDir } = this.#requireRunner();
     const sessionId = newId();
@@ -228,24 +308,25 @@ export class SessionManager implements SessionTraffic {
       sessionId,
       agent: start.agent,
       ...(start.overrides && { overrides: start.overrides }),
-      role: 'main',
+      role: start.role,
       authMode: settings.get('claude.auth_mode'),
       cwd: `${workspacesDir.replace(/\/+$/, '')}/${start.workspace}`,
       claudeMd,
-      protocol: '',
+      protocol: start.protocol,
       idleTimeoutMs: settings.get('sessions.idle_close_minutes') * 60_000,
     });
-    const autoAccept = start.autoAccept === true && provider === 'anthropic';
+    const autoAccept = start.autoAccept && provider === 'anthropic';
     const prepared = this.#prepare({ id: sessionId, agent: start.agent.name, provider, sdkSessionId: null, configJson: snapshot, autoAccept });
 
     const first = db.transaction(() => {
-      start.write();
+      start.before?.();
       db.insert(sessions)
         .values({
           id: sessionId,
           taskId: start.taskId,
-          role: 'main',
-          key: 'main',
+          parentId: start.parentId,
+          role: start.role,
+          key: start.key,
           agent: start.agent.name,
           provider,
           model,
@@ -258,27 +339,27 @@ export class SessionManager implements SessionTraffic {
         .run();
       const stored = events.store(sessionId, HARNESS_EVENT.message, start.message);
       if (autoAccept) events.store(sessionId, HARNESS_EVENT.autoAccept, { enabled: true, refused: null } satisfies HarnessAutoAcceptEvent);
+      start.after?.(sessionId);
       this.#starting.add(sessionId);
       return stored;
     });
     hub.broadcast({ type: 'task.updated', taskId: start.taskId });
 
-    await this.#inOrder(sessionId, async () => {
-      try {
-        await this.#start(sessionId, prepared);
-        const missing = await this.#snapshot(sessionId);
-        const { text, told } = await this.#compose(sessionId, first, false);
-        await this.#deps.runner.request('session.send', { id: sessionId, message: text });
-        told();
-        if (missing) events.add(sessionId, HARNESS_EVENT.snapshotFailed, missing);
-      } catch (error) {
-        // The task exists by now, so it shows the reason and offers Resume.
-        this.#fail(sessionId, 'start_failed', messageOf(error));
-      } finally {
-        this.#starting.delete(sessionId);
-      }
-    });
-    return sessionId;
+    const begin = () =>
+      this.#inOrder(sessionId, async () => {
+        try {
+          await this.#start(sessionId, prepared);
+          const { snapshot, missing } = await this.#snapshot(sessionId);
+          for (const part of await this.#compose(sessionId, [{ event: first, synthetic: false }], false, snapshot)) await this.#push(sessionId, part);
+          if (missing) events.add(sessionId, HARNESS_EVENT.snapshotFailed, missing);
+        } catch (error) {
+          // The task exists by now, so it shows the reason and offers Resume.
+          this.#failedOutsideTurn(sessionId, 'start_failed', messageOf(error));
+        } finally {
+          this.#starting.delete(sessionId);
+        }
+      });
+    return { id: sessionId, begin };
   }
 
   async send(sessionId: string, text: string): Promise<void> {
@@ -308,7 +389,7 @@ export class SessionManager implements SessionTraffic {
       if (!RESUMABLE_STATUSES.includes(row.status) || this.#deps.calls.hasPending(sessionId)) {
         throw new HttpError(409, 'nothing_to_resume', `The session is ${row.status}, so there is nothing to resume.`);
       }
-      await this.#deliver(sessionId, row.sdkSessionId ? { text: this.#resumeText(sessionId), origin: 'harness' } : null);
+      await this.#deliver(sessionId, row.sdkSessionId ? { text: this.#resumeText(sessionId), origin: 'harness' } : 'again');
     });
   }
 
@@ -393,6 +474,7 @@ export class SessionManager implements SessionTraffic {
         }
         if (!this.#deps.runner.hello) throw offline(409);
         await this.#deliver(card.sessionId, { text: BUDGET_RAISED_MESSAGE, origin: 'harness' }, () => budget.decide(current, decision));
+        if (current.request.exceeded.some((cap) => cap.scope === 'task')) this.#taskBudgetRaised(current.taskId, card.sessionId);
       });
       return;
     }
@@ -400,6 +482,25 @@ export class SessionManager implements SessionTraffic {
     if (!this.#deps.runner.hello) throw offline(409);
     calls.answer(card, decision, this.#row(card.sessionId).agent);
     this.#afterCard(card.sessionId);
+  }
+
+  /**
+   * The cap of a task can stop several sessions, each with its own card. Raising it on one of them
+   * continues every session that it stopped (DESIGN.md "การ์ด budget"). One that has reached another cap
+   * too, or that the raise was not enough for, keeps its card, with what still stops it.
+   */
+  #taskBudgetRaised(taskId: string, but: string): void {
+    const { approvals, budget, log } = this.#deps;
+    const stopped = approvals.pendingForTask(taskId).filter((c) => c.kind === 'budget' && c.sessionId !== but && c.request.exceeded.some((cap) => cap.scope === 'task'));
+    for (const { id, sessionId } of stopped) {
+      this.#inOrder(sessionId, async () => {
+        // It may have been answered meanwhile.
+        if (!approvals.pendingForSession(sessionId).some((c) => c.id === id)) return;
+        const exceeded = budget.check(sessionId);
+        if (exceeded.length > 0) budget.raiseCard(sessionId, exceeded);
+        else await this.#deliver(sessionId, { text: BUDGET_RAISED_MESSAGE, origin: 'harness' });
+      }).catch((error: unknown) => log.warn({ err: error, session: sessionId }, 'could not continue after the budget was raised'));
+    }
   }
 
   /** The sessions that may be changing files in a workspace now, also those of other tasks. */
@@ -453,6 +554,7 @@ export class SessionManager implements SessionTraffic {
       status.set(id, 'interrupted');
     }
     for (const { id } of db.select({ id: sessions.id }).from(sessions).where(eq(sessions.status, 'limited')).all()) this.#armResume(id);
+    this.#orchestrator.hello();
   }
 
   event(id: string, raw: unknown): void {
@@ -467,9 +569,14 @@ export class SessionManager implements SessionTraffic {
       if (live.auth === 'plan') this.#meter(id, live, message);
       return;
     }
-    // Progress for a spinner, several a second while the model thinks, and whether Claude Code is at
-    // work. Nothing reads the first; the second is for the queue (P3 step 5), not for the transcript.
-    if (message.type === 'system' && (message.subtype === 'thinking_tokens' || message.subtype === 'session_state_changed')) return;
+    // Progress for a spinner, several a second while the model thinks: nothing reads it.
+    if (message.type === 'system' && message.subtype === 'thinking_tokens') return;
+    // Whether Claude Code is at work, also not for the transcript. `idle` comes once no message is left
+    // in line. It can be the one of the turn before: then the next message has made the session `running`.
+    if (message.type === 'system' && message.subtype === 'session_state_changed') {
+      if (message.state === 'idle') this.#orchestrator.turnOver(id);
+      return;
+    }
     this.#deps.events.add(id, message.type, storedMessage(message));
     if (message.type === 'system' && typeof message.permissionMode === 'string') this.#modeReported(id, live, message.permissionMode);
     if (message.type === 'system' && message.subtype === 'init') this.#turnStarted(id, live, message);
@@ -486,12 +593,14 @@ export class SessionManager implements SessionTraffic {
     const { calls, status } = this.#deps;
     calls.expire(id);
     calls.forgetAnswers(id);
-    const row = this.#row(id);
-    if (!this.#inTurn(row)) return;
-    if (reason === 'closed') status.set(id, 'interrupted');
-    // The runner's timer only runs between turns, so the result was lost on the way.
-    else if (reason === 'idle_timeout') status.set(id, 'idle');
-    else this.#fail(id, 'session_crashed', error ?? 'Claude Code ended in the middle of a turn.');
+    if (this.#inTurn(this.#row(id))) {
+      if (reason === 'closed') status.set(id, 'interrupted');
+      // The runner's timer only runs between turns, so the result was lost on the way.
+      else if (reason === 'idle_timeout') status.set(id, 'idle');
+      else this.#fail(id, 'session_crashed', error ?? 'Claude Code ended in the middle of a turn.');
+    }
+    // No `idle` comes from it any more.
+    this.#orchestrator.turnOver(id);
   }
 
   permissionRequest(params: PermissionRequestParams): Promise<PermissionResult> {
@@ -506,6 +615,10 @@ export class SessionManager implements SessionTraffic {
 
   permissionCancelled({ id, toolUseId }: PermissionCancelledParams): void {
     if (this.#deps.calls.expire(id, toolUseId) > 0) this.#afterCard(id);
+  }
+
+  harnessCall(params: HarnessCallParams): Promise<HarnessCallResult> {
+    return this.#orchestrator.call(params);
   }
 
   // --- turns ----------------------------------------------------------------
@@ -663,7 +776,7 @@ export class SessionManager implements SessionTraffic {
       await this.#deliver(id, { text: LIMIT_RESET_MESSAGE, origin: 'harness' });
     }).catch((error: unknown) => {
       // Nobody is watching, so the session shows why it did not continue. Without a runner it tries again at the next hello.
-      if (this.#deps.runner.hello) this.#fail(id, 'start_failed', messageOf(error));
+      if (this.#deps.runner.hello) this.#failedOutsideTurn(id, 'start_failed', messageOf(error));
     });
   }
 
@@ -684,24 +797,44 @@ export class SessionManager implements SessionTraffic {
     this.#deps.status.set(id, 'error');
   }
 
+  /** It did not get as far as a turn, so nothing from Claude Code will say that one is over. */
+  #failedOutsideTurn(id: string, code: SessionErrorCode, message: string): void {
+    this.#fail(id, code, message);
+    this.#orchestrator.turnOver(id);
+  }
+
   // --- the runner -----------------------------------------------------------
 
   /**
    * Sends a message, and opens the session first when it is closed or was opened under another
    * auth mode. Until the session is open nothing changes, so a failure leaves it as it was.
-   * `message` is null when the session has not read its first message yet. `beforeSend` runs
+   * `message` is 'again' when the session has not read its first message yet, and null when only its
+   * mail is to go out. What waits in its mailbox goes first, whatever the message is. `beforeSend` runs
    * once the session is open, and by default closes an old budget card: the gateway checks again.
    * The status says that the session is at work before the snapshot, so nothing is restored meanwhile.
    */
   async #deliver(
     id: string,
-    message: HarnessMessageEvent | null,
+    message: HarnessMessage | 'again' | null,
     beforeSend: () => void = () => void this.#deps.approvals.expirePending(id, ['budget']),
   ): Promise<void> {
-    const { approvals, calls, events, runner, status } = this.#deps;
+    const { approvals, calls, events, status } = this.#deps;
     this.#requireRunner();
     const row = this.#row(id);
-    const stored = message && events.store(id, HARNESS_EVENT.message, message);
+    const mail = this.#orchestrator.mailFor(id);
+    if (!mail && message === null) return;
+    const unsent = new Set<StoredEvent>();
+    const outgoing = (said: HarnessMessage, delivered?: () => void): Outgoing => {
+      const event = events.store(id, HARNESS_EVENT.message, said);
+      unsent.add(event);
+      const taken = () => {
+        delivered?.();
+        unsent.delete(event);
+        events.announce(event);
+      };
+      return { event, synthetic: said.origin === 'worker', taken };
+    };
+    const out = [...(mail ? [outgoing(mail.message, mail.taken)] : []), ...(message !== null && message !== 'again' ? [outgoing(message)] : [])];
     try {
       const live = this.#live.get(id);
       if (!live || this.#mustReopen(row, live)) await this.#open(id);
@@ -713,67 +846,107 @@ export class SessionManager implements SessionTraffic {
       const before = this.#row(id).status;
       const working = () => status.set(id, calls.hasPending(id) ? 'waiting' : 'running');
       working();
-      let missing: HarnessSnapshotFailedEvent | null = null;
+      let sent = false;
       try {
-        if (turnBegins) missing = await this.#snapshot(id);
-        const { text, told } = await this.#compose(id, stored, begun);
-        await runner.request('session.send', { id, message: text }).catch(async (error: unknown) => {
-          if (!isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE)) throw error;
-          // It closed a moment ago (idle timeout).
-          this.#live.delete(id);
-          await this.#open(id);
-          working();
-          await runner.request('session.send', { id, message: text });
-        });
-        told();
+        const { snapshot, missing } = turnBegins ? await this.#snapshot(id) : NO_POINT;
+        for (const part of await this.#compose(id, out, begun, snapshot)) {
+          await this.#push(id, part).catch(async (error: unknown) => {
+            if (!isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE)) throw error;
+            // It closed a moment ago (idle timeout).
+            this.#live.delete(id);
+            await this.#open(id);
+            working();
+            await this.#push(id, part);
+          });
+          sent = true;
+        }
+        if (missing) events.add(id, HARNESS_EVENT.snapshotFailed, missing);
       } catch (error) {
-        status.set(id, before === 'waiting' && approvals.pendingForSession(id).length === 0 ? 'interrupted' : before);
+        // What has gone out already is at work.
+        if (!sent) status.set(id, before === 'waiting' && approvals.pendingForSession(id).length === 0 ? 'interrupted' : before);
         throw error;
       }
-      if (stored) events.announce(stored);
-      if (missing) events.add(id, HARNESS_EVENT.snapshotFailed, missing);
     } catch (error) {
-      if (stored) events.remove(stored);
+      for (const event of unsent) events.remove(event);
       throw toHttpError(error);
     }
   }
 
   /**
-   * The text of a message as it goes to the session. Every message passes here right before it is
-   * sent, whoever it is from, so this is also where the session learns what the user has restored
-   * since its last one (DESIGN.md "แจ้ง session หลังย้อนไฟล์"). The notice is kept in the event of the
-   * message; without one (`stored` is null) in the newest, which is sent again. Call `told` once the
-   * message is out.
+   * Messages as they go to the session, in order. Every message passes here right before it is sent,
+   * whoever it is from, so this is also where the session learns what the user has restored since its
+   * last one (DESIGN.md "แจ้ง session หลังย้อนไฟล์"). The notice stands in front of the first message. Only
+   * when that is a worker's it goes out by itself: it tells of the user's choice, which must not stand
+   * below "NOT USER INPUT". The event of the first message keeps the notice, and the one of the last
+   * message the snapshot; without a message both go into the newest event, which is sent again.
    */
-  async #compose(id: string, stored: StoredEvent | null, begun: boolean): Promise<{ text: string; told: () => void }> {
+  async #compose(id: string, out: readonly Outgoing[], begun: boolean, snapshot: string | null): Promise<Part[]> {
     const { events, restores } = this.#deps;
     const { notice, told } = await restores.since(id, begun);
-    const event = stored ?? events.last(id, HARNESS_EVENT.message);
-    const { restored: before, ...message } = HarnessMessageEvent.parse(event?.payload);
-    if (event && (notice || before)) {
-      event.payload = { ...message, ...(notice && { restored: notice }) };
+    const newest = out.length === 0 ? events.last(id, HARNESS_EVENT.message) : null;
+    const texts = (newest ? [newest] : out.map(({ event }) => event)).map((event, i, all) => {
+      const { restored: _restored, snapshot: _snapshot, ...message } = HarnessMessageEvent.parse(event.payload);
+      event.payload = { ...message, ...(i === 0 && notice && { restored: notice }), ...(i === all.length - 1 && snapshot !== null && { snapshot }) };
       events.amend(id, event.seq, event.payload);
+      return message.text;
+    });
+    if (!begun || out.length === 0) {
+      const sent = () => {
+        told();
+        for (const { taken } of out) taken?.();
+      };
+      return [{ text: withNotice(this.#userMessages(id), notice), sent }];
     }
-    return { text: withNotice(stored && begun ? message.text : this.#userMessages(id), notice), told };
+
+    const apart = notice !== null && out[0]!.synthetic;
+    const parts = out.map(
+      ({ synthetic, taken }, i): Part => ({
+        text: i === 0 && !apart ? withNotice(texts[0]!, notice) : texts[i]!,
+        ...(synthetic && { synthetic }),
+        sent: () => {
+          if (i === 0) told();
+          taken?.();
+        },
+      }),
+    );
+    return apart ? [{ text: noticeText(notice), sent: told }, ...parts] : parts;
+  }
+
+  async #push(id: string, { text, synthetic, sent }: Part): Promise<void> {
+    await this.#deps.runner.request('session.send', { id, message: text, ...(synthetic && { synthetic }) });
+    sent();
+  }
+
+  /**
+   * Sends what waits in the mailbox of a session, and wakes it for that. Nobody waits for this, so a
+   * failure shows on the session. Without a runner the mail goes out at the next hello.
+   */
+  #deliverMail(id: string): void {
+    this.#inOrder(id, async () => {
+      if (this.#deps.runner.hello && !this.#orchestrator.holdsMail(this.#row(id))) await this.#deliver(id, null);
+    }).catch((error: unknown) => {
+      if (error instanceof HttpError && error.code === 'runner_offline') return;
+      this.#failedOutsideTurn(id, 'start_failed', messageOf(error));
+    });
   }
 
   /**
    * Before a turn of a session that can write: the files of its workspace, to go back to (DESIGN.md
-   * "ย้อนไฟล์ (undo)"). The turn goes on without one, and what this returns then goes into the
-   * transcript. It waits for as long as the runner needs, which stops after 30 seconds: until it has
-   * answered it may still be reading the files.
+   * "ย้อนไฟล์ (undo)"). The turn goes on without one, and `missing` then goes into the transcript. It
+   * waits for as long as the runner needs, which stops after 30 seconds: until it has answered it may
+   * still be reading the files.
    */
-  async #snapshot(id: string): Promise<HarnessSnapshotFailedEvent | null> {
+  async #snapshot(id: string): Promise<Point> {
     const { configJson } = this.#row(id);
-    if (!configJson || !canWrite(configJson.tools)) return null;
+    if (!configJson || !canWrite(configJson.tools)) return NO_POINT;
     try {
-      await this.#deps.runner.request('snapshot.take', { workspace: path.posix.basename(configJson.cwd), sessionId: id }, { timeoutMs: null });
-      return null;
+      const { id: snapshot } = await this.#deps.runner.request('snapshot.take', { workspace: path.posix.basename(configJson.cwd), sessionId: id }, { timeoutMs: null });
+      return { snapshot, missing: null };
     } catch (error) {
       // Then the message cannot be sent either.
       if (isRpcError(error, RPC_ERROR.NOT_CONNECTED)) throw error;
       this.#deps.log.warn({ err: error, session: id }, 'no snapshot before this turn');
-      return { reason: isRpcError(error, RPC_ERROR.TIMEOUT) ? 'timeout' : 'failed', message: messageOf(error) };
+      return { snapshot: null, missing: { reason: isRpcError(error, RPC_ERROR.TIMEOUT) ? 'timeout' : 'failed', message: messageOf(error) } };
     }
   }
 
@@ -946,7 +1119,7 @@ export class SessionManager implements SessionTraffic {
     return this.#deps.events
       .ofType(id, HARNESS_EVENT.message)
       .map((e) => HarnessMessageEvent.parse(e.payload))
-      .filter((m) => m.origin === 'user' || m.origin === 'plan')
+      .filter((m) => m.origin === 'user' || m.origin === 'plan' || m.origin === 'main')
       .map((m) => m.text)
       .join('\n\n');
   }

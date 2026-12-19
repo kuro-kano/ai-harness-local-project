@@ -152,8 +152,8 @@ export type FakeRunnerOptions = {
   permissionMode?: (wanted: string, id: string) => string | null;
   /** Answers session.readToolResult; without this there is no such file. */
   toolResult?: (request: { id: string; path: string }) => ToolResultFile;
-  /** Runs before snapshot.take is answered; throw to refuse it. */
-  onSnapshot?: (workspace: string, sessionId: string) => void | Promise<void>;
+  /** Runs before snapshot.take is answered, and may give its id; throw to refuse it. */
+  onSnapshot?: (workspace: string, sessionId: string) => string | void | Promise<string | void>;
   /** Answers snapshot.list, compare and restore; throw to refuse one. */
   snapshots?: {
     list?: (workspace: string) => ListedSnapshot[];
@@ -166,7 +166,7 @@ export type FakeRunnerOptions = {
 
 export type SessionCall =
   | { method: 'session.start'; id: string; config: SessionConfig }
-  | { method: 'session.send'; id: string; message: string }
+  | { method: 'session.send'; id: string; message: string; synthetic?: true }
   | { method: 'session.setPermissionMode'; id: string; mode: string }
   | { method: 'session.interrupt' | 'session.close'; id: string };
 
@@ -224,8 +224,7 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
         }));
         peer.handle('snapshot.take', async ({ workspace, sessionId }) => {
           runner.snapshots.push({ workspace, sessionId, after: runner.calls.length });
-          await options.onSnapshot?.(workspace, sessionId);
-          return { id: '1766150000000' };
+          return { id: (await options.onSnapshot?.(workspace, sessionId)) ?? '1766150000000' };
         });
         peer.handle('snapshot.list', ({ workspace }) => ({ snapshots: options.snapshots?.list?.(workspace) ?? [] }));
         peer.handle('snapshot.compare', ({ workspace, id }) => options.snapshots?.compare?.(workspace, id) ?? { changes: [], total: { deleted: 0, changed: 0, added: 0 } });
@@ -249,7 +248,7 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
           runner.live.add(config.sessionId);
           return ok;
         });
-        peer.handle('session.send', ({ id, message }) => take({ method: 'session.send', id, message }));
+        peer.handle('session.send', ({ id, message, synthetic }) => take({ method: 'session.send', id, message, ...(synthetic && { synthetic }) }));
         peer.handle('session.interrupt', ({ id }) => take({ method: 'session.interrupt', id }));
         peer.handle('session.setPermissionMode', async ({ id, mode }) => {
           await take({ method: 'session.setPermissionMode', id, mode });
