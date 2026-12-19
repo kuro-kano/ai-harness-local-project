@@ -6,9 +6,11 @@ model: claude-sonnet-5-5
 effort: high
 system_prompt: custom
 tools: [Read, Glob, Grep, Bash]
-# "npm test" is not here on purpose: it runs code from the repository. dontAsk refuses it at once,
-# without a card, and the agent that wrote the code runs the tests (DESIGN.md "npm test ของ reviewer").
-allow: ["Bash(git diff *)"]
+# No rules on purpose (DESIGN.md "npm test ของ reviewer"). git diff and read-only commands run without one,
+# and a rule for git diff would also allow "git diff --output=<file>", which writes files. "npm test" runs
+# code from the repository: dontAsk refuses it at once, without a card, and the agent that wrote the code
+# runs the tests.
+allow: []
 deny: []
 permission_mode: dontAsk # git diff and read-only commands run, everything else is refused
 mcp: []

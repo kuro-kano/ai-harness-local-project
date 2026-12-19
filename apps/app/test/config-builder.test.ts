@@ -40,7 +40,7 @@ describe('the seeded agents as SDK options', () => {
     ['coder', 'main', coder, [], ['WebSearch', 'WebFetch']],
     ['coder', 'worker', coder.filter((t) => t !== ASK), [], ['WebSearch', 'WebFetch', ASK]],
     ['researcher', 'worker', ['WebSearch', 'WebFetch', 'Read', 'Write', 'Glob', 'Grep'], ['WebSearch', 'WebFetch', 'Edit(./**)'], [ASK]],
-    ['reviewer', 'worker', ['Read', 'Glob', 'Grep', 'Bash'], ['Bash(git diff *)'], [ASK]],
+    ['reviewer', 'worker', ['Read', 'Glob', 'Grep', 'Bash'], [], [ASK]],
     ['writer', 'main', ['Read', 'Write', 'Edit', 'Glob', 'Grep', ASK], [], []],
     ['writer', 'worker', ['Read', 'Write', 'Edit', 'Glob', 'Grep'], [], [ASK]],
     ['local-helper', 'worker', ['Read', 'Write', 'Glob', 'Grep'], ['Edit(./**)'], ['WebSearch', ASK]],

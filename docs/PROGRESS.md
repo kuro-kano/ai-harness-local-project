@@ -143,12 +143,18 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan (version 4, approved), steps 0 and 1.
+- Done: the plan (version 4, approved), steps 0 and 1, and two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`).
 - In progress: none.
 - Next: step 2 (undo), in a fresh session.
 - Decisions not in DESIGN.md: none of "Decisions of 2026-12-14". The details of the user's additions go in with the step that builds them.
 - Open:
-  - The reviewer's `git diff` and `git status` run programs that `.git/config` names, without a card. `coder` in `acceptEdits` cannot write that file without a card. The reviewer can: its rule `Bash(git diff *)` also allows `git diff --output=<file>`, also for `.git/config` and in another workspace. Nothing is fixed yet; DESIGN.md "`npm test` ของ `reviewer`" has the measurements and one way out (drop the rule).
+  - For step 2, asked for by the user on 2026-12-19: the git calls of the undo helper must never read the workspace's `.git/config` or run programs that it names. Compared with the plan on 2026-12-19, nothing in the plan changed. The user decides on the three gaps before they are built:
+    - Covered: a git folder of its own under `sessions/`, no system or global config (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`), and marker tests after a snapshot and after a restore for `core.fsmonitor`, a hook, a filter named in `.gitattributes` and a partial clone.
+    - Gap 1: the plan lists the files with `gitFiles()`, whose `ls-files` uses the workspace's `.git` and so reads its config ("Only `ls-files` reads the workspace's `.git`"). It is told to run nothing from it, but "never read" is not met.
+    - Gap 2: no test has a symlink that points outside the workspace, for a snapshot or for a restore.
+    - Gap 3: the hostile config of the tests has no `diff.external` and no textconv. That matters if the restore screen compares with `git diff`.
+  - Git of every agent runs programs that the workspace's `.git/config` names (`core.fsmonitor`, `diff.external`, textconv, clean filters), without a card, also for the reviewer. What protects today is that nobody writes that file without a card: `coder` in `acceptEdits` got one for each of 25 commands (not tried with auto-accept on), and the reviewer's `--output` is refused. DESIGN.md has it in the Security table.
+  - Idea to evaluate later, not to build now (the user, 2026-12-19): `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` in each session's environment, to turn off `core.fsmonitor` and `diff.external`. It would not cover textconv and clean filters, because the repository chooses the names of those settings.
   - `coder`'s `npm test` still asks in `acceptEdits`, so a `coder` that runs as a background worker can stall on that card. Ways out: turn on auto-accept for that worker, or `coder` reports that no tests ran and why.
   - The user said on 2026-12-14 that the stack on port 3000 runs the current build and that the browser check of Phase 2's step 8 passed there. Step 0 built the images again from the same code (every layer from the cache), so the tags have a new id: the next `docker compose up -d` will probably make the two containers new. Nothing in them changes.
   - Until P5, Bash can open other sessions' folders when the path is not written in full (the ways are listed under the Security table of DESIGN.md). With auto-accept on, Bash can also read other workspaces when the classifier lets it, and Bash and `WebFetch` can send data out.
@@ -259,3 +265,13 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - New test, 1 second long: a connection that goes on getting pings stays.
 - Two copies of `contract.test.ts` at the same time disturb each other: "leaves nothing on the disk" looks in the shared temp folder of the machine.
 - Tests: 1,099 pass in 59 files, once alone and once with typecheck and lint running next to them. Typecheck and lint pass.
+
+### Before step 2: reviewer without the git diff rule (decided 2026-12-19)
+- Files: `apps/app/assets/agents/reviewer/AGENT.md`, `apps/runner/test/contract.test.ts`, `apps/app/test/config-builder.test.ts` (it lists the rules of the seeded agents; `agents.test.ts` does not), `docs/DESIGN.md`, this file. Not in git: the user's `agents/reviewer/AGENT.md`, the same as the template.
+- Measured with the real CLI in `dontAsk` without any rule:
+  - Still run, without a card: `git diff`, `git diff --stat HEAD`, `git diff HEAD | head -20`, `git status --short`, `git log --oneline`, `git show HEAD`, `ls`, `cat`, `grep`.
+  - Refused, without a card: `--output=ran.txt` of `git diff`, `git log -p` and `git show`; `git -c core.fsmonitor=…`, `git -c diff.external=…` and `GIT_EXTERNAL_DIFF=…`; `npm test`, also after `git diff &&`; `node -e` and `touch`. `.git/config` stays as it was.
+  - Control: each refused command, run outside Claude Code in a copy of the test repository, does make `ran.txt`.
+  - Still runs: programs that `.git/config` names, the same ones as with the rule.
+- Broken once: with the rule back, the contract test fails at `git diff --output=ran.txt`, and both reviewer rows of `config-builder.test.ts` fail.
+- Tests: typecheck and lint pass; 1,099 tests pass in 59 files.

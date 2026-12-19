@@ -1,7 +1,7 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, execSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { release, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -364,7 +364,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     expect(asksFor(id)).toEqual([]);
   });
 
-  it('the seeded reviewer runs git diff and read-only commands, and npm test is refused without a card', async () => {
+  it('the seeded reviewer runs git diff and read-only commands; what writes a file or runs a program is refused without a card', async () => {
     const id = 'reviewer';
     const { config } = seededConfig('reviewer', id, 'worker', 'plan');
     expect(config.permissionMode).toBe('dontAsk');
@@ -399,10 +399,32 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     ] as const) {
       expect(await run(bash(command)), command).toContain(output);
     }
-    for (const command of ['npm test', 'git diff && npm test', 'node -e "require(\'fs\').writeFileSync(\'ran.txt\', \'\')"', 'touch ran.txt']) {
+    const gitConfig = path.join(workspace(id), '.git', 'config');
+    const configBefore = readFileSync(gitConfig, 'utf8');
+    for (const command of [
+      'npm test',
+      'git diff && npm test',
+      'node -e "require(\'fs\').writeFileSync(\'ran.txt\', \'\')"',
+      'touch ran.txt',
+      // git by itself: --output writes a file, and the settings name a program.
+      'git diff --output=ran.txt',
+      'git log -p --output=ran.txt',
+      'git show --output=ran.txt',
+      'git -c core.fsmonitor="touch ran.txt" status',
+      'git -c diff.external="touch ran.txt" diff',
+      'GIT_EXTERNAL_DIFF="touch ran.txt" git diff',
+    ]) {
+      // Outside Claude Code the command does make the file. Otherwise "no ran.txt" would prove nothing.
+      const control = path.join(root, 'reviewer-control');
+      rmSync(control, { recursive: true, force: true });
+      cpSync(workspace(id), control, { recursive: true });
+      execSync(command, { cwd: control, stdio: 'ignore' });
+      expect(existsSync(path.join(control, 'ran.txt')), `control: ${command}`).toBe(true);
+
       expect(await run(bash(command)), command).toMatch(/Permission to use Bash .*denied/);
+      expect(existsSync(path.join(workspace(id), 'ran.txt')), command).toBe(false);
     }
-    expect(existsSync(path.join(workspace(id), 'ran.txt'))).toBe(false);
+    expect(readFileSync(gitConfig, 'utf8')).toBe(configBefore);
     expect(asksFor(id)).toEqual([]);
   });
 
