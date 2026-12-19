@@ -154,7 +154,6 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
   - Until P5, Bash can open other sessions' folders when the path is not written in full (the ways are listed under the Security table of DESIGN.md). With auto-accept on, Bash can also read other workspaces when the classifier lets it, and Bash and `WebFetch` can send data out.
   - Nobody has seen the classifier judge a read of another workspace, or block a real command.
   - Saved output of MCP tools is not tested; the file names are from the CLI's code.
-  - `apps/runner/test/contract.test.ts` can fail with "Not connected" on a busy machine: the runner drops a connection after 75 seconds without a ping (`connection.ts`), and the fake app (`fake-app.ts`) never pings, so all tests between two restarts of the runner have to fit into 75 seconds. Run the suite without other work next to it. Not fixed; a ping in the fake app would do it, and new contract tests (step 3) make it more likely.
 
 ## Found while planning
 
@@ -248,4 +247,15 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
   - Programs that git ran without a card, for `reviewer` and `coder`: `core.fsmonitor` with `git status` and `git diff`; `diff.external` with `git diff`; with a `.gitattributes`, textconv with `git diff`, `git log -p` and `git show`, and a clean filter with `git diff`. Not at the start of a `coder` session, and not with a message that runs no command.
   - `coder` got a card for each of 25 commands that would change `.git/config`, `.git` itself, a hook or the config of a nested repository. Not tried: auto-accept on, and a program that the user allowed.
   - `reviewer`: `git diff --output=` made and overwrote files without a card, also `.git/config` and a file in another workspace. Without the rule `Bash(git diff *)`, `git diff`, `git diff --stat HEAD` and `git diff HEAD | head -20` still run, and `--output` is refused. `git -c …`, `GIT_EXTERNAL_DIFF=…`, `git config` and `>>` are refused with the rule too.
-- Tests, run again after the review: typecheck and lint pass; 1,098 tests pass in 59 files. A first run, next to typecheck, lint and a second vitest, had 2 of them fail with "Not connected" (see "Open"); the run that counts had the machine to itself.
+- Tests, run again after the review: typecheck and lint pass; 1,098 tests pass in 59 files. A first run, next to typecheck, lint and a second vitest, had 2 of them fail with "Not connected" (cause and fix: the next section); the run that counts had the machine to itself.
+
+### Before step 2: contract tests ping like the real app (2026-12-19)
+- Files: `apps/runner/test/fake-app.ts`, `apps/runner/test/connection.test.ts`, this file.
+- Cause: the runner drops a connection after 75 seconds without a ping (`connection.ts`), and the fake app never pinged. Shown with throwaway tests that are not in the repo:
+  - A real runner with nothing to do lost its connection after 75.1 s ("no heartbeat from app"), and the next request got "Not connected".
+  - It only fails now and then because the runner is back about half a second later: only a request in that gap fails. With the limit at 10 s the old fake app lost the connection 8 times in one run of `contract.test.ts`, and every test still passed.
+- Fix: the fake app does what `RunnerHub` does. It pings every 30 s and drops a socket that did not answer the ping before. The runner's limit is the same as before.
+- After it: no drop with the limit at 10 s and a ping every 4 s, and none in 85 idle seconds with the real values.
+- New test, 1 second long: a connection that goes on getting pings stays.
+- Two copies of `contract.test.ts` at the same time disturb each other: "leaves nothing on the disk" looks in the shared temp folder of the machine.
+- Tests: 1,099 pass in 59 files, once alone and once with typecheck and lint running next to them. Typecheck and lint pass.

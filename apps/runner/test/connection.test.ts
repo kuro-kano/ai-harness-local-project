@@ -89,8 +89,17 @@ describe('RunnerConnection', () => {
     const { app, connection } = await setup({ idleTimeoutMs: 80 });
     connection.start();
     await until(() => app.conns.length === 1);
-    // The fake app never pings, so the runner presumes a half-open socket and reconnects.
+    // The fake app's first ping would come after 30 s, so the runner presumes a half-open socket and reconnects.
     await until(() => app.conns.length >= 2, 3000);
+  });
+
+  it('keeps a connection that goes on sending pings', async () => {
+    const { app, connection } = await setup({ idleTimeoutMs: 400, heartbeatMs: 100 });
+    connection.start();
+    await until(() => app.conns.length === 1);
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(app.conns).toHaveLength(1);
+    expect(connection.connected).toBe(true);
   });
 
   it('stops cleanly and does not reconnect', async () => {

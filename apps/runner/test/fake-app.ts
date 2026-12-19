@@ -9,8 +9,12 @@ export const SECRET = 'r'.repeat(64);
 export type AppPeer = JsonRpcPeer<AppApi, RunnerApi>;
 export type ServerConn = { socket: WebSocket; auth: string | undefined; hellos: RunnerHello[]; peer: AppPeer };
 
-/** A stand-in for app's /internal: checks the secret, records hellos, can call the runner. */
-export async function fakeApp(options: { secret?: string; accept?: () => boolean; onPeer?: (peer: AppPeer) => void } = {}) {
+/**
+ * A stand-in for app's /internal: checks the secret, records hellos, can call the runner. Like
+ * RunnerHub it pings every 30 s and drops a socket that did not answer the ping before: the runner
+ * gives up a connection without pings after 75 s, in the middle of a long test file too.
+ */
+export async function fakeApp(options: { secret?: string; accept?: () => boolean; onPeer?: (peer: AppPeer) => void; heartbeatMs?: number } = {}) {
   const conns: ServerConn[] = [];
   let refused = 0;
   const wss = new WebSocketServer({
@@ -35,7 +39,20 @@ export async function fakeApp(options: { secret?: string; accept?: () => boolean
     });
     options.onPeer?.(conn.peer);
     socket.on('message', (data: Buffer) => void conn.peer.receive(data.toString('utf8')));
-    socket.on('close', () => conn.peer.close());
+    let alive = true;
+    const heartbeat = setInterval(() => {
+      if (!alive) return socket.terminate();
+      alive = false;
+      socket.ping();
+    }, options.heartbeatMs ?? 30_000);
+    heartbeat.unref();
+    socket.on('pong', () => {
+      alive = true;
+    });
+    socket.on('close', () => {
+      clearInterval(heartbeat);
+      conn.peer.close();
+    });
     conns.push(conn);
   });
   const { port } = wss.address() as AddressInfo;
