@@ -595,7 +595,8 @@ describe('the queue', () => {
     await boot();
     const { main } = await startTask();
     const { id: w1 } = await spawn(main);
-    const resetsAt = Math.floor(Date.now() / 1000) + 1;
+    // At least a second away: after the reset main goes first, and the worker would not get its turn.
+    const resetsAt = Math.ceil(Date.now() / 1000) + 1;
     await play(main, { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt } }, { ...SUCCESS, is_error: true, api_error_status: 429 }, IDLE);
     expect(status(main)).toBe('limited');
     h.ctx.planLimits.record({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.1, resetsAt: resetsAt + 18_000 });
