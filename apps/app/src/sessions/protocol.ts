@@ -58,9 +58,10 @@ function reportText(key: string, { status, summary, artifacts, open_issues }: Wo
 /**
  * Everything that waits for a session, as one message: Claude Code gives each message from a worker a
  * turn of its own (DESIGN.md "ความต่างของ SDK" row 37). Main gets blocks that their content cannot
- * close. A worker gets main's own words; a reminder is only worth sending alone.
+ * close. A worker gets main's own words, with the reports that it waited for (`reports`) in such blocks
+ * below them; a reminder is only worth sending alone.
  */
-export function mailMessage(rows: readonly MailRow[], keyOf: (sessionId: string) => string): HarnessMessageEvent | null {
+export function mailMessage(rows: readonly MailRow[], keyOf: (sessionId: string) => string, reports: readonly { key: string; report: WorkerReport }[] = []): HarnessMessageEvent | null {
   const fromWorkers = rows.flatMap((row): { text: string; from: FromWorker }[] => {
     if (row.from === null) return [];
     const key = keyOf(row.from);
@@ -72,7 +73,10 @@ export function mailMessage(rows: readonly MailRow[], keyOf: (sessionId: string)
 
   const toWorker = rows.flatMap((row) => (row.type !== 'report' && row.type !== 'question' ? [{ from: row.from, type: row.type, text: row.body.text }] : []));
   const fromMain = toWorker.filter((m) => m.from !== null);
-  if (fromMain.length > 0) return { origin: 'main', type: fromMain.at(-1)!.type, text: fromMain.map((m) => m.text).join('\n\n') };
+  if (fromMain.length > 0) {
+    const text = [...fromMain.map((m) => m.text), ...reports.map(({ key, report }) => reportText(key, report))].join('\n\n');
+    return { origin: 'main', type: fromMain.at(-1)!.type, text };
+  }
   return toWorker[0] ? { origin: 'harness', text: toWorker[0].text } : null;
 }
 

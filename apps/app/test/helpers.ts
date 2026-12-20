@@ -6,7 +6,7 @@ import { pino } from 'pino';
 import type { Logger } from 'pino';
 import type { WebSocket } from 'ws';
 import { JsonRpcPeer, RPC_ERROR, RUNNER_CHANNEL_PATH, RpcError, appApi, runnerApi } from '@harness/shared';
-import type { AppApi, AuthStatusResult, ListedSnapshot, RestoreResult, RunnerApi, SessionConfig, SnapshotChanges, ToolResultFile, WorkspaceCreateResult, WorkspaceScanResult, WsEvent } from '@harness/shared';
+import type { AppApi, AuthStatusResult, ListedSnapshot, RestoreResult, RunnerApi, RunnerTurnsParams, SessionConfig, SnapshotChanges, ToolResultFile, WorkspaceCreateResult, WorkspaceScanResult, WsEvent } from '@harness/shared';
 import type { AppConfig } from '../src/config.ts';
 import { createHarness } from '../src/harness.ts';
 import type { Harness } from '../src/harness.ts';
@@ -93,6 +93,7 @@ export async function startHarness(
     heartbeatMs?: number;
     now?: () => Date;
     limitResumeDelayMs?: number;
+    queueCheckMs?: number;
     log?: Logger;
     /** The folder of an earlier harness that was closed: app restarts on the same data. */
     root?: string;
@@ -106,6 +107,7 @@ export async function startHarness(
     runnerHeartbeatMs: options.heartbeatMs,
     now: options.now,
     limitResumeDelayMs: options.limitResumeDelayMs,
+    queueCheckMs: options.queueCheckMs,
   });
   return {
     ...harness,
@@ -145,6 +147,8 @@ export type FakeRunnerOptions = {
   hello?: boolean;
   runnerVersion?: string;
   liveSessionIds?: string[];
+  /** What runner.turns says after hello. No session is in a turn without this; null sends none. */
+  turns?: Partial<RunnerTurnsParams> | null;
   claudeMd?: string;
   /** Changes the result of workspace.scan; throw to refuse it. */
   workspaceScan?: (name: string) => Partial<WorkspaceScanResult>;
@@ -284,9 +288,27 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
       workspacesDir: '/workspaces',
       sessionsDir: '/sessions',
     });
+    if (options.turns !== null) runner.peer.notify('runner.turns', { inTurn: [], unclear: [], ...options.turns });
     await waitUntil(() => h.ctx.runner.hello !== null);
   }
   return runner;
+}
+
+/** A worker that cannot write, so it needs no write lock. Every worker that comes with the harness can. */
+export const addReader = (h: Harness) =>
+  h.ctx.agents.save('reader', '---\nname: reader\ndescription: Reads files\nrole: worker\nmodel: claude-sonnet-5-5\neffort: low\nmax_turns: 10\ntools: [Read, Grep]\npermission_mode: default\nsystem_prompt: custom\n---\nRead.\n');
+
+/** Claude Code has nothing more to do: it comes behind the last result of a turn. */
+export const IDLE = { type: 'system', subtype: 'session_state_changed', state: 'idle' };
+/** What a list of messages is in a test that is not about the end of a turn: one that ends with a result ends the turn. */
+export const withEnd = (list: readonly object[]) => ((list.at(-1) as { type?: string } | undefined)?.type === 'result' ? [...list, IDLE] : list);
+
+/** Passes on what Claude Code says in a session, as the runner does: behind `idle` it says that the turn is over. */
+export function tell(runner: FakeRunner, id: string, list: readonly object[]): void {
+  for (const message of list) {
+    runner.peer.notify('session.event', { id, message });
+    if (message === IDLE) runner.peer.notify('session.turnOver', { id });
+  }
 }
 
 export async function waitUntil(check: () => boolean, timeoutMs = 2000): Promise<void> {

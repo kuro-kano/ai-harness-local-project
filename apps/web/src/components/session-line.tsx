@@ -10,7 +10,7 @@ import { Lamp } from './lamp.tsx';
 export const PLANNER_NODE = 'planner';
 
 export const SESSION_STATUS_TEXT: Record<SessionDto['status'], string> = {
-  queued: 'ยังไม่เริ่ม',
+  queued: 'รอคิว',
   running: 'ทำงานอยู่',
   waiting: 'รอคุณ',
   idle: 'ว่าง คุยต่อได้',

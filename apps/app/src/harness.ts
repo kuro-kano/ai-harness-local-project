@@ -50,6 +50,7 @@ export type HarnessOptions = {
   now?: () => Date;
   runnerHeartbeatMs?: number;
   limitResumeDelayMs?: number;
+  queueCheckMs?: number;
 };
 
 /** Opens the database (migrations run here), seeds defaults and builds both servers. */
@@ -109,6 +110,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     restores,
     mailbox: new MailboxService(db),
     limitResumeDelayMs: options.limitResumeDelayMs,
+    queueCheckMs: options.queueCheckMs,
   });
   const undo = new UndoService({ db, runner, sessions, restores });
   const tasks = new TasksService({ db, approvals, events: sessionEvents, agents, models });

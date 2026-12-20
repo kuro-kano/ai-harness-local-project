@@ -116,6 +116,18 @@ export const RunnerHello = z.strictObject({
 });
 export type RunnerHello = z.infer<typeof RunnerHello>;
 
+/**
+ * Which sessions are in a turn, after every runner.hello and after the events that waited for app, so that
+ * it never overtakes one of them. Until then app does not know who has a write lock or a slot
+ * (DESIGN.md "Worker, คิว และ write lock").
+ */
+export const RunnerTurnsParams = z.strictObject({
+  inTurn: z.array(z.string()),
+  /** Those of them whose end Claude Code has not told (session.turnUnclear). */
+  unclear: z.array(z.string()),
+});
+export type RunnerTurnsParams = z.infer<typeof RunnerTurnsParams>;
+
 /** From the SDK's canUseTool; answered with the SDK's PermissionResult shape. */
 export const PermissionRequestParams = z.strictObject({
   id: z.string().min(1),
@@ -198,7 +210,15 @@ export const appApi = {
   },
   notifications: {
     'runner.hello': { params: RunnerHello },
+    'runner.turns': { params: RunnerTurnsParams },
     'session.event': { params: z.strictObject({ id: z.string().min(1), message: z.unknown() }) },
+    /** Claude Code is done with every message that the session was sent. Comes after the events of the turn. */
+    'session.turnOver': { params: SessionRef },
+    /**
+     * Claude Code does not work any more, or was interrupted, and has not said how the turn ended. The
+     * turn still counts as running: only session.turnOver or session.ended ends it.
+     */
+    'session.turnUnclear': { params: SessionRef },
     'session.ended': { params: SessionEndedParams },
     'permission.cancelled': { params: PermissionCancelledParams },
   },

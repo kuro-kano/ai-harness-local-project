@@ -12,6 +12,7 @@ import type {
   RequestOptions,
   RunnerApi,
   RunnerHello,
+  RunnerTurnsParams,
   SessionEndedParams,
 } from '@harness/shared';
 
@@ -35,6 +36,10 @@ export type RunnerStatus = {
 /** What sessions in the runner tell app. Set once, by the session core. */
 export type SessionTraffic = {
   hello(hello: RunnerHello): void;
+  /** Once per connection, after everything that the runner had kept for app. */
+  turns(params: RunnerTurnsParams): void;
+  turnOver(id: string): void;
+  turnUnclear(id: string): void;
   event(id: string, message: unknown): void;
   ended(params: SessionEndedParams): void;
   permissionRequest(params: PermissionRequestParams): Promise<PermissionResult>;
@@ -126,6 +131,9 @@ export class RunnerHub {
       this.#traffic?.hello(hello);
       this.#emit();
     });
+    peer.on('runner.turns', (p) => this.#traffic?.turns(p));
+    peer.on('session.turnOver', (p) => this.#traffic?.turnOver(p.id));
+    peer.on('session.turnUnclear', (p) => this.#traffic?.turnUnclear(p.id));
     peer.on('session.event', (p) => this.#traffic?.event(p.id, p.message));
     peer.on('session.ended', (p) => this.#traffic?.ended(p));
     peer.on('permission.cancelled', (p) => this.#traffic?.permissionCancelled(p));

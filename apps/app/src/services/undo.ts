@@ -25,10 +25,10 @@ const MESSAGE_MAX_CHARS = 200;
 export class UndoService {
   readonly #db: Db;
   readonly #runner: Pick<RunnerHub, 'request'>;
-  readonly #sessions: Pick<SessionManager, 'writersIn'>;
+  readonly #sessions: Pick<SessionManager, 'writersIn' | 'restore'>;
   readonly #restores: Pick<RestoresService, 'run' | 'bySnapshot' | 'lastTurns'>;
 
-  constructor(deps: { db: Db; runner: Pick<RunnerHub, 'request'>; sessions: Pick<SessionManager, 'writersIn'>; restores: Pick<RestoresService, 'run' | 'bySnapshot' | 'lastTurns'> }) {
+  constructor(deps: { db: Db; runner: Pick<RunnerHub, 'request'>; sessions: Pick<SessionManager, 'writersIn' | 'restore'>; restores: Pick<RestoresService, 'run' | 'bySnapshot' | 'lastTurns'> }) {
     this.#db = deps.db;
     this.#runner = deps.runner;
     this.#sessions = deps.sessions;
@@ -69,16 +69,20 @@ export class UndoService {
   }
 
   /**
-   * Not while a session is in a turn that can write: it would work on files that change under it. A
-   * turn that begins during the restore waits for it, because its snapshot is behind it in the
-   * runner's line. The sessions of the workspace hear of it with their next message.
+   * Not while a session is in a turn that can write: it would work on files that change under it. The
+   * restore has the write lock of the workspace until it is stored, so such a turn waits for it in the
+   * queue. The sessions of the workspace hear of it with their next message.
    */
   async restore(name: string, id: string, paths: string[]): Promise<RestoreResponse> {
     const workspaceId = this.#workspaceId(name);
-    const [writer] = this.#sessions.writersIn(workspaceId);
-    if (writer) throw new HttpError(409, 'workspace_busy', `The session ${writer.key ?? writer.id} is at work in workspaces/${name}. Stop it, or wait until it is done.`);
     const restore = () => this.#runner.request('snapshot.restore', { workspace: name, id, paths }, { timeoutMs: RESTORE_TIMEOUT_MS });
-    const { restored, failed, savedAs } = await this.#restores.run(workspaceId, id, restore).catch((error: unknown) => {
+    const done = this.#sessions.restore(workspaceId, () => this.#restores.run(workspaceId, id, restore));
+    if (!done) {
+      const [writer] = this.#sessions.writersIn(workspaceId);
+      if (!writer) throw new HttpError(503, 'runner_offline', 'The runner is not connected.');
+      throw new HttpError(409, 'workspace_busy', `The session ${writer.key ?? writer.id} is at work in workspaces/${name}. Stop it, or wait until it is done.`);
+    }
+    const { restored, failed, savedAs } = await done.catch((error: unknown) => {
       throw toHttpError(error, 'snapshot_not_found');
     });
     return { restored, failed, savedAs };

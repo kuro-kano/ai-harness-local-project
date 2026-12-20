@@ -2,11 +2,12 @@ import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, Ellipsis } f
 import type { LucideIcon } from 'lucide-react';
 import { useId } from 'react';
 import { Link } from 'react-router';
-import { ACTIVE_STATUSES, RESUMABLE_STATUSES, sessionLamp } from '@harness/shared';
+import { sessionLamp } from '@harness/shared';
 import type { SessionDto } from '@harness/shared';
 import { errorText } from '@/lib/error-text.ts';
 import { formatUsd, modelLabel, sessionName } from '@/lib/format.ts';
 import { useAutoAccept, useSessionAction } from '@/lib/queries.ts';
+import { canResume, canStop } from '@/lib/session-actions.ts';
 import { todoList } from '@/lib/todos.ts';
 import type { Todo, TodoStatus } from '@/lib/todos.ts';
 import { changedFiles } from '@/lib/tools.ts';
@@ -133,8 +134,8 @@ function SessionDetails({ session, transcript, asks, undo }: Props) {
   const todos = todoList(transcript.items);
   const used = session.budgetUsd > 0 ? session.costUsd / session.budgetUsd : 0;
   const cost = `${formatUsd(session.costUsd)} จาก ${formatUsd(session.budgetUsd)}`;
-  const canResume = RESUMABLE_STATUSES.includes(session.status) && !asks;
-  const canStop = ACTIVE_STATUSES.includes(session.status);
+  const resumable = canResume(session) && !asks;
+  const stoppable = canStop(session);
   return (
     <>
       <section className="flex flex-col gap-1">
@@ -212,15 +213,15 @@ function SessionDetails({ session, transcript, asks, undo }: Props) {
         ) : null}
       </section>
 
-      {canResume || canStop || undo ? (
+      {resumable || stoppable || undo ? (
         <div className="flex flex-wrap gap-2">
-          {canResume ? (
+          {resumable ? (
             // Dimmed only by its own request: the stop it takes the place of may still wait.
             <FreshButton variant="outline" disabled={action.isPending && action.variables === 'resume'} onClick={() => action.mutate('resume')}>
               ทำต่อ
             </FreshButton>
           ) : null}
-          {canStop ? (
+          {stoppable ? (
             <Button variant="danger" disabled={action.isPending} onClick={() => action.mutate('interrupt')}>
               หยุด session นี้
             </Button>

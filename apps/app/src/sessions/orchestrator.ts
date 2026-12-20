@@ -11,6 +11,7 @@ import type { MailboxService, MailRow, WorkerReport } from '../services/mailbox.
 import type { SessionEventsService } from '../services/session-events.ts';
 import type { SessionStatusService } from '../services/session-status.ts';
 import { REPORT_REMINDER, blockedReport, mailMessage, partialReport } from './protocol.ts';
+import type { Hold } from './queue.ts';
 
 type Row = typeof sessions.$inferSelect;
 type Tool = keyof typeof HARNESS_TOOLS.main | keyof typeof HARNESS_TOOLS.worker;
@@ -24,8 +25,10 @@ export type NewWorker = {
   budgetUsd: number;
   autoAccept: boolean;
   brief: string;
-  /** Stores what goes with the session, in the same transaction. May still refuse: then nothing is stored. */
-  write: () => void;
+  /** In the transaction that stores the session. May still refuse: then nothing is stored. */
+  before: () => void;
+  /** At the end of it, with why the worker has to wait, if it does. */
+  after: (worker: Row, hold: Hold | null) => void;
 };
 
 export type OrchestratorDeps = {
@@ -35,14 +38,25 @@ export type OrchestratorDeps = {
   events: Pick<SessionEventsService, 'last' | 'lastText'>;
   mailbox: MailboxService;
   status: Pick<SessionStatusService, 'set'>;
-  /** Returns once the session is stored. It begins to work in the background. */
+  /** Returns once the session is stored. It begins to work in the background, now or when it is its turn. */
   startWorker(worker: NewWorker): Promise<void>;
+  /** Why a `queued` session waits. Null when it begins now. */
+  holdOf(sessionId: string): Hold | null;
+  /** Whether its last turn is still running, or may be. */
+  inTurn(sessionId: string): boolean;
+  /** Claude Code has not said how its last turn ended, so the user has to stop it first. */
+  isUnclear(session: Row): boolean;
   /** Sends what waits in the mailbox of a session, in the background, unless `holdsMail` says that it waits. */
   deliver(sessionId: string): void;
 };
 
 /** Statuses in which a session may call its tools: it is in a turn, as far as app knows. */
 const CALLING: readonly SessionStatus[] = ['running', 'waiting', 'idle'];
+
+/** A worker whose report another one waits for, and why it is not there. */
+type Missing = { key: string; why: 'not_started' | 'at_work' | 'blocked' };
+/** Stores an answer with what the call does. The answer may depend on that. */
+type Act = (answer: HarnessCallResult | (() => HarnessCallResult), effect?: () => void) => HarnessCallResult;
 
 const ok = (content: string): HarnessCallResult => ({ content });
 const refused = (content: string): HarnessCallResult => ({ content, isError: true });
@@ -91,13 +105,13 @@ export class Orchestrator {
 
     const store = (answer: HarnessCallResult) => void db.insert(harnessCalls).values({ sessionId, toolUseId, answerJson: answer }).run();
     /** Stores what the call does together with its answer, so that it never happens twice. */
-    const act = (answer: HarnessCallResult, effect: () => void = () => {}) => {
+    const act: Act = (answer, effect = () => {}) =>
       db.transaction(() => {
         effect();
-        store(answer);
+        const given = typeof answer === 'function' ? answer() : answer;
+        store(given);
+        return given;
       });
-      return answer;
-    };
 
     switch (tool) {
       case 'spawn_worker':
@@ -113,7 +127,8 @@ export class Orchestrator {
         }
         const type = mailbox.last({ worker: worker.id, main: sessionId })?.type === 'question' ? 'answer' : 'instruction';
         const held = this.holdsMail(worker);
-        const answer = act(ok(held ? `${key} ${HELD[held]} It gets your message when it goes on.` : 'delivered'), () =>
+        const waits = worker.status === 'queued' ? `${key} is in the queue. It gets your message when it starts.` : 'delivered';
+        const answer = act(ok(held ? `${key} ${HELD[held]} It gets your message when it goes on.` : waits), () =>
           mailbox.add({ taskId: session.taskId, from: sessionId, to: worker.id, type, body: { text } }),
         );
         this.#deps.deliver(worker.id);
@@ -147,14 +162,12 @@ export class Orchestrator {
   }
 
   /**
-   * Starts a worker of the approved plan. It starts at once: the queue (depends_on, slots and the write
-   * lock) is P3 step 5. What needs the user's OK first is refused until its card is there (step 7).
+   * Starts a worker of the approved plan, or puts it in the queue. Once more for one that waits because of
+   * a report `blocked` starts it without that. What needs the user's OK first is refused until its card
+   * is there (P3 step 7).
    */
-  async #spawn(
-    main: Row,
-    { key, brief, agent }: MainArgs<'spawn_worker'>,
-    { act, store }: { act: (answer: HarnessCallResult) => HarnessCallResult; store: (answer: HarnessCallResult) => void },
-  ): Promise<HarnessCallResult> {
+  async #spawn(main: Row, { key, brief, agent }: MainArgs<'spawn_worker'>, { act, store }: { act: Act; store: (answer: HarnessCallResult) => void }): Promise<HarnessCallResult> {
+    const { mailbox } = this.#deps;
     if (key === 'main') return act(refused('main is you. Choose another key.'));
     const approved = this.#plan(main.taskId);
     const planned = approved?.plan.workers.find((w) => w.key === key);
@@ -162,8 +175,18 @@ export class Orchestrator {
     if (planned && agent !== undefined) return act(refused(`${key} is in the approved plan, where its agent is ${planned.agent}. Call spawn_worker without agent.`));
     const started = () => {
       const worker = this.#worker(main.taskId, key);
-      return worker && `${key} has started already. ${this.#describe(worker)} Use message_worker to give it more work.`;
+      return worker && `${key} ${worker.status === 'queued' ? 'is in the queue' : 'has started'} already. ${this.#describe(worker)} Use message_worker to give it more work.`;
     };
+    const waits = this.#worker(main.taskId, key);
+    if (waits?.status === 'queued' && this.#missing(waits).some((on) => on.why === 'blocked')) {
+      const briefs = mailbox.briefs(waits.id);
+      const text = brief ?? briefs.at(-1)!.body.text;
+      // The newer brief says that main knows of the report (`#missing`), and takes the place of the older one.
+      return act(() => this.#startAnswer(waits, this.#deps.holdOf(waits.id)), () => {
+        mailbox.delivered(briefs);
+        mailbox.add({ taskId: main.taskId, from: main.id, to: waits.id, type: 'brief', body: { text } });
+      });
+    }
     const already = started();
     if (already) return act(refused(already));
     if (!approved || !planned) {
@@ -177,7 +200,7 @@ export class Orchestrator {
     }
     if (planned.run === 'manual') return act(refused(`The plan says that the user starts ${key}, which is not possible yet. Go on without it, and say so in your answer.`));
 
-    const answer = ok('started');
+    let answer: HarnessCallResult | undefined;
     try {
       await this.#deps.startWorker({
         main,
@@ -187,18 +210,60 @@ export class Orchestrator {
         budgetUsd: Math.min(planned.budget_usd, approved.budgetCapUsd),
         autoAccept: approved.autoAccept.includes(key),
         brief: brief ?? planned.brief,
-        write: () => {
+        before: () => {
           // Main may call its tools at the same time, and the check above was some time ago.
           if (this.#worker(main.taskId, key)) throw new HttpError(409, 'worker_started', started()!);
-          store(answer);
         },
+        after: (worker, hold) => store((answer = this.#startAnswer(worker, hold))),
       });
     } catch (error) {
       // Nothing was stored: the agent is gone, the runner is away and the like.
       if (error instanceof HttpError) return act(refused(error.code === 'worker_started' ? error.message : `${key} cannot start. ${error.message}`));
       throw error;
     }
-    return answer;
+    return answer!;
+  }
+
+  #startAnswer(worker: Row, hold: Hold | null): HarnessCallResult {
+    return ok(hold === null ? 'started' : `queued: ${this.#whyQueued(worker, hold)}`);
+  }
+
+  // --- the queue ----------------------------------------------------------------
+
+  /** Keys of the workers whose report a new worker still waits for. */
+  waitsFor(worker: Row): string[] {
+    return this.#missing(worker).map((on) => on.key);
+  }
+
+  /**
+   * A report `done` or `partial` is what a dependent worker waits for, and one that is `blocked` only when
+   * main has called spawn_worker again after it. The last report counts.
+   */
+  #missing(worker: Row): Missing[] {
+    const { mailbox } = this.#deps;
+    const [, ...again] = mailbox.briefs(worker.id);
+    return this.#dependsOn(worker).flatMap((key): Missing[] => {
+      const on = this.#worker(worker.taskId, key);
+      if (!on) return [{ key, why: 'not_started' }];
+      const report = mailbox.lastReport(on.id);
+      if (!report) return [{ key, why: 'at_work' }];
+      return report.body.status !== 'blocked' || again.some((brief) => brief.id > report.id) ? [] : [{ key, why: 'blocked' }];
+    });
+  }
+
+  #dependsOn({ taskId, key }: Row): readonly string[] {
+    return this.#plan(taskId)?.plan.workers.find((w) => w.key === key)?.depends_on ?? [];
+  }
+
+  /** For main, in a sentence. */
+  #whyQueued(worker: Row, hold: Hold): string {
+    if (hold !== 'depends_on') return QUEUED[hold];
+    const why = {
+      not_started: (key: string) => `${key} has not been started. Call spawn_worker for it too.`,
+      at_work: (key: string) => `it waits for the report of ${key}.`,
+      blocked: (key: string) => `${key} reported blocked. Help it with message_worker, or call spawn_worker for ${worker.key} again to start it anyway.`,
+    };
+    return this.#missing(worker).map((on) => why[on.why](on.key)).join(' ');
   }
 
   #list(main: Row): string {
@@ -216,15 +281,23 @@ export class Orchestrator {
     const last = worker.parentId ? this.#deps.mailbox.last({ worker: worker.id, main: worker.parentId }) : null;
     const said =
       last?.type === 'report' ? ` Its last report: ${last.body.status}.` : last?.type === 'question' ? ' It has asked you a question and waits for the answer.' : '';
-    return `${worker.agent}, ${held ? HELD[held] : `${worker.status}.`}${said}`;
+    const hold = worker.status === 'queued' ? this.#deps.holdOf(worker.id) : null;
+    return `${worker.agent}, ${held ? HELD[held] : hold ? `queued: ${this.#whyQueued(worker, hold)}` : `${worker.status}.`}${said}`;
   }
 
   // --- the mailbox ------------------------------------------------------------
 
   /** What waits for a session, as one message. `taken` is for when the runner has it. */
   mailFor(sessionId: string): { message: HarnessMessageEvent; taken: () => void } | null {
-    const rows = this.#deps.mailbox.waiting(sessionId);
-    const message = mailMessage(rows, (id) => this.#row(id)?.key ?? 'worker');
+    const { mailbox } = this.#deps;
+    const rows = mailbox.waiting(sessionId);
+    const worker = rows.some((row) => row.type === 'brief') ? this.#row(sessionId) : undefined;
+    const reports = (worker ? this.#dependsOn(worker) : []).flatMap((key) => {
+      const on = this.#worker(worker!.taskId, key);
+      const report = on && mailbox.lastReport(on.id);
+      return report ? [{ key, report: report.body }] : [];
+    });
+    const message = mailMessage(rows, (id) => this.#row(id)?.key ?? 'worker', reports);
     return message && { message, taken: () => this.#deps.mailbox.delivered(rows) };
   }
 
@@ -236,6 +309,7 @@ export class Orchestrator {
   holdsMail(row: Row): keyof typeof HELD | null {
     const task = this.#deps.db.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, row.taskId)).get();
     if (task?.status === 'done' || row.status === 'interrupted') return 'stopped';
+    if (this.#deps.isUnclear(row)) return 'unclear';
     if (row.status === 'limited') return 'limited';
     if (row.status === 'waiting' && this.#deps.approvals.pendingForSession(row.id).some((card) => card.kind === 'budget')) return 'budget';
     if (row.role === 'main' && (row.status === 'error' || row.status === 'done')) return 'stopped';
@@ -243,13 +317,13 @@ export class Orchestrator {
   }
 
   /**
-   * The runner is there (again): whoever still has something to say or to hear. Not a worker in
-   * `error`, whose error main has been told.
+   * The runner is there (again), and has said who is in a turn: whoever still has something to say or to
+   * hear. Not a worker in `error`, whose error main has been told.
    */
   hello(): void {
-    const { db, mailbox } = this.#deps;
+    const { db, inTurn, mailbox } = this.#deps;
     const ended = db.select({ id: sessions.id }).from(sessions).where(and(eq(sessions.role, 'worker'), inArray(sessions.status, ['idle', 'error']))).all();
-    for (const { id } of ended) this.turnOver(id);
+    for (const { id } of ended) if (!inTurn(id)) this.turnOver(id);
     for (const id of mailbox.receivers()) if (this.#row(id)?.status !== 'error') this.#deps.deliver(id);
   }
 
@@ -332,4 +406,14 @@ const HELD = {
   stopped: 'was stopped by the user.',
   limited: 'waits for the usage limit of the plan to reset.',
   budget: 'is at its budget and waits for the user.',
+  unclear: 'did not end its last turn, and the user has to stop it.',
 } as const;
+
+const QUEUED: Record<Exclude<Hold, 'depends_on'>, string> = {
+  runner: 'the connection to the runner is down. It starts when that is back.',
+  own_turn: 'its last turn is not over yet.',
+  ollama: 'it starts as soon as Ollama answers.',
+  limit: "the plan's 5-hour usage limit is nearly reached. It starts after the reset.",
+  slot: 'as many sessions are at work as the settings allow. It starts when one of them ends its turn.',
+  lock: 'only one session at a time may edit files in this workspace, you included. It starts when the others have ended their turns.',
+};

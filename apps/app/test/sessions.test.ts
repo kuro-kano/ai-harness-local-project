@@ -5,7 +5,7 @@ import { RPC_ERROR, RpcError } from '@harness/shared';
 import type { ApprovalDecision, PendingApproval, PermissionRequestParams, PermissionResult, TaskDetail, TaskListItem, WsEvent } from '@harness/shared';
 import { approvals, events, permissionRules, plans, sessions, tasks, workspaces } from '../src/db/schema.ts';
 import { newId, sha256Hex } from '../src/ids.ts';
-import { ANTHROPIC_MODELS_URL_FOR_TEST, browser, connectRunner, fakeFetch, insertUsage, login, recordBroadcasts, startHarness, usageRows, waitUntil } from './helpers.ts';
+import { ANTHROPIC_MODELS_URL_FOR_TEST, browser, connectRunner, fakeFetch, insertUsage, login, recordBroadcasts, startHarness, tell, usageRows, waitUntil, withEnd } from './helpers.ts';
 import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
 
 /** The session core through the public API, with a fake runner that plays the SDK's messages. */
@@ -89,7 +89,7 @@ const apiError = (status: number, text: string) => ({
 
 /** Plays SDK messages and waits until app has handled them. */
 async function play(id: string, ...list: object[]) {
-  for (const message of list) runner.peer.notify('session.event', { id, message });
+  tell(runner, id, withEnd(list));
   await flush();
 }
 /** Everything sent before this has been handled once its answer is back: the channel keeps its order. */
@@ -647,7 +647,7 @@ describe('restarts', () => {
     const params = { toolUseId: 'toolu_same' };
     await ask(ids.sessionId, params);
     const [card] = cards(ids.sessionId);
-    await restart({ app: true, liveSessionIds: [ids.sessionId] });
+    await restart({ app: true, liveSessionIds: [ids.sessionId], turns: { inTurn: [ids.sessionId] } });
     expect(row(ids.sessionId).status).toBe('waiting');
     // Connected, but the call has not been asked about again.
     expect(await answer(card!, tool('allow_once'))).toMatchObject({ status: 409, code: 'runner_offline' });
@@ -672,7 +672,7 @@ describe('restarts', () => {
     const params = { toolUseId: 'toolu_lost' };
     await ask(ids.sessionId, params);
     await answer(cards(ids.sessionId)[0]!, tool('allow_once'));
-    await restart({ liveSessionIds: [ids.sessionId] });
+    await restart({ liveSessionIds: [ids.sessionId], turns: { inTurn: [ids.sessionId] } });
     expect((await ask(ids.sessionId, params)).result).toEqual({ behavior: 'allow' });
     expect(cards(ids.sessionId)).toEqual([]);
     expect((await ask(ids.sessionId, { ...params, input: { command: 'rm -rf .' } })).result).toBeNull();

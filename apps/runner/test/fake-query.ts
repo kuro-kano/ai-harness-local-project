@@ -25,6 +25,8 @@ export type FakeQuery = {
   received: string[];
   /** Those of them that came with `isSynthetic`. */
   synthetic: string[];
+  /** The ids of all of them. */
+  ids: string[];
   emit: (message: Record<string, unknown>) => void;
   /** Ends the process: cleanly, or with an error. */
   exit: (error?: Error) => void;
@@ -34,6 +36,9 @@ export type FakeQuery = {
   closed: boolean;
   inputEnded: boolean;
 };
+
+export const lifecycle = (id: string, state: string) => ({ type: 'command_lifecycle', command_uuid: id, state });
+export const sessionState = (state: 'running' | 'idle') => ({ type: 'system', subtype: 'session_state_changed', state });
 
 /** A query() whose messages the test writes. Like the CLI, it exits when its input ends. */
 export function fakeQuery(behaviour: { ignoreInputEnd?: boolean; setMode?: (mode: string, fake: FakeQuery) => { mode: string } | undefined } = {}) {
@@ -45,6 +50,7 @@ export function fakeQuery(behaviour: { ignoreInputEnd?: boolean; setMode?: (mode
       options,
       received: [],
       synthetic: [],
+      ids: [],
       emit: (message) => void out.push(message as unknown as SDKMessage),
       exit: (error) => {
         failure = error;
@@ -59,6 +65,7 @@ export function fakeQuery(behaviour: { ignoreInputEnd?: boolean; setMode?: (mode
     void (async () => {
       for await (const m of prompt as AsyncIterable<SDKUserMessage>) {
         fake.received.push(m.message.content as string);
+        fake.ids.push(m.uuid!);
         if (m.isSynthetic) fake.synthetic.push(m.message.content as string);
       }
       fake.inputEnded = true;

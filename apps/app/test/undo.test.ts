@@ -4,7 +4,7 @@ import { RPC_ERROR, RpcError } from '@harness/shared';
 import type { ListedSnapshot } from '@harness/shared';
 import { approvals, events, restores, sessions, tasks, workspaces } from '../src/db/schema.ts';
 import { newId } from '../src/ids.ts';
-import { browser, connectRunner, login, startHarness, waitUntil } from './helpers.ts';
+import { IDLE, browser, connectRunner, login, startHarness, tell, waitUntil, withEnd } from './helpers.ts';
 import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
 
 /** Undo through the public API: the snapshot before a turn, and the screen that restores files. */
@@ -45,7 +45,7 @@ const methods = () => runner.calls.map((c) => c.method);
 const INIT = { type: 'system', subtype: 'init', session_id: 'sdk-1' };
 const SUCCESS = { type: 'result', subtype: 'success', is_error: false, api_error_status: null, terminal_reason: 'completed', result: 'Done.' };
 async function play(id: string, ...list: object[]) {
-  for (const message of list) runner.peer.notify('session.event', { id, message });
+  tell(runner, id, withEnd(list));
   await h.ctx.runner.request('auth.status', {});
 }
 
@@ -69,6 +69,7 @@ describe('a snapshot before a turn', () => {
 
     // Resume after a stop.
     await post(`/sessions/${sessionId}/interrupt`);
+    await play(sessionId, IDLE);
     await post(`/sessions/${sessionId}/resume`);
     expect(methods().slice(4)).toEqual(['session.interrupt', 'session.send']);
     expect(runner.snapshots.slice(2)).toEqual([{ workspace: 'demo', sessionId, after: 5 }]);
@@ -297,22 +298,20 @@ describe('the undo screen', () => {
     await boot({ snapshots: { restore: (name) => (restored.push(name), { restored: 1, failed: [], savedAs: '1766150000009' }) } });
     const workspace = addWorkspace('demo');
     addWorkspace('other');
+    await start(workspace).then((first) => play(first.sessionId, INIT, SUCCESS));
     const { sessionId } = await start(workspace);
-    await start(workspace).then((second) => play(second.sessionId, INIT, SUCCESS));
     const restore = (name = 'demo') => post(`/workspaces/${name}/snapshots/1766150000001/restore`, { paths: ['a.ts'] });
 
     expect(await restore()).toMatchObject({ status: 409, code: 'workspace_busy' });
     expect((await restore('other')).status).toBe(200);
-    // Waiting for an approval is in the middle of a turn, waiting for a budget is not.
-    setStatus(sessionId, 'waiting');
-    expect((await restore()).code).toBe('workspace_busy');
-    h.ctx.db.insert(approvals).values({ id: newId(), sessionId, kind: 'budget', requestJson: { exceeded: [{ scope: 'session', capUsd: 1, usedUsd: 2 }] } }).run();
-    expect((await restore()).status).toBe(200);
-    for (const now of ['idle', 'interrupted'] as const) {
+    // Whatever the session shows: after a result or a Stop, Claude Code may still be at work.
+    for (const now of ['waiting', 'idle', 'interrupted'] as const) {
       setStatus(sessionId, now);
-      expect((await restore()).status, now).toBe(200);
+      expect((await restore()).code, now).toBe('workspace_busy');
     }
-    expect(restored).toEqual(['other', 'demo', 'demo', 'demo']);
+    await play(sessionId, IDLE);
+    expect((await restore()).status).toBe(200);
+    expect(restored).toEqual(['other', 'demo']);
     expect(h.ctx.db.select().from(tasks).all()).toHaveLength(2);
   });
 

@@ -3,6 +3,7 @@ import { useFreshCooldown } from '@/lib/cooldown.ts';
 import { SESSION_ERROR_TEXT } from '@/lib/error-text.ts';
 import { formatReset } from '@/lib/format.ts';
 import { useSessionAction, useSettings } from '@/lib/queries.ts';
+import { canResume } from '@/lib/session-actions.ts';
 import { Button } from '../ui/button.tsx';
 import { Card, CardButtons, CardHint, CardText } from './card.tsx';
 
@@ -43,8 +44,9 @@ export function LimitCard({ session, who }: Props) {
 export function ErrorCard({ session, who }: Props) {
   const action = useSessionAction(session.id);
   const { title, help } = SESSION_ERROR_TEXT[session.lastError?.code ?? 'execution_error'];
+  const helps = canResume(session) ? 'resume' : 'interrupt';
   return (
-    <Card lamp="err" title={`${who} ${title}`} onPrimary={() => action.mutate('resume')} error={action.error}>
+    <Card lamp="err" title={`${who} ${title}`} onPrimary={() => action.mutate(helps)} error={action.error}>
       <CardText>{help}</CardText>
       {session.lastError?.message ? (
         <pre tabIndex={0} className="code-block max-h-40 overflow-y-auto [overflow-wrap:anywhere] whitespace-pre-wrap">
@@ -52,8 +54,8 @@ export function ErrorCard({ session, who }: Props) {
         </pre>
       ) : null}
       <CardButtons>
-        <Button variant="accent" disabled={action.isPending} onClick={() => action.mutate('resume')}>
-          ลองต่อ
+        <Button variant="accent" disabled={action.isPending} onClick={() => action.mutate(helps)}>
+          {helps === 'resume' ? 'ลองต่อ' : 'หยุด'}
         </Button>
       </CardButtons>
     </Card>

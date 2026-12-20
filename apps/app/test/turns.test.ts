@@ -1,0 +1,536 @@
+import { eq } from 'drizzle-orm';
+import { pino } from 'pino';
+import { afterEach, describe, expect, it } from 'vitest';
+import { RPC_ERROR, RpcError } from '@harness/shared';
+import type { PlanWorker } from '@harness/shared';
+import { events, plans, sessions, workspaces } from '../src/db/schema.ts';
+import { newId } from '../src/ids.ts';
+import { IDLE, addReader, browser, connectRunner, login, startHarness, tell, waitUntil } from './helpers.ts';
+import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
+
+/**
+ * The write lock, the slots and the queue with a fake runner (DESIGN.md "Worker, คิว และ write lock"). Who
+ * goes first is in queue.test.ts. Main is a coder here, so it writes and its workers wait for it.
+ */
+
+let h: TestHarness;
+let runner: FakeRunner;
+let cookie: string;
+let logged: string[] = [];
+afterEach(() => h.dispose());
+
+/** The queue looks again this often, so a test can see that time alone frees nothing. */
+const CHECK_MS = 20;
+async function boot(options: FakeRunnerOptions = {}, root?: string) {
+  logged = [];
+  h = await startHarness({ root, queueCheckMs: CHECK_MS, limitResumeDelayMs: 0, log: pino({ level: 'warn' }, { write: (line: string) => void logged.push(line) }) });
+  addReader(h);
+  cookie = await login(h);
+  runner = await connectRunner(h, options);
+}
+/** App stops and starts again on the same data. */
+async function restartApp(options: FakeRunnerOptions) {
+  const { root } = h;
+  await h.close();
+  await boot(options, root);
+  await settle();
+}
+/** Only the connection was lost, or the runner was started again. */
+async function reconnect(options: FakeRunnerOptions) {
+  runner.socket.terminate();
+  await waitUntil(() => h.ctx.runner.hello === null);
+  runner = await connectRunner(h, options);
+  await settle();
+}
+async function post(url: string, payload: object = {}) {
+  const res = await h.publicServer.inject({ method: 'POST', url: `/api${url}`, headers: { ...browser(), cookie }, payload });
+  return { status: res.statusCode, body: res.json(), code: res.json().error?.code as string | undefined };
+}
+/** Long enough for everything that app does in the background to reach the runner and come back. */
+async function settle() {
+  for (let i = 0; i < 8; i++) await h.ctx.runner.request('auth.status', {});
+}
+const someChecks = () => new Promise((resolve) => setTimeout(resolve, 4 * CHECK_MS));
+
+const init = (id: string) => ({ type: 'system', subtype: 'init', session_id: `sdk-${id}` });
+const SUCCESS = { type: 'result', subtype: 'success', is_error: false, api_error_status: null, terminal_reason: 'completed', result: 'Done.' };
+async function play(id: string, ...list: object[]) {
+  tell(runner, id, list);
+  await settle();
+}
+const turn = (id: string) => play(id, init(id), SUCCESS, IDLE);
+
+const WORKER: PlanWorker = { key: 'w1', agent: 'coder', model: 'claude-sonnet-5-5', effort: 'low', budget_usd: 0.5, brief: 'Write the fix.', depends_on: [], run: 'auto' };
+async function startTask(workers: Partial<PlanWorker>[] = [{}], agent = 'coder') {
+  const known = h.ctx.db.select().from(workspaces).get();
+  const workspaceId = known?.id ?? newId();
+  if (!known) h.ctx.db.insert(workspaces).values({ id: workspaceId, name: 'demo' }).run();
+  const res = await post('/tasks', { request: 'Fix the bug', workspaceId, skipPlanner: true, agent });
+  expect(res.status).toBe(201);
+  const { taskId, sessionId: main } = res.body as { taskId: string; sessionId: string };
+  const plan = h.ctx.db.select().from(plans).where(eq(plans.taskId, taskId)).get()!;
+  h.ctx.db.update(plans).set({ editedJson: { ...plan.json, workers: workers.map((w) => ({ ...WORKER, ...w })) } }).where(eq(plans.id, plan.id)).run();
+  if (status(main) === 'running') await play(main, init(main));
+  return { taskId, main };
+}
+const use = (id: string, tool: string, args: object = {}) =>
+  runner.peer.request('harness.call', { id, toolUseId: newId(), tool, args } as Parameters<typeof runner.peer.request<'harness.call'>>[1]);
+async function spawn(main: string, key = 'w1', args: object = {}) {
+  const { content } = await use(main, 'spawn_worker', { key, ...args });
+  await settle();
+  return { id: h.ctx.db.select().from(sessions).where(eq(sessions.key, key)).get()!.id, content };
+}
+const report = (id: string, summary: string, as = 'done') => use(id, 'submit_report', { status: as, summary, artifacts: [], open_issues: [] });
+const reportBlock = (key: string, as: string, text: string) => `<worker_report key="${key}" status="${as}">\n${text}\n</worker_report>`;
+const list = async (main: string) => (await use(main, 'list_workers')).content.split('\n').slice(1);
+
+const row = (id: string) => h.ctx.db.select().from(sessions).where(eq(sessions.id, id)).get()!;
+const status = (id: string) => row(id).status;
+const statuses = (...ids: string[]) => ids.map(status);
+const sent = (id: string) => runner.calls.flatMap((c) => (c.method === 'session.send' && c.id === id ? [c.message] : []));
+const methods = (id: string) => runner.calls.filter((c) => c.id === id).map((c) => c.method);
+const messages = (id: string) =>
+  h.ctx.db.select().from(events).where(eq(events.sessionId, id)).orderBy(events.seq).all().filter((e) => e.type === 'harness.message').map((e) => e.payloadJson);
+const lastError = async (taskId: string, id: string) => {
+  const res = await h.publicServer.inject({ url: `/api/tasks/${taskId}`, headers: { ...browser(), cookie } });
+  return (res.json() as { sessions: { id: string; lastError: { code: string } | null }[] }).sessions.find((s) => s.id === id)!.lastError;
+};
+const LOCK = 'only one session at a time may edit files in this workspace, you included. It starts when the others have ended their turns.';
+
+describe('the write lock', () => {
+  it('a worker waits until the turn of main is over: then come the lock, the snapshot and the brief', async () => {
+    let file = 'as main found it';
+    const taken: string[] = [];
+    await boot({ onSnapshot: () => void taken.push(file) });
+    const { main } = await startTask();
+    const { id: w1, content } = await spawn(main);
+    expect(content).toBe(`queued: ${LOCK}`);
+    expect(await list(main)).toEqual([`- w1: coder, queued: ${LOCK}`]);
+    expect(await use(main, 'message_worker', { key: 'w1', text: 'In src/a.ts.' })).toEqual({ content: 'w1 is in the queue. It gets your message when it starts.' });
+
+    file = 'as main left it';
+    // Behind a result there may be more: the turn is over when the runner says so.
+    await play(main, SUCCESS);
+    expect([...statuses(main, w1), methods(w1).length]).toEqual(['idle', 'queued', 0]);
+    await play(main, IDLE);
+    expect(status(w1)).toBe('running');
+    expect(methods(w1)).toEqual(['session.start', 'session.send']);
+    expect(sent(w1)).toEqual(['Write the fix.\n\nIn src/a.ts.']);
+    expect(taken).toEqual(['as main found it', 'as main left it']);
+    expect(runner.snapshots.at(-1)).toMatchObject({ sessionId: w1, after: runner.calls.length - 1 });
+  });
+
+  it('has one session at a time, main first. What the user says to main waits, and is in the transcript at once', async () => {
+    await boot();
+    const { main } = await startTask([{}, { key: 'w2' }]);
+    const [{ id: w1 }, { id: w2 }] = [await spawn(main), await spawn(main, 'w2')];
+    await play(main, SUCCESS, IDLE);
+    expect(statuses(main, w1, w2)).toEqual(['idle', 'running', 'queued']);
+
+    expect((await post(`/sessions/${main}/messages`, { text: 'and the docs' })).status).toBe(200);
+    expect(status(main)).toBe('queued');
+    expect(messages(main).at(-1)).toEqual({ origin: 'user', text: 'and the docs', unsent: true });
+    await play(w1, init(w1));
+    await report(w1, 'Fixed.');
+    await settle();
+    expect(sent(main)).toEqual(['Fix the bug']);
+
+    await play(w1, SUCCESS, IDLE);
+    expect(statuses(main, w1, w2)).toEqual(['running', 'done', 'queued']);
+    expect(sent(main).slice(1)).toEqual(['and the docs', reportBlock('w1', 'done', 'Fixed.')]);
+    expect(messages(main).slice(1)).toMatchObject([{ text: 'and the docs' }, { origin: 'worker' }]);
+    expect(messages(main).some((m) => 'unsent' in (m as object))).toBe(false);
+    await turn(main);
+    expect(statuses(main, w2)).toEqual(['idle', 'running']);
+  });
+
+  it('is nothing to a worker that cannot write', async () => {
+    await boot();
+    const { main } = await startTask([{ agent: 'reader' }]);
+    expect((await spawn(main)).content).toBe('started');
+  });
+
+  it('is still taken after Stop, until Claude Code has ended the turn', async () => {
+    await boot();
+    const { main } = await startTask();
+    const { main: other } = await startTask();
+    expect(status(other)).toBe('queued');
+    await post(`/sessions/${main}/interrupt`);
+    expect((await post(`/sessions/${main}/messages`, { text: 'try it like this' })).status).toBe(200);
+    await settle();
+    expect([...statuses(main, other), sent(main).length, sent(other).length]).toEqual(['queued', 'queued', 1, 0]);
+    await play(main, IDLE);
+    expect(statuses(main, other)).toEqual(['queued', 'running']);
+    await turn(other);
+    expect(sent(main).slice(1)).toEqual(['try it like this']);
+  });
+
+  it('a turn that goes on with a message that was in line takes along what came in between', async () => {
+    await boot();
+    const { main } = await startTask();
+    const { id: w1 } = await spawn(main);
+    await play(main, SUCCESS);
+    await post(`/sessions/${main}/messages`, { text: 'one more thing' });
+    expect(status(main)).toBe('queued');
+    await play(main, init(main));
+    expect(statuses(main, w1)).toEqual(['running', 'queued']);
+    expect(sent(main).slice(1)).toEqual(['one more thing']);
+    // It is one turn, with the snapshot from its start.
+    expect(runner.snapshots).toHaveLength(1);
+  });
+
+  it('an end that crosses with a message is the end of the turn before', async () => {
+    let crossing = false;
+    await boot({ onSession: (method, id) => void (crossing && method === 'session.send' && runner.peer.notify('session.turnOver', { id })) });
+    const { main } = await startTask();
+    const { id: w1 } = await spawn(main);
+    crossing = true;
+    await post(`/sessions/${main}/messages`, { text: 'wait' });
+    await someChecks();
+    expect(statuses(main, w1)).toEqual(['running', 'queued']);
+    crossing = false;
+    await play(main, SUCCESS, IDLE);
+    expect(statuses(main, w1)).toEqual(['idle', 'running']);
+  });
+
+  it('an end right behind the answer to a message is the end of that message', async () => {
+    await boot();
+    const { main } = await startTask();
+    const { id: w1 } = await spawn(main);
+    // Both in one piece of data from the socket.
+    const send = runner.socket.send.bind(runner.socket);
+    const held: string[] = [];
+    let holding = false;
+    runner.socket.send = ((text: string) => {
+      if (!holding) return send(text);
+      held.push(text);
+      if (held.length === 1) runner.peer.notify('session.ended', { id: main, subtype: null, reason: 'error', error: 'exit code 1' });
+      else {
+        holding = false;
+        const { _socket: socket } = runner.socket as unknown as { _socket: { cork: () => void; uncork: () => void } };
+        socket?.cork?.();
+        for (const one of held) send(one);
+        socket?.uncork?.();
+      }
+    }) as typeof send;
+    holding = true;
+    await post(`/sessions/${main}/messages`, { text: 'wait' });
+    await settle();
+    expect(statuses(main, w1)).toEqual(['error', 'running']);
+  });
+
+  it('is free again when a process ends, and when a session does not start', async () => {
+    let broken = '';
+    await boot({ onSession: (method, id) => (method === 'session.start' && row(id).key === broken ? Promise.reject(new Error('no process')) : undefined) });
+    const { main } = await startTask([{}, { key: 'w2' }]);
+    const [{ id: w1 }, { id: w2 }] = [await spawn(main), await spawn(main, 'w2')];
+    broken = 'w1';
+    runner.live.delete(main);
+    runner.peer.notify('session.ended', { id: main, subtype: null, reason: 'error', error: 'exit code 1' });
+    await settle();
+    expect(statuses(main, w1, w2)).toEqual(['error', 'error', 'running']);
+  });
+
+  it('a session whose turn comes when the runner goes away keeps its place, and gets its brief once', async () => {
+    let gone = true;
+    const options: FakeRunnerOptions = { onSession: (method, id) => (gone && method === 'session.start' && row(id).role === 'worker' ? Promise.reject(new RpcError(RPC_ERROR.NOT_CONNECTED, 'gone')) : undefined) };
+    await boot(options);
+    const { main } = await startTask();
+    const { id: w1 } = await spawn(main);
+    await play(main, SUCCESS, IDLE);
+    await someChecks();
+    expect([status(w1), sent(w1).length]).toEqual(['queued', 0]);
+    gone = false;
+    await reconnect(options);
+    expect([status(w1), sent(w1)]).toEqual(['running', ['Write the fix.']]);
+  });
+});
+
+describe.each([
+  ['app', restartApp],
+  ['the runner, or a lost connection', reconnect],
+])('after a restart of %s', (_who, restart) => {
+  it.each([
+    ['its process is gone', { liveSessionIds: false, inTurn: false }, 'interrupted', 'running'],
+    ['it is in a turn', { liveSessionIds: true, inTurn: true }, 'running', 'queued'],
+    ['its turn is over, which app missed', { liveSessionIds: true, inTurn: false }, 'idle', 'running'],
+  ] as const)('of a session that was running: %s', async (_, { liveSessionIds, inTurn }, expected, waiting) => {
+    await boot();
+    const { main } = await startTask();
+    const { id: w1 } = await spawn(main);
+    await restart({ liveSessionIds: liveSessionIds ? [main] : [], turns: { inTurn: inTurn ? [main] : [] } });
+    expect(statuses(main, w1)).toEqual([expected, waiting]);
+    if (waiting === 'queued') await play(main, SUCCESS, IDLE);
+    // What was in the queue still is, and goes out once.
+    expect([status(w1), sent(w1)]).toEqual(['running', ['Write the fix.']]);
+  });
+
+  it('what the user said to a session in the queue goes out too', async () => {
+    await boot();
+    await startTask();
+    const { main: other } = await startTask();
+    await post(`/sessions/${other}/messages`, { text: 'and the docs' });
+    await restart({});
+    expect([status(other), sent(other)]).toEqual(['running', ['Fix the bug\n\nand the docs']]);
+  });
+
+  it('a session in the queue stays open', async () => {
+    await boot();
+    const { main } = await startTask();
+    const { id: w1 } = await spawn(main);
+    await play(main, SUCCESS, IDLE);
+    await post(`/sessions/${main}/messages`, { text: 'and the docs' });
+    await restart({ liveSessionIds: [main, w1], turns: { inTurn: [w1] } });
+    expect([...statuses(main, w1), ...methods(main)]).toEqual(['queued', 'running']);
+    await play(w1, init(w1));
+    await report(w1, 'Fixed.');
+    await play(w1, SUCCESS, IDLE);
+    expect(methods(main)).toEqual(['session.send', 'session.send']);
+  });
+});
+
+describe('before the runner has said who is in a turn', () => {
+
+  it('nothing begins and nothing is restored', async () => {
+    await boot({ turns: null });
+    const { main } = await startTask();
+    await someChecks();
+    expect([status(main), runner.calls.length]).toEqual(['queued', 0]);
+    const restore = () => post('/workspaces/demo/snapshots/1766150000001/restore', { paths: ['a.ts'] });
+    expect(await restore()).toMatchObject({ status: 503, code: 'runner_offline' });
+    runner.peer.notify('runner.turns', { inTurn: [], unclear: [] });
+    await settle();
+    expect(status(main)).toBe('running');
+  });
+});
+
+describe('a turn that has no end', () => {
+  const unclear = async (id: string) => {
+    runner.peer.notify('session.turnUnclear', { id });
+    await settle();
+  };
+
+  it('is logged and shown as an error, keeps the lock for as long as it takes, and Stop frees it', async () => {
+    await boot();
+    const { main, taskId } = await startTask();
+    const { id: w1 } = await spawn(main);
+    await play(main, SUCCESS);
+    await unclear(main);
+    expect(status(main)).toBe('error');
+    expect(await lastError(taskId, main)).toMatchObject({ code: 'turn_unclear' });
+    expect(logged.filter((line) => line.includes('turn_unclear') && line.includes(main))).toHaveLength(1);
+
+    await someChecks();
+    expect(status(w1)).toBe('queued');
+    expect((await post(`/sessions/${main}/messages`, { text: 'go on' })).code).toBe('turn_unclear');
+    expect((await post(`/sessions/${main}/resume`)).code).toBe('turn_unclear');
+    expect((await post('/workspaces/demo/snapshots/1766150000001/restore', { paths: ['a.ts'] })).code).toBe('workspace_busy');
+    expect(sent(main)).toHaveLength(1);
+
+    expect((await post(`/sessions/${main}/interrupt`)).status).toBe(200);
+    await settle();
+    expect(methods(main)).toEqual(['session.start', 'session.send', 'session.close']);
+    expect(statuses(main, w1)).toEqual(['interrupted', 'running']);
+    // It goes on from its transcript.
+    await turn(w1);
+    expect((await post(`/sessions/${main}/resume`)).status).toBe(200);
+  });
+
+  it('Stop task frees it too, and starts nobody', async () => {
+    await boot();
+    const { main, taskId } = await startTask();
+    const { id: w1 } = await spawn(main);
+    await unclear(main);
+    expect((await post(`/tasks/${taskId}/stop`)).status).toBe(200);
+    await settle();
+    expect(methods(main).at(-1)).toBe('session.close');
+    expect([...statuses(main, w1), methods(w1).length]).toEqual(['interrupted', 'interrupted', 0]);
+    const { main: next } = await startTask();
+    expect(status(next)).toBe('running');
+  });
+
+  it('after a Stop, it is an error again that a second Stop solves', async () => {
+    await boot();
+    const { main } = await startTask();
+    const { id: w1 } = await spawn(main);
+    await post(`/sessions/${main}/interrupt`);
+    await unclear(main);
+    expect(statuses(main, w1)).toEqual(['error', 'queued']);
+    await post(`/sessions/${main}/interrupt`);
+    await settle();
+    expect(statuses(main, w1)).toEqual(['interrupted', 'running']);
+  });
+
+  it('is over when the end comes late after all', async () => {
+    await boot();
+    const { main } = await startTask();
+    const { id: w1 } = await spawn(main);
+    await unclear(main);
+    await play(main, IDLE);
+    expect(statuses(main, w1)).toEqual(['idle', 'running']);
+  });
+
+  it.each([
+    ['with the runner still there: the same', true, 'error', 'queued'],
+    ['with the process gone: it is stopped', false, 'interrupted', 'running'],
+  ] as const)('survives a restart of app, %s', async (_, there, expected, waiting) => {
+    await boot();
+    const { main } = await startTask();
+    const { id: w1 } = await spawn(main);
+    await unclear(main);
+    await restartApp(there ? { liveSessionIds: [main], turns: { inTurn: [main], unclear: [main] } } : {});
+    expect(statuses(main, w1)).toEqual([expected, waiting]);
+    expect(methods(main)).toEqual([]);
+  });
+
+  it('of a worker: main is told that the user has to stop it, and its mail waits', async () => {
+    await boot();
+    const { main } = await startTask([{}], 'orchestrator');
+    const { id: w1 } = await spawn(main);
+    await play(w1, init(w1));
+    await unclear(w1);
+    expect((await use(main, 'message_worker', { key: 'w1', text: 'Hurry.' })).content).toBe('w1 did not end its last turn, and the user has to stop it. It gets your message when it goes on.');
+    await settle();
+    expect(sent(w1)).toHaveLength(1);
+  });
+});
+
+describe('the queue', () => {
+  it('is cleared by Stop task, and Resume puts a session back with what it had not read', async () => {
+    await boot();
+    const { main, taskId } = await startTask();
+    const { id: w1 } = await spawn(main);
+    expect((await post(`/tasks/${taskId}/stop`)).status).toBe(200);
+    await play(main, IDLE);
+    await someChecks();
+    expect([...statuses(main, w1), methods(w1).length]).toEqual(['interrupted', 'interrupted', 0]);
+    expect((await post(`/sessions/${w1}/resume`)).status).toBe(200);
+    expect([status(w1), sent(w1)]).toEqual(['running', ['Write the fix.']]);
+  });
+
+  it('a worker waits for a slot', async () => {
+    await boot();
+    await h.ctx.settings.update({ 'sessions.max_concurrent': 1 });
+    const { main } = await startTask([{ agent: 'reader' }]);
+    const { id: w1, content } = await spawn(main);
+    expect(content).toBe('queued: as many sessions are at work as the settings allow. It starts when one of them ends its turn.');
+    await play(main, SUCCESS, IDLE);
+    expect(status(w1)).toBe('running');
+  });
+
+  it('a new worker waits while the 5-hour window is nearly full, and the others go on', async () => {
+    await boot();
+    const { main } = await startTask([{ agent: 'reader' }, { key: 'w2', agent: 'reader' }]);
+    const { id: w1 } = await spawn(main);
+    await turn(w1);
+    const used = (utilization: number) => h.ctx.planLimits.record({ status: 'allowed', rateLimitType: 'five_hour', utilization, resetsAt: Math.floor(Date.now() / 1000) + 3600 });
+    used(0.9);
+    const { id: w2, content } = await spawn(main, 'w2');
+    expect(content).toBe("queued: the plan's 5-hour usage limit is nearly reached. It starts after the reset.");
+    await turn(w1);
+    const before = sent(w1).length;
+    await use(main, 'message_worker', { key: 'w1', text: 'More.' });
+    await settle();
+    expect(sent(w1).slice(before)).toEqual(['More.']);
+    expect(status(w2)).toBe('queued');
+    used(0.1);
+    await waitUntil(() => status(w2) === 'running');
+  });
+
+  it('a worker on Ollama waits until Ollama answers', async () => {
+    await boot();
+    h.ctx.models.addOllamaModels(['qwen3:8b']);
+    h.ollama.version = null;
+    const { main } = await startTask([{ agent: 'reader', model: 'ollama:qwen3:8b' }]);
+    const { id: w1, content } = await spawn(main);
+    expect(content).toBe('queued: it starts as soon as Ollama answers.');
+    await someChecks();
+    expect(status(w1)).toBe('queued');
+    h.ollama.version = '0.14.2';
+    await waitUntil(() => status(w1) === 'running');
+  });
+
+  it('a limited session goes back to work through the queue', async () => {
+    await boot();
+    const { main } = await startTask();
+    const { id: w1 } = await spawn(main);
+    const resetsAt = Math.floor(Date.now() / 1000) + 1;
+    await play(main, { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt } }, { ...SUCCESS, is_error: true, api_error_status: 429 }, IDLE);
+    expect(status(main)).toBe('limited');
+    h.ctx.planLimits.record({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.1, resetsAt: resetsAt + 18_000 });
+    await waitUntil(() => status(w1) === 'running');
+    await waitUntil(() => status(main) === 'queued', 3000);
+    expect(sent(main)).toHaveLength(1);
+    await turn(w1);
+    await turn(w1);
+    expect(sent(main)[1]).toMatch(/limit has reset/);
+  });
+});
+
+describe('depends_on', () => {
+  const TWO = [{}, { key: 'w2', brief: 'Write the tests.', depends_on: ['w1'] }];
+
+  it('waits for the report, which stands below the brief', async () => {
+    await boot();
+    const { main } = await startTask(TWO, 'orchestrator');
+    const { id: w2, content } = await spawn(main, 'w2');
+    expect(content).toBe('queued: w1 has not been started. Call spawn_worker for it too.');
+    const { id: w1 } = await spawn(main);
+    expect(await list(main)).toEqual(['- w2: coder, queued: it waits for the report of w1.', '- w1: coder, running.']);
+    expect(await use(main, 'spawn_worker', { key: 'w2' })).toEqual({
+      isError: true,
+      content: 'w2 is in the queue already. coder, queued: it waits for the report of w1. Use message_worker to give it more work.',
+    });
+
+    await play(w1, init(w1));
+    await report(w1, 'Fixed it.');
+    await settle();
+    expect(status(w2)).toBe('queued');
+    await play(w1, SUCCESS, IDLE);
+    expect(status(w2)).toBe('running');
+    const text = `Write the tests.\n\n${reportBlock('w1', 'done', 'Fixed it.')}`;
+    expect(runner.calls.filter((c) => c.method === 'session.send' && c.id === w2)).toEqual([{ method: 'session.send', id: w2, message: text }]);
+    expect(messages(w2)).toMatchObject([{ origin: 'main', type: 'brief', text }]);
+  });
+
+  it('a partial report is enough, also one that app wrote', async () => {
+    await boot();
+    const { main } = await startTask(TWO, 'orchestrator');
+    const { id: w1 } = await spawn(main);
+    const { id: w2 } = await spawn(main, 'w2');
+    await turn(w1);
+    expect(status(w2)).toBe('queued');
+    await turn(w1);
+    expect(statuses(w1, w2)).toEqual(['done', 'running']);
+    expect(sent(w2)[0]).toContain('<worker_report key="w1" status="partial">');
+  });
+
+  it('a blocked report starts nobody, until the worker reports again', async () => {
+    await boot();
+    const { main } = await startTask(TWO, 'orchestrator');
+    const { id: w1 } = await spawn(main);
+    const { id: w2 } = await spawn(main, 'w2');
+    await play(w1, init(w1));
+    await report(w1, 'No access.', 'blocked');
+    await play(w1, SUCCESS, IDLE);
+    expect(await list(main)).toContain('- w2: coder, queued: w1 reported blocked. Help it with message_worker, or call spawn_worker for w2 again to start it anyway.');
+    await use(main, 'message_worker', { key: 'w1', text: 'Now you have.' });
+    await settle();
+    await play(w1, init(w1));
+    await report(w1, 'Fixed it.');
+    await play(w1, SUCCESS, IDLE);
+    expect(sent(w2)).toEqual([`Write the tests.\n\n${reportBlock('w1', 'done', 'Fixed it.')}`]);
+  });
+
+  it('a second spawn_worker starts it in spite of a blocked report, with the newer brief', async () => {
+    await boot();
+    const { main } = await startTask(TWO, 'orchestrator');
+    const { id: w1 } = await spawn(main);
+    const { id: w2 } = await spawn(main, 'w2');
+    await play(w1, init(w1));
+    await report(w1, 'No access.', 'blocked');
+    await play(w1, SUCCESS, IDLE);
+    expect((await spawn(main, 'w2', { brief: 'Write the tests without w1.' })).content).toBe('started');
+    expect([status(w2), sent(w2)]).toEqual(['running', [`Write the tests without w1.\n\n${reportBlock('w1', 'blocked', 'No access.')}`]]);
+  });
+});

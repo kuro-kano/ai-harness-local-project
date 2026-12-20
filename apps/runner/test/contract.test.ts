@@ -59,6 +59,9 @@ const ended: SessionEndedParams[] = [];
 const cancelled: string[] = [];
 const asks: Ask[] = [];
 const harnessCalls: HarnessCallParams[] = [];
+/** The ends of turns as the runner tells app, with the state that Claude Code had reported last. */
+const turnsOver: { id: string; state: string | undefined }[] = [];
+const unclear: string[] = [];
 /** What app answers to a harness tool. A test that changes it puts it back. */
 const harnessOk = (): HarnessCallResult | Promise<HarnessCallResult> => ({ content: 'ok' });
 let onHarnessCall: (params: HarnessCallParams) => ReturnType<typeof harnessOk> = harnessOk;
@@ -235,6 +238,8 @@ beforeAll(async () => {
     onPeer: (p) => {
       p.on('session.event', (e) => void events.push(e as { id: string; message: SdkMessage }));
       p.on('session.ended', (e) => void ended.push(e));
+      p.on('session.turnOver', ({ id }) => void turnsOver.push({ id, state: course(id).at(-1) }));
+      p.on('session.turnUnclear', ({ id }) => void unclear.push(id));
       p.on('permission.cancelled', (e) => void cancelled.push(e.toolUseId));
       p.handle('permission.request', (params) => new Promise((answer) => asks.push({ params, answer })));
       p.handle('harness.call', (params) => {
@@ -1754,8 +1759,84 @@ describe('what goes on after a Bash command', { timeout: 3 * SLOW }, () => {
 });
 
 /**
- * Whether an `idle` is the end of everything that was sent. Measured for the write lock, and nothing is
- * built on it yet (DESIGN.md "ความต่างของ SDK" row 40). The runner gives its messages no ids so far.
+ * The write lock and the slots go by this (DESIGN.md "Write lock", "ความต่างของ SDK" row 40). Nothing
+ * documents `command_lifecycle`, so when one of these tests fails with a new SDK, the lock does not work
+ * with it: do not take the new version before that is solved.
+ */
+describe('the end of a turn, which the write lock waits for', { timeout: 3 * SLOW }, () => {
+  const overs = (id: string) => turnsOver.filter((t) => t.id === id);
+  const isOver = (id: string, times = 1) => waitFor(() => overs(id).length >= times, `the turn of ${id} is not over`);
+  const send = (id: string, message: string, synthetic?: true) => peer().request('session.send', { id, message, ...(synthetic && { synthetic }) });
+
+  it('Claude Code says of every message that it was queued, started and completed, and then it is idle', async () => {
+    const built = buildQueryOptions(sessionConfig('lifecycle', { tools: ['Bash'] }), { env: runnerEnv(), executable: resolveClaudeExecutable(), sessionsDir: path.join(root, 'sessions'), oauthToken: OAUTH_TOKEN });
+    const input = new AsyncQueue<SDKUserMessage>();
+    const uuid = crypto.randomUUID();
+    input.push({ type: 'user', uuid, message: { role: 'user', content: 'Hello' }, parent_tool_use_id: null });
+    const seen: string[] = [];
+    for await (const message of query({ prompt: input, options: built })) {
+      const m = message as { type: string; subtype?: string; state?: string; command_uuid?: string; capabilities?: string[] };
+      if (m.type === 'command_lifecycle') seen.push(`${m.command_uuid === uuid ? 'it' : 'another'} is ${m.state}`);
+      if (m.subtype === 'init') expect(m.capabilities).toContain('msg_lifecycle_v1');
+      if (m.type === 'result') seen.push('result');
+      if (m.subtype === 'session_state_changed') seen.push(m.state!);
+      if (m.state === 'idle') break;
+    }
+    expect(seen).toEqual(['running', 'it is queued', 'it is started', 'result', 'it is completed', 'idle']);
+  });
+
+  it('comes once, behind the last `idle`, also when messages join a turn or cross with its end', async () => {
+    const id = 'over';
+    await startSession(id, { tools: ['Bash'], allowedTools: ['Bash'] });
+    await send(id, bash('sleep 1'));
+    await waitFor(() => messages(id).some((m) => blocksOf(m.message).some((b) => b.type === 'tool_use')), 'no call');
+    await Promise.all([send(id, 'SECOND'), send(id, 'REPORT', true)]);
+    await isOver(id);
+    expect(idles(id)).toBe(1);
+
+    const resultsSoFar = results(id).length;
+    await send(id, 'Hello');
+    await waitFor(() => results(id).length > resultsSoFar, 'no result');
+    await Promise.all([send(id, 'THIRD'), send(id, 'REPORT 2', true)]);
+    // When the messages were late, the turn before was over already.
+    await waitFor(() => results(id).length >= resultsSoFar + 3 && course(id).at(-1) === 'idle', 'no end');
+    await waitFor(() => overs(id).at(-1)?.state === 'idle' && overs(id).length >= 2, 'the turn is not over');
+    expect(overs(id).length).toBeLessThanOrEqual(3);
+    expect(overs(id).every((t) => t.state === 'idle')).toBe(true);
+    expect(messages(id).filter((m) => (m.type as string) === 'command_lifecycle')).toEqual([]);
+  });
+
+  it('comes after Stop too, behind the messages that were still in line', async () => {
+    const id = 'over-stop';
+    await startSession(id, { tools: ['Bash'], allowedTools: ['Bash'] });
+    await send(id, bash('sleep 60'));
+    await waitFor(() => messages(id).some((m) => blocksOf(m.message).some((b) => b.type === 'tool_use')), 'no call');
+    await send(id, 'SECOND');
+    await peer().request('session.interrupt', { id });
+    await isOver(id);
+    expect([results(id).length, idles(id), overs(id).length]).toEqual([2, 1, 1]);
+  });
+
+  it('comes after an error of the API and after max_turns, and a resumed session has one as well', async () => {
+    const id = 'over-errors';
+    await startSession(id, { tools: ['Bash'], allowedTools: ['Bash'], maxTurns: 1 });
+    await send(id, bash('echo hi'));
+    await isOver(id);
+    expect(results(id)).toMatchObject([{ subtype: 'error_max_turns' }]);
+    await peer().request('session.close', { id });
+    await startSession(id, { tools: ['Bash'], resume: results(id)[0]!.session_id });
+    await send(id, 'FAIL 400 Not like this.');
+    await isOver(id, 2);
+    expect(results(id).at(-1)).toMatchObject({ is_error: true });
+    await send(id, 'Hello');
+    await isOver(id, 3);
+    expect(overs(id)).toHaveLength(3);
+  });
+});
+
+/**
+ * Why the lock does not go by the names in a result (DESIGN.md "ความต่างของ SDK" row 40): at some `idle`
+ * they leave out a message that the model has read.
  */
 describe('which messages a turn took, when they have ids', { timeout: 3 * SLOW }, () => {
   type Seen = { type: string; subtype?: string; state?: string; command_uuid?: string; user_message_uuids?: string[]; message?: ApiMessage };
@@ -2181,4 +2262,10 @@ describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
       { id, subtype: 'error_during_execution', reason: 'error', error: `Claude Code returned an error result: No conversation found with session ID: ${sdkSessionId}` },
     ]);
   });
+});
+
+/** The last test: what the runner said about every session of this file. */
+it('no turn of any session was left without an end', () => {
+  expect(new Set(turnsOver.map((t) => t.id)).size).toBeGreaterThan(20);
+  expect(unclear).toEqual([]);
 });

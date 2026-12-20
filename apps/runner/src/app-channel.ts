@@ -1,12 +1,13 @@
 import type { Logger } from 'pino';
 import type { z } from 'zod';
 import { RPC_ERROR, RpcError } from '@harness/shared';
-import type { AppApi, HarnessCallParams, HarnessCallResult, PermissionRequestParams, PermissionResult, SessionEndedParams } from '@harness/shared';
+import type { AppApi, HarnessCallParams, HarnessCallResult, PermissionRequestParams, PermissionResult, RunnerTurnsParams, SessionEndedParams } from '@harness/shared';
 import type { RunnerPeer } from './connection.ts';
 
 type Notification =
   | { method: 'session.event'; params: { id: string; message: unknown } }
   | { method: 'session.ended'; params: SessionEndedParams }
+  | { method: 'session.turnOver' | 'session.turnUnclear'; params: { id: string } }
   | { method: 'permission.cancelled'; params: { id: string; toolUseId: string } };
 
 type Buffered = { note: Notification; bytes: number };
@@ -18,8 +19,8 @@ const isEvent = ({ note }: Buffered): boolean => note.method === 'session.event'
 /**
  * What sessions say to app, across reconnects. While app is unreachable, notifications wait
  * in a bounded buffer and are sent in order after the next runner.hello. When the buffer is
- * full, stream_events go first, then the oldest other events. session.ended and
- * permission.cancelled are small and always kept.
+ * full, stream_events go first, then the oldest other events. The other notifications are
+ * small and always kept.
  */
 export class AppChannel {
   readonly #log: Logger;
@@ -43,8 +44,12 @@ export class AppChannel {
     return this.#buffer.flatMap(({ note }) => (note.method === 'session.ended' ? [note.params.id] : []));
   }
 
-  /** The connection is up and runner.hello has been sent. */
-  attach(peer: RunnerPeer): void {
+  /**
+   * The connection is up and runner.hello has been sent. `turns` goes out behind what waited: app would
+   * otherwise hear that a turn is over before it has read its result. Not through the buffer, where it
+   * would be out of date by the next connection.
+   */
+  attach(peer: RunnerPeer, turns: RunnerTurnsParams): void {
     this.#peer = peer;
     const { streamEvents, events } = this.#dropped;
     if (streamEvents + events > 0) this.#log.warn({ streamEvents, events }, 'events were dropped while app was unreachable');
@@ -53,6 +58,14 @@ export class AppChannel {
     this.#buffer = [];
     this.#bytes = 0;
     for (const { note } of queued) this.notify(note);
+    // A socket that is closing has taken the peer away. The next hello says it again.
+    if (this.#peer === peer) {
+      try {
+        peer.notify('runner.turns', turns);
+      } catch (error) {
+        this.#log.debug({ err: error }, 'the connection closed before runner.turns');
+      }
+    }
     for (const wake of [...this.#waiting]) wake();
   }
 

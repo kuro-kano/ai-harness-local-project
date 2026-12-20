@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gt, max, sql } from 'drizzle-orm';
+import { HARNESS_EVENT } from '@harness/shared';
 import type { SessionEventDto, SessionEventsResponse } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { events } from '../db/schema.ts';
@@ -64,6 +65,16 @@ export class SessionEventsService {
   /** Every event of a type, oldest first. */
   ofType(sessionId: string, type: string): SessionEventDto[] {
     return this.#db.select(DTO).from(events).where(and(eq(events.sessionId, sessionId), eq(events.type, type))).orderBy(asc(events.seq)).all();
+  }
+
+  /** Messages that wait for the session's turn, oldest first (`unsent` of HarnessMessageEvent). */
+  unsent(sessionId: string): StoredEvent[] {
+    return this.#db
+      .select({ id: events.id, sessionId: events.sessionId, ...DTO })
+      .from(events)
+      .where(and(eq(events.sessionId, sessionId), eq(events.type, HARNESS_EVENT.message), sql`json_extract(${events.payloadJson}, '$.unsent')`))
+      .orderBy(asc(events.seq))
+      .all();
   }
 
   /** The newest text that the model wrote, or null. One assistant message holds one content block. */

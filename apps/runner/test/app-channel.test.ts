@@ -5,6 +5,7 @@ import { AppChannel } from '../src/app-channel.ts';
 import type { RunnerPeer } from '../src/connection.ts';
 
 const log = pino({ level: 'silent' });
+const NO_TURNS = { inTurn: [], unclear: [] };
 
 function peer(options: { failAfter?: number } = {}) {
   const sent: string[] = [];
@@ -13,8 +14,8 @@ function peer(options: { failAfter?: number } = {}) {
     remote: appApi,
     send: (text) => {
       if (sent.length >= (options.failAfter ?? Infinity)) throw new Error('socket closed');
-      const { method, params } = JSON.parse(text) as { method: string; params: { id: string; message?: { n?: number } } };
-      sent.push(`${method} ${params.message?.n ?? params.id}`);
+      const { method, params } = JSON.parse(text) as { method: string; params: { id: string; message?: { n?: number }; inTurn?: string[] } };
+      sent.push(`${method} ${params.message?.n ?? params.inTurn?.join() ?? params.id}`);
     },
   });
   return { p, sent };
@@ -29,12 +30,14 @@ describe('AppChannel buffer', () => {
     const channel = new AppChannel({ log });
     channel.notify(event(1));
     channel.notify(event(2, 'stream_event'));
+    channel.notify({ method: 'session.turnOver', params: { id: 's2' } });
     channel.notify(ended('s1'));
     expect(channel.unreportedEndedIds).toEqual(['s1']);
     const { p, sent } = peer();
-    channel.attach(p);
+    channel.attach(p, { inTurn: ['s3', 's4'], unclear: [] });
     channel.notify(event(3));
-    expect(sent).toEqual(['session.event 1', 'session.event 2', 'session.ended s1', 'session.event 3']);
+    // Who is in a turn now comes behind everything that happened meanwhile.
+    expect(sent).toEqual(['session.event 1', 'session.event 2', 'session.turnOver s2', 'session.ended s1', 'runner.turns s3,s4', 'session.event 3']);
     expect(channel.unreportedEndedIds).toEqual([]);
   });
 
@@ -42,11 +45,11 @@ describe('AppChannel buffer', () => {
     const channel = new AppChannel({ log });
     [1, 2, 3].forEach((n) => channel.notify(event(n)));
     const first = peer({ failAfter: 1 });
-    channel.attach(first.p);
+    channel.attach(first.p, NO_TURNS);
     channel.notify(event(4));
     const second = peer();
-    channel.attach(second.p);
-    expect([first.sent, second.sent]).toEqual([['session.event 1'], ['session.event 2', 'session.event 3', 'session.event 4']]);
+    channel.attach(second.p, NO_TURNS);
+    expect([first.sent, second.sent]).toEqual([['session.event 1'], ['session.event 2', 'session.event 3', 'session.event 4', 'runner.turns ']]);
   });
 
   it('drops stream_events first when it is full', () => {
@@ -56,8 +59,8 @@ describe('AppChannel buffer', () => {
     channel.notify(event(3, 'stream_event', 1500));
     channel.notify(event(4, 'assistant', 1500));
     const { p, sent } = peer();
-    channel.attach(p);
-    expect(sent).toEqual(['session.event 1', 'session.event 4']);
+    channel.attach(p, NO_TURNS);
+    expect(sent).toEqual(['session.event 1', 'session.event 4', 'runner.turns ']);
   });
 
   it('then drops the oldest events, and never the end of a session', () => {
@@ -66,7 +69,7 @@ describe('AppChannel buffer', () => {
     for (let n = 1; n <= 10; n++) channel.notify(event(n, 'assistant', 1400));
     channel.notify(ended('s1'));
     const { p, sent } = peer();
-    channel.attach(p);
-    expect(sent).toEqual(['session.ended s0', 'session.event 8', 'session.event 9', 'session.event 10', 'session.ended s1']);
+    channel.attach(p, NO_TURNS);
+    expect(sent).toEqual(['session.ended s0', 'session.event 8', 'session.event 9', 'session.event 10', 'session.ended s1', 'runner.turns ']);
   });
 });

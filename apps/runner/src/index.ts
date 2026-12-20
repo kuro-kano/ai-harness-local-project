@@ -79,7 +79,7 @@ const connection = new RunnerConnection({
     workspacesDir: config.workspacesDir,
     sessionsDir: config.claudeConfigDir,
   }),
-  onReady: (peer) => channel.attach(peer),
+  onReady: (peer) => channel.attach(peer, sessions.turns),
   onClosed: () => channel.detach(),
   register: (peer) =>
     registerHandlers(peer, {

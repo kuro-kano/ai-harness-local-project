@@ -11,6 +11,7 @@ import {
   RESUMABLE_STATUSES,
   RPC_ERROR,
   RpcError,
+  SessionError,
   SessionLimit,
   canWrite,
   clipText,
@@ -33,6 +34,7 @@ import type {
   Plan,
   PlanWorker,
   RunnerHello,
+  RunnerTurnsParams,
   SessionAuth,
   SessionConfig,
   SessionConfigSnapshot,
@@ -75,6 +77,8 @@ import type { SdkMessage } from './messages.ts';
 import { Orchestrator } from './orchestrator.ts';
 import type { NewWorker } from './orchestrator.ts';
 import { mainProtocol, workerProtocol } from './protocol.ts';
+import type { Hold } from './queue.ts';
+import { Turns } from './turns.ts';
 import { UsageTracker } from './usage-tracker.ts';
 
 type Row = typeof sessions.$inferSelect;
@@ -112,11 +116,13 @@ type NewSession = {
   autoAccept: boolean;
   /** The block of its role (sessions/protocol.ts). */
   protocol: string;
-  /** The first message, also what Resume sends again when the start fails. */
-  message: HarnessMessage;
+  /** The first message, also what Resume sends again when the start fails. None for a worker, whose brief is in its mailbox. */
+  message: HarnessMessage | null;
   /** In the transaction that stores the session: what it needs to be there first, and what goes with it. */
   before?: () => void;
-  after?: (sessionId: string) => void;
+  after?: (session: Row) => void;
+  /** At the end of it: why the session has to wait, or null. */
+  begins?: (session: Row, hold: Hold | null) => void;
 };
 
 /** A message to send. `synthetic`: a worker wrote it. `taken` runs once the runner has it. */
@@ -128,7 +134,7 @@ type Point = { snapshot: string | null; missing: HarnessSnapshotFailedEvent | nu
 const NO_POINT: Point = { snapshot: null, missing: null };
 
 /** Statuses in which a session may be open in the runner after a reconnect. */
-const EXPECTED: readonly SessionStatus[] = ['running', 'waiting', 'idle', 'limited'];
+const EXPECTED: readonly SessionStatus[] = ['queued', 'running', 'waiting', 'idle', 'limited'];
 /** Statuses in which a session may still ask for something. */
 const WORKING: readonly SessionStatus[] = ['running', 'waiting', 'idle'];
 /** Statuses in which no new turn may start by itself. */
@@ -157,13 +163,15 @@ export type SessionManagerDeps = {
   calls: Calls;
   rules: Pick<PermissionRulesService, 'forAgent'>;
   budget: Pick<BudgetService, 'decide' | 'check' | 'raiseCard'>;
-  health: Pick<HealthService, 'reportSession' | 'reportTools'>;
+  health: Pick<HealthService, 'checkOllama' | 'reportSession' | 'reportTools'>;
   usage: Pick<UsageService, 'record'>;
-  planLimits: Pick<PlanLimitsService, 'record'>;
+  planLimits: Pick<PlanLimitsService, 'holdNewWorkers' | 'record'>;
   restores: Pick<RestoresService, 'since'>;
   mailbox: MailboxService;
   /** How long after a limit's reset a session continues by itself. */
   limitResumeDelayMs?: number;
+  /** How often the queue looks again while something waits. */
+  queueCheckMs?: number;
 };
 
 /**
@@ -173,11 +181,12 @@ export type SessionManagerDeps = {
 export class SessionManager implements SessionTraffic {
   readonly #deps: SessionManagerDeps;
   readonly #live = new Map<string, Live>();
-  /** Written as running, but not yet sent to the runner. */
+  /** Written as running because the queue has let them begin, but not yet sent to the runner. */
   readonly #starting = new Set<string>();
   readonly #queues = new Map<string, Promise<unknown>>();
   /** Sessions that wait for a plan limit to reset. */
   readonly #resumeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #turns: Turns;
   readonly #orchestrator: Orchestrator;
 
   constructor(deps: SessionManagerDeps) {
@@ -185,11 +194,22 @@ export class SessionManager implements SessionTraffic {
     this.#orchestrator = new Orchestrator({
       ...deps,
       startWorker: (worker) => this.#startWorker(worker),
-      deliver: (id) => this.#deliverMail(id),
+      deliver: (id) => this.#deliverWaiting(id),
+      holdOf: (id) => this.#turns.holdOf(id),
+      inTurn: (id) => this.#turns.has(id),
+      isUnclear: (row) => this.#isUnclear(row),
+    });
+    this.#turns = new Turns({
+      ...deps,
+      ollamaAnswers: async () => (await deps.health.checkOllama()).state !== 'error',
+      waitsFor: (worker) => this.#orchestrator.waitsFor(worker),
+      begin: (id) => void this.#begin(id),
+      checkMs: deps.queueCheckMs,
     });
   }
 
   close(): void {
+    this.#turns.close();
     for (const timer of this.#resumeTimers.values()) clearTimeout(timer);
     this.#resumeTimers.clear();
   }
@@ -263,18 +283,18 @@ export class SessionManager implements SessionTraffic {
     write: () => void;
   }): Promise<string> {
     const { plan, write, autoAccept = false, ...session } = start;
-    const { id, begin } = await this.#create({ ...session, autoAccept, role: 'main', key: 'main', parentId: null, protocol: mainProtocol(plan), before: write });
-    await begin();
+    const { id, begun } = await this.#create({ ...session, autoAccept, role: 'main', key: 'main', parentId: null, protocol: mainProtocol(plan), before: write });
+    await begun;
     return id;
   }
 
   /** Starts a worker for main. Main does not wait until it is open: what goes wrong then comes back as a report. */
-  async #startWorker({ main, key, agent, overrides, budgetUsd, autoAccept, brief, write }: NewWorker): Promise<void> {
+  async #startWorker({ main, key, agent, overrides, budgetUsd, autoAccept, brief, before, after }: NewWorker): Promise<void> {
     const { db, mailbox } = this.#deps;
     const { taskId, id: parentId } = main;
     const task = db.select({ title: tasks.title, workspace: workspaces.name }).from(tasks).innerJoin(workspaces, eq(tasks.workspaceId, workspaces.id)).where(eq(tasks.id, taskId)).get();
     if (!task) throw new Error(`task ${taskId} has no workspace`);
-    const { begin } = await this.#create({
+    await this.#create({
       taskId,
       role: 'worker',
       key,
@@ -285,16 +305,19 @@ export class SessionManager implements SessionTraffic {
       budgetUsd,
       autoAccept,
       protocol: workerProtocol({ key, title: task.title }),
-      message: { origin: 'main', type: 'brief', text: brief },
-      before: write,
-      // Delivered: it is in the worker's transcript, and Resume after a failed start sends it from there.
-      after: (id) => mailbox.add({ taskId, from: parentId, to: id, type: 'brief', body: { text: brief } }, true),
+      // It waits for the reports that go with it, also when the worker begins now.
+      message: null,
+      before,
+      after: ({ id }) => mailbox.add({ taskId, from: parentId, to: id, type: 'brief', body: { text: brief } }),
+      begins: after,
     });
-    void begin();
   }
 
-  /** Stores a new session with its first message. `begin` opens it and sends that, and does not throw. */
-  async #create(start: NewSession): Promise<{ id: string; begin: () => Promise<void> }> {
+  /**
+   * Stores a new session with what it begins with. It begins now, or it is `queued` until the write lock is
+   * free. `begun` is for when it has been sent its first message, or could not be, and does not throw.
+   */
+  async #create(start: NewSession): Promise<{ id: string; begun: Promise<void> }> {
     const { db, settings, models, events, hub } = this.#deps;
     const { workspacesDir } = this.#requireRunner();
     const sessionId = newId();
@@ -318,9 +341,10 @@ export class SessionManager implements SessionTraffic {
     const autoAccept = start.autoAccept && provider === 'anthropic';
     const prepared = this.#prepare({ id: sessionId, agent: start.agent.name, provider, sdkSessionId: null, configJson: snapshot, autoAccept });
 
-    const first = db.transaction(() => {
+    const begins = db.transaction(() => {
       start.before?.();
-      db.insert(sessions)
+      const session = db
+        .insert(sessions)
         .values({
           id: sessionId,
           taskId: start.taskId,
@@ -331,40 +355,52 @@ export class SessionManager implements SessionTraffic {
           provider,
           model,
           effort,
-          status: 'running',
+          status: 'queued',
           autoAccept,
           budgetUsd: start.budgetUsd,
           configJson: prepared.snapshot,
         })
-        .run();
-      const stored = events.store(sessionId, HARNESS_EVENT.message, start.message);
+        .returning()
+        .get();
+      if (start.message) events.store(sessionId, HARNESS_EVENT.message, { ...start.message, unsent: true } satisfies HarnessMessage);
       if (autoAccept) events.store(sessionId, HARNESS_EVENT.autoAccept, { enabled: true, refused: null } satisfies HarnessAutoAcceptEvent);
-      start.after?.(sessionId);
-      this.#starting.add(sessionId);
-      return stored;
+      start.after?.(session);
+      const now = this.#turns.begin(sessionId);
+      try {
+        start.begins?.(session, now ? null : this.#turns.holdOf(sessionId));
+      } catch (error) {
+        if (now) this.#turns.giveBack(sessionId);
+        throw error;
+      }
+      return now;
     });
+    const begun = begins ? this.#begin(sessionId) : Promise.resolve();
     hub.broadcast({ type: 'task.updated', taskId: start.taskId });
-
-    const begin = () =>
-      this.#inOrder(sessionId, async () => {
-        try {
-          await this.#start(sessionId, prepared);
-          const { snapshot, missing } = await this.#snapshot(sessionId);
-          for (const part of await this.#compose(sessionId, [{ event: first, synthetic: false }], false, snapshot)) await this.#push(sessionId, part);
-          if (missing) events.add(sessionId, HARNESS_EVENT.snapshotFailed, missing);
-        } catch (error) {
-          // The task exists by now, so it shows the reason and offers Resume.
-          this.#failedOutsideTurn(sessionId, 'start_failed', messageOf(error));
-        } finally {
-          this.#starting.delete(sessionId);
-        }
-      });
-    return { id: sessionId, begin };
+    if (!begins) this.#turns.check();
+    return { id: sessionId, begun };
   }
 
+  /** The queue has given a `queued` session the lock and a slot. Nobody waits for this, so a failure shows on the session. */
+  #begin(id: string): Promise<void> {
+    this.#starting.add(id);
+    this.#deps.status.set(id, 'running');
+    return this.#inOrder(id, async () => {
+      // Stopped meanwhile.
+      if (this.#row(id).status !== 'running') return this.#turns.giveBack(id);
+      await this.#deliver(id, null, { joins: false });
+    })
+      .catch((error: unknown) => {
+        // It waits on, and begins when the runner is back.
+        if (isOffline(error)) this.#deps.status.set(id, 'queued');
+        else this.#failedOutsideTurn(id, 'start_failed', messageOf(error));
+      })
+      .finally(() => this.#starting.delete(id));
+  }
+
+  /** Answers once the session has the message, or once it waits in the queue with it. */
   async send(sessionId: string, text: string): Promise<void> {
     this.#row(sessionId);
-    await this.#inOrder(sessionId, () => this.#deliver(sessionId, { text, origin: 'user' }));
+    await this.#inOrder(sessionId, () => this.#say(sessionId, { text, origin: 'user' }));
   }
 
   history(sessionId: string, after: number): SessionEventsResponse {
@@ -389,7 +425,8 @@ export class SessionManager implements SessionTraffic {
       if (!RESUMABLE_STATUSES.includes(row.status) || this.#deps.calls.hasPending(sessionId)) {
         throw new HttpError(409, 'nothing_to_resume', `The session is ${row.status}, so there is nothing to resume.`);
       }
-      await this.#deliver(sessionId, row.sdkSessionId ? { text: this.#resumeText(sessionId), origin: 'harness' } : 'again');
+      // It has not read its first message yet: that goes out again.
+      await this.#say(sessionId, row.sdkSessionId ? { text: this.#resumeText(sessionId), origin: 'harness' } : null);
     });
   }
 
@@ -397,8 +434,9 @@ export class SessionManager implements SessionTraffic {
   async interrupt(sessionId: string): Promise<void> {
     this.#row(sessionId);
     await this.#inOrder(sessionId, async () => {
-      const { status } = this.#row(sessionId);
-      if (!ACTIVE_STATUSES.includes(status)) throw new HttpError(409, 'session_not_running', `The session is ${status}, so there is nothing to stop.`);
+      const row = this.#row(sessionId);
+      const { status } = row;
+      if (!ACTIVE_STATUSES.includes(status) && !this.#isUnclear(row)) throw new HttpError(409, 'session_not_running', `The session is ${status}, so there is nothing to stop.`);
       await this.#halt(sessionId);
     });
   }
@@ -431,7 +469,8 @@ export class SessionManager implements SessionTraffic {
     await Promise.all(
       this.#sessionsOf(taskId).map(({ id }) =>
         this.#inOrder(id, async () => {
-          if (ACTIVE_STATUSES.includes(this.#row(id).status)) await this.#halt(id);
+          const row = this.#row(id);
+          if (ACTIVE_STATUSES.includes(row.status) || this.#isUnclear(row)) await this.#halt(id);
         }),
       ),
     );
@@ -450,7 +489,7 @@ export class SessionManager implements SessionTraffic {
     this.#deps.status.setTask(taskId, 'done');
     for (const { id } of rows) {
       this.#deps.status.set(id, 'done');
-      if (this.#live.has(id)) this.#closeUnless(id, (status) => status !== 'done');
+      if (this.#live.has(id)) this.#closeUnless(id, ({ status }) => status !== 'done');
     }
   }
 
@@ -473,7 +512,7 @@ export class SessionManager implements SessionTraffic {
           return;
         }
         if (!this.#deps.runner.hello) throw offline(409);
-        await this.#deliver(card.sessionId, { text: BUDGET_RAISED_MESSAGE, origin: 'harness' }, () => budget.decide(current, decision));
+        await this.#say(card.sessionId, { text: BUDGET_RAISED_MESSAGE, origin: 'harness' }, () => budget.decide(current, decision));
         if (current.request.exceeded.some((cap) => cap.scope === 'task')) this.#taskBudgetRaised(current.taskId, card.sessionId);
       });
       return;
@@ -498,21 +537,19 @@ export class SessionManager implements SessionTraffic {
         if (!approvals.pendingForSession(sessionId).some((c) => c.id === id)) return;
         const exceeded = budget.check(sessionId);
         if (exceeded.length > 0) budget.raiseCard(sessionId, exceeded);
-        else await this.#deliver(sessionId, { text: BUDGET_RAISED_MESSAGE, origin: 'harness' });
+        else await this.#say(sessionId, { text: BUDGET_RAISED_MESSAGE, origin: 'harness' });
       }).catch((error: unknown) => log.warn({ err: error, session: sessionId }, 'could not continue after the budget was raised'));
     }
   }
 
   /** The sessions that may be changing files in a workspace now, also those of other tasks. */
   writersIn(workspaceId: string): Row[] {
-    return this.#deps.db
-      .select()
-      .from(sessions)
-      .innerJoin(tasks, eq(sessions.taskId, tasks.id))
-      .where(and(eq(tasks.workspaceId, workspaceId), inArray(sessions.status, ['running', 'waiting'])))
-      .all()
-      .map((row) => row.sessions)
-      .filter((row) => row.configJson !== null && canWrite(row.configJson.tools) && this.#inTurn(row));
+    return this.#turns.writersIn(workspaceId);
+  }
+
+  /** Holds the write lock of a workspace for a restore. Null when a session has it, or when the runner has not said yet. */
+  restore<T>(workspaceId: string, run: () => Promise<T>): Promise<T> | null {
+    return this.#turns.restore(workspaceId, run);
   }
 
   // --- what the runner reports ----------------------------------------------
@@ -520,6 +557,7 @@ export class SessionManager implements SessionTraffic {
   hello(hello: RunnerHello): void {
     const { db, status, approvals, calls } = this.#deps;
     calls.connectionLost();
+    this.#turns.connected();
     const before = new Map(this.#live);
     this.#live.clear();
     const listed = new Set(hello.liveSessionIds);
@@ -534,7 +572,7 @@ export class SessionManager implements SessionTraffic {
         this.#live.set(id, live);
       }
       // Stopped while the runner was away, or of another database.
-      if (!row || !EXPECTED.includes(row.status)) this.#closeUnless(id, (now) => EXPECTED.includes(now));
+      if (!row || !this.#isExpected(row)) this.#closeUnless(id, (now) => this.#isExpected(now));
     }
     // Their processes are gone: nothing may use their gateway tokens any more.
     const gone = db
@@ -553,8 +591,39 @@ export class SessionManager implements SessionTraffic {
       approvals.expirePending(id, ['budget']);
       status.set(id, 'interrupted');
     }
+    // Its process was what the user had to stop.
+    for (const row of db.select().from(sessions).where(eq(sessions.status, 'error')).all()) if (!listed.has(row.id) && this.#isUnclear(row)) status.set(row.id, 'interrupted');
     for (const { id } of db.select({ id: sessions.id }).from(sessions).where(eq(sessions.status, 'limited')).all()) this.#armResume(id);
+  }
+
+  /** After `hello` and what the runner had kept for app: which of its sessions are in a turn (DESIGN.md "หลัง restart หรือล่ม"). */
+  turns({ inTurn, unclear }: RunnerTurnsParams): void {
+    this.#turns.ready(inTurn);
+    const open = this.#deps.db.select().from(sessions).where(inArray(sessions.status, ['queued', 'running', 'waiting', 'error'])).all();
+    for (const row of open) {
+      if (this.#turns.has(row.id)) this.#goesOn(row);
+      // App missed the end of their turn.
+      else if (this.#live.has(row.id)) this.#settle(row);
+    }
+    for (const id of unclear) this.turnUnclear(id);
     this.#orchestrator.hello();
+    this.#turns.check();
+  }
+
+  /** Claude Code is done with everything that the session was sent. */
+  turnOver(id: string): void {
+    if (this.#turns.over(id)) this.#afterTurn(id);
+  }
+
+  /**
+   * Claude Code does not say how the turn ended (DESIGN.md "Write lock"). The lock stays where it is, and
+   * the session shows an error, so that the user knows and can stop it: that closes the process.
+   */
+  turnUnclear(id: string): void {
+    const row = this.#deps.db.select().from(sessions).where(eq(sessions.id, id)).get();
+    if (!row || !this.#turns.has(id) || this.#isUnclear(row)) return;
+    this.#deps.calls.expire(id);
+    this.#fail(id, 'turn_unclear', 'Claude Code has not said that its last turn is over. The session keeps the write lock of its workspace until it is stopped.');
   }
 
   event(id: string, raw: unknown): void {
@@ -571,12 +640,8 @@ export class SessionManager implements SessionTraffic {
     }
     // Progress for a spinner, several a second while the model thinks: nothing reads it.
     if (message.type === 'system' && message.subtype === 'thinking_tokens') return;
-    // Whether Claude Code is at work, also not for the transcript. `idle` comes once no message is left
-    // in line. It can be the one of the turn before: then the next message has made the session `running`.
-    if (message.type === 'system' && message.subtype === 'session_state_changed') {
-      if (message.state === 'idle') this.#orchestrator.turnOver(id);
-      return;
-    }
+    // Whether Claude Code is at work, also not for the transcript. The runner works out the end of the turn from it.
+    if (message.type === 'system' && message.subtype === 'session_state_changed') return;
     this.#deps.events.add(id, message.type, storedMessage(message));
     if (message.type === 'system' && typeof message.permissionMode === 'string') this.#modeReported(id, live, message.permissionMode);
     if (message.type === 'system' && message.subtype === 'init') this.#turnStarted(id, live, message);
@@ -588,19 +653,28 @@ export class SessionManager implements SessionTraffic {
 
   ended({ id, reason, error }: SessionEndedParams): void {
     // Not open as far as app knows: a process app has already replaced, whose token is not this one's.
-    if (!this.#live.delete(id)) return;
+    if (this.#live.delete(id)) this.#processEnded(id, reason, error);
+    // Nothing more comes from it.
+    if (this.#turns.over(id)) {
+      this.#orchestrator.turnOver(id);
+      this.#turns.check();
+    }
+  }
+
+  #processEnded(id: string, reason: SessionEndedParams['reason'], error: string | null): void {
     this.#clearToken(id);
     const { calls, status } = this.#deps;
     calls.expire(id);
     calls.forgetAnswers(id);
-    if (this.#inTurn(this.#row(id))) {
+    const row = this.#row(id);
+    // Nothing is lost: `#send` opens it again, because it has not sent anything yet.
+    if (this.#starting.has(id)) return;
+    if (this.#inTurn(row) || this.#isUnclear(row)) {
       if (reason === 'closed') status.set(id, 'interrupted');
       // The runner's timer only runs between turns, so the result was lost on the way.
       else if (reason === 'idle_timeout') status.set(id, 'idle');
       else this.#fail(id, 'session_crashed', error ?? 'Claude Code ended in the middle of a turn.');
     }
-    // No `idle` comes from it any more.
-    this.#orchestrator.turnOver(id);
   }
 
   permissionRequest(params: PermissionRequestParams): Promise<PermissionResult> {
@@ -617,14 +691,18 @@ export class SessionManager implements SessionTraffic {
     if (this.#deps.calls.expire(id, toolUseId) > 0) this.#afterCard(id);
   }
 
-  harnessCall(params: HarnessCallParams): Promise<HarnessCallResult> {
-    return this.#orchestrator.call(params);
+  async harnessCall(params: HarnessCallParams): Promise<HarnessCallResult> {
+    const answer = await this.#orchestrator.call(params);
+    // A report may be what another worker waits for.
+    this.#turns.check();
+    return answer;
   }
 
   // --- turns ----------------------------------------------------------------
 
   /** Claude Code sends system/init at the start of every turn. */
   #turnStarted(id: string, live: Live, message: SdkMessage): void {
+    this.#turns.began(id);
     live.authFailed = false;
     live.halted = false;
     const row = this.#row(id);
@@ -633,8 +711,36 @@ export class SessionManager implements SessionTraffic {
     }
     this.#checkTools(row, live, message);
     // A message that was queued at a stop still gets its turn. Stop means stop.
-    if (STOPPED.includes(row.status)) this.#closeUnless(id, (now) => !STOPPED.includes(now));
+    if (STOPPED.includes(row.status)) this.#closeUnless(id, (now) => !STOPPED.includes(now.status));
+    else if (row.status === 'queued') this.#goesOn(row);
     else if (row.status === 'idle' || row.status === 'error') this.#deps.status.set(id, 'running');
+  }
+
+  /**
+   * It is in the queue because its last turn was not over, and that turn goes on with a message which was
+   * in line already. So it is at work, and what it waits with joins the turn.
+   */
+  #goesOn({ id, status }: Row): void {
+    if (status !== 'queued') return;
+    this.#deps.status.set(id, 'running');
+    this.#deliverWaiting(id);
+  }
+
+  /** The runner has said that the turn is over. */
+  #afterTurn(id: string): void {
+    const row = this.#deps.db.select().from(sessions).where(eq(sessions.id, id)).get();
+    if (row) this.#settle(row);
+    this.#orchestrator.turnOver(id);
+    this.#turns.check();
+  }
+
+  /** A session that is not in a turn is not at work, also when the result was lost on the way. An end that comes late after all clears the error. */
+  #settle(row: Row): void {
+    if (!this.#inTurn(row) && !this.#isUnclear(row)) return;
+    const { calls, status } = this.#deps;
+    calls.expire(row.id);
+    calls.forgetAnswers(row.id);
+    status.set(row.id, 'idle');
   }
 
   /** Claude Code should offer only what app listed. If it ever offers more, the user has to know. */
@@ -773,14 +879,23 @@ export class SessionManager implements SessionTraffic {
       if (row.status !== 'limited' || !settings.get('limits.auto_resume') || !runner.hello) return;
       // Resuming it now would spend API credit, which is for the user to decide.
       if (sessionAuth(row.model, settings.get('claude.auth_mode')) !== 'plan') return;
-      await this.#deliver(id, { text: LIMIT_RESET_MESSAGE, origin: 'harness' });
+      await this.#say(id, { text: LIMIT_RESET_MESSAGE, origin: 'harness' });
     }).catch((error: unknown) => {
       // Nobody is watching, so the session shows why it did not continue. Without a runner it tries again at the next hello.
       if (this.#deps.runner.hello) this.#failedOutsideTurn(id, 'start_failed', messageOf(error));
     });
   }
 
-  /** Working, or waiting for an answer inside a turn. A budget card waits between turns. */
+  /** `error` because of `turnUnclear`: the turn may still run, and only the user ends it. */
+  #isUnclear({ id, status }: Pick<Row, 'id' | 'status'>): boolean {
+    return status === 'error' && SessionError.safeParse(this.#deps.events.last(id, HARNESS_EVENT.error)?.payload).data?.code === 'turn_unclear';
+  }
+
+  #isExpected(row: Row): boolean {
+    return EXPECTED.includes(row.status) || this.#isUnclear(row);
+  }
+
+  /** By its status: working, or waiting for an answer inside a turn. A budget card waits between turns. Whether the turn is over is for `#turns`. */
   #inTurn({ id, status }: Pick<Row, 'id' | 'status'>): boolean {
     if (status === 'running') return true;
     return status === 'waiting' && !this.#deps.approvals.pendingForSession(id).some((c) => c.kind === 'budget');
@@ -806,23 +921,57 @@ export class SessionManager implements SessionTraffic {
   // --- the runner -----------------------------------------------------------
 
   /**
-   * Sends a message, and opens the session first when it is closed or was opened under another
-   * auth mode. Until the session is open nothing changes, so a failure leaves it as it was.
-   * `message` is 'again' when the session has not read its first message yet, and null when only its
-   * mail is to go out. What waits in its mailbox goes first, whatever the message is. `beforeSend` runs
-   * once the session is open, and by default closes an old budget card: the gateway checks again.
-   * The status says that the session is at work before the snapshot, so nothing is restored meanwhile.
+   * Gives a session a message, with whatever waits for it already; null when that is all. It joins a turn
+   * that runs. Else it begins one when nothing is in the way, or stores the message and waits in the queue.
+   * `beforeSend` runs once it is certain that the message goes out, and by default closes an old budget
+   * card: the gateway checks again.
    */
-  async #deliver(
-    id: string,
-    message: HarnessMessage | 'again' | null,
-    beforeSend: () => void = () => void this.#deps.approvals.expirePending(id, ['budget']),
-  ): Promise<void> {
+  async #say(id: string, message: HarnessMessage | null, beforeSend: () => void = () => void this.#deps.approvals.expirePending(id, ['budget'])): Promise<void> {
+    const { events, status } = this.#deps;
+    this.#requireRunner();
+    const row = this.#row(id);
+    if (this.#isUnclear(row)) throw new HttpError(409, 'turn_unclear', 'Claude Code has not said that the last turn is over. Stop the session first.');
+    // Its turn has come: `#begin` is next in line and sends whatever waits by then.
+    const starting = this.#starting.has(id);
+    if (!starting) {
+      // Claude Code may still be ending a turn that was stopped. The next one has to wait for that, or it would have no snapshot.
+      const joins = this.#turns.has(id) && this.#inTurn(row);
+      if (joins || (row.status !== 'queued' && this.#turns.begin(id))) return this.#deliver(id, message, { joins, beforeSend });
+    }
+
+    this.#requireAuth(row.provider);
+    beforeSend();
+    if (message) events.add(id, HARNESS_EVENT.message, { ...message, unsent: true } satisfies HarnessMessage);
+    if (starting) return;
+    status.set(id, 'queued');
+    this.#turns.check();
+  }
+
+  /**
+   * Sends everything that waits for a session, and opens it first when it is closed or was opened under
+   * another auth mode. Until it is open nothing changes, so a failure leaves it as it was. A turn that
+   * begins here has the lock already: then come the snapshot and the messages, in this order.
+   */
+  async #deliver(id: string, message: HarnessMessage | null, { joins, beforeSend = () => {} }: { joins: boolean; beforeSend?: () => void }): Promise<void> {
+    const sending = this.#turns.sending(id, joins);
+    try {
+      await this.#send(id, message, { joins, beforeSend, sent: sending.sent });
+    } finally {
+      if (sending.done()) this.#afterTurn(id);
+    }
+  }
+
+  async #send(id: string, message: HarnessMessage | null, { joins, beforeSend, sent: taken }: { joins: boolean; beforeSend: () => void; sent: () => void }): Promise<void> {
     const { approvals, calls, events, status } = this.#deps;
     this.#requireRunner();
     const row = this.#row(id);
     const mail = this.#orchestrator.mailFor(id);
-    if (!mail && message === null) return;
+    const waited = events.unsent(id);
+    if (!mail && message === null && waited.length === 0 && row.sdkSessionId !== null) {
+      // What it waited for has gone out already.
+      if (this.#inTurn(row) && !joins) status.set(id, 'idle');
+      return;
+    }
     const unsent = new Set<StoredEvent>();
     const outgoing = (said: HarnessMessage, delivered?: () => void): Outgoing => {
       const event = events.store(id, HARNESS_EVENT.message, said);
@@ -834,14 +983,17 @@ export class SessionManager implements SessionTraffic {
       };
       return { event, synthetic: said.origin === 'worker', taken };
     };
-    const out = [...(mail ? [outgoing(mail.message, mail.taken)] : []), ...(message !== null && message !== 'again' ? [outgoing(message)] : [])];
+    // The user has seen these already.
+    const fromQueue = waited.map((event): Outgoing => ({ event, synthetic: false, taken: () => events.amend(id, event.seq, sentOnce(event.payload)) }));
+    const out = [...fromQueue, ...(mail ? [outgoing(mail.message, mail.taken)] : []), ...(message !== null ? [outgoing(message)] : [])];
     try {
       const live = this.#live.get(id);
-      if (!live || this.#mustReopen(row, live)) await this.#open(id);
+      const opens = !live || this.#mustReopen(row, live);
+      if (opens) await this.#open(id);
       // Nothing of the conversation exists before the first init, so it starts from the beginning.
-      const begun = row.sdkSessionId !== null || (live !== undefined && this.#inTurn(row));
+      const begun = row.sdkSessionId !== null || (live !== undefined && joins);
       // A message during a turn joins it, and the snapshot from its start still holds.
-      const turnBegins = !this.#inTurn(this.#row(id));
+      const turnBegins = !joins || opens;
       beforeSend();
       const before = this.#row(id).status;
       const working = () => status.set(id, calls.hasPending(id) ? 'waiting' : 'running');
@@ -858,6 +1010,7 @@ export class SessionManager implements SessionTraffic {
             working();
             await this.#push(id, part);
           });
+          taken();
           sent = true;
         }
         if (missing) events.add(id, HARNESS_EVENT.snapshotFailed, missing);
@@ -918,14 +1071,18 @@ export class SessionManager implements SessionTraffic {
   }
 
   /**
-   * Sends what waits in the mailbox of a session, and wakes it for that. Nobody waits for this, so a
-   * failure shows on the session. Without a runner the mail goes out at the next hello.
+   * Sends what waits for a session, above all its mail, and wakes it for that. Nobody waits for this, so a
+   * failure shows on the session. Without a runner it goes out at the next hello.
    */
-  #deliverMail(id: string): void {
+  #deliverWaiting(id: string): void {
     this.#inOrder(id, async () => {
-      if (this.#deps.runner.hello && !this.#orchestrator.holdsMail(this.#row(id))) await this.#deliver(id, null);
+      const row = this.#row(id);
+      // One in the queue gets it when it begins.
+      if (!this.#deps.runner.hello || row.status === 'queued' || this.#orchestrator.holdsMail(row)) return;
+      if (!this.#orchestrator.mailFor(id) && this.#deps.events.unsent(id).length === 0) return;
+      await this.#say(id, null);
     }).catch((error: unknown) => {
-      if (error instanceof HttpError && error.code === 'runner_offline') return;
+      if (isOffline(error)) return;
       this.#failedOutsideTurn(id, 'start_failed', messageOf(error));
     });
   }
@@ -953,9 +1110,10 @@ export class SessionManager implements SessionTraffic {
   /** A turn that runs on the plan may finish there; one on the gateway is refused from now on. */
   #mustReopen(row: Row, live: Live): boolean {
     const wanted = sessionAuth(row.model, this.#deps.settings.get('claude.auth_mode'));
-    if (wanted !== live.auth) return !(live.auth === 'plan' && this.#inTurn(row));
+    const inTurn = !this.#starting.has(row.id) && this.#inTurn(row);
+    if (wanted !== live.auth) return !(live.auth === 'plan' && inTurn);
     // This process has reported the extra usage and would not do it again.
-    return live.limit?.extraUsage === true && !this.#inTurn(row);
+    return live.limit?.extraUsage === true && !inTurn;
   }
 
   async #open(id: string): Promise<void> {
@@ -1025,10 +1183,13 @@ export class SessionManager implements SessionTraffic {
     this.#deps.hub.broadcast({ type: 'session.updated', taskId, sessionId: id });
   }
 
+  /** The lock and the slot are free once Claude Code has ended the turn, which the runner tells. */
   async #halt(id: string): Promise<void> {
     const { approvals, calls, runner, status } = this.#deps;
+    // An interrupt is no use to a turn without an end. With the process the turn is gone.
+    const unclear = this.#isUnclear(this.#row(id));
     // Sent before the waiting calls are answered, so that the agent does not act on those answers.
-    const interrupted = this.#live.has(id) ? runner.request('session.interrupt', { id }) : Promise.resolve();
+    const interrupted = !this.#live.has(id) ? Promise.resolve() : unclear ? this.#close(id) : runner.request('session.interrupt', { id });
     interrupted.catch(() => {});
     approvals.expirePending(id, ['budget']);
     status.set(id, 'interrupted');
@@ -1057,10 +1218,10 @@ export class SessionManager implements SessionTraffic {
   }
 
   /** Closes a session in the background, unless its status has changed by the time it is its turn. */
-  #closeUnless(id: string, keep: (status: SessionStatus) => boolean): void {
+  #closeUnless(id: string, keep: (row: Row) => boolean): void {
     this.#inOrder(id, async () => {
       const row = this.#deps.db.select().from(sessions).where(eq(sessions.id, id)).get();
-      if (!row || !keep(row.status)) await this.#close(id);
+      if (!row || !keep(row)) await this.#close(id);
     }).catch((error: unknown) => this.#deps.log.warn({ err: error, session: id }, 'could not close the session'));
   }
 
@@ -1129,6 +1290,12 @@ export class SessionManager implements SessionTraffic {
 const modeFits = (autoAccept: boolean, mode: string) => (autoAccept ? mode === 'auto' || mode === 'plan' : mode !== 'auto');
 const isRpcError = (error: unknown, code: number) => error instanceof RpcError && error.code === code;
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const isOffline = (error: unknown) => isRpcError(error, RPC_ERROR.NOT_CONNECTED) || (error instanceof HttpError && error.code === 'runner_offline');
+/** A message that waited, as it is stored once the session has it. */
+const sentOnce = (payload: unknown) => {
+  const { unsent: _unsent, ...message } = HarnessMessageEvent.parse(payload);
+  return message;
+};
 const offline = (status: 409 | 503) => new HttpError(status, 'runner_offline', 'The runner is not connected.');
 
 function toHttpError(error: unknown): unknown {

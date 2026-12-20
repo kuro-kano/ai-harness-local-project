@@ -1,4 +1,4 @@
-import type { CanUseTool, Options, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { CanUseTool, Options, PermissionResult, PermissionUpdate, Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Logger } from 'pino';
 import { HARNESS_SERVER, RPC_ERROR, RpcError } from '@harness/shared';
 import type { SessionConfig, SessionEndReason, SessionPermissionMode } from '@harness/shared';
@@ -6,6 +6,7 @@ import type { AppChannel } from './app-channel.ts';
 import { AsyncQueue } from './async-queue.ts';
 import { harnessTools } from './harness-tools.ts';
 import { assertModeFits, buildQueryOptions } from './query-options.ts';
+import { TurnTracker, isLifecycle } from './turn-tracker.ts';
 import { assertWorkspaceDir } from './workspace.ts';
 
 export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => Query;
@@ -24,6 +25,8 @@ export type SessionServiceDeps = {
   log: Logger;
   /** How long Claude Code may take to exit after its input closed. */
   exitGraceMs?: number;
+  /** How long Claude Code may take to say that a turn is over, once it should be. */
+  endDueMs?: number;
 };
 
 type LiveSession = {
@@ -32,6 +35,7 @@ type LiveSession = {
   idleTimeoutMs: number;
   input: AsyncQueue<SDKUserMessage>;
   query: Query;
+  turn: TurnTracker;
   /** Aborted when the session ends, so no approval outlives its process. */
   ended: AbortController;
   idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -57,6 +61,12 @@ export class SessionService {
 
   get liveIds(): string[] {
     return [...this.#sessions.keys()];
+  }
+
+  /** For app, which gives the write lock and the slots by it (DESIGN.md "Worker, คิว และ write lock"). */
+  get turns(): { inTurn: string[]; unclear: string[] } {
+    const sessions = [...this.#sessions.values()];
+    return { inTurn: sessions.filter((s) => s.turn.inTurn).map((s) => s.id), unclear: sessions.filter((s) => s.turn.unclear).map((s) => s.id) };
   }
 
   /** Opens a session. It waits for its first message, which app sends with session.send. */
@@ -118,6 +128,19 @@ export class SessionService {
       idleTimeoutMs: config.idleTimeoutMs,
       input,
       query,
+      turn: new TurnTracker(
+        {
+          over: () => {
+            channel.notify({ method: 'session.turnOver', params: { id } });
+            if (!session.closing) this.#armIdleTimer(session);
+          },
+          unclear: (unfinished) => {
+            log.warn({ session: id, unfinished }, 'Claude Code has not said that the turn is over');
+            channel.notify({ method: 'session.turnUnclear', params: { id } });
+          },
+        },
+        this.#deps.endDueMs,
+      ),
       ended,
       idleTimer: undefined,
       killTimer: undefined,
@@ -136,11 +159,13 @@ export class SessionService {
   send(id: string, text: string, synthetic = false): void {
     const session = this.#live(id);
     clearTimeout(session.idleTimer);
-    session.input.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, ...(synthetic && { isSynthetic: true }) });
+    session.input.push({ type: 'user', uuid: session.turn.sent(), message: { role: 'user', content: text }, parent_tool_use_id: null, ...(synthetic && { isSynthetic: true }) });
   }
 
   async interrupt(id: string): Promise<void> {
-    await this.#live(id).query.interrupt();
+    const session = this.#live(id);
+    await session.query.interrupt();
+    session.turn.interrupted();
   }
 
   /**
@@ -185,14 +210,11 @@ export class SessionService {
     let failure: string | null = null;
     try {
       for await (const message of session.query) {
-        channel.notify({ method: 'session.event', params: { id: session.id, message } });
-        if (message.type === 'result') {
-          session.resultSubtype = message.subtype;
-          if (!session.closing) this.#armIdleTimer(session);
-        } else if (isTurnActivity(message)) {
-          // A queued message started another turn, which ends with its own result.
-          clearTimeout(session.idleTimer);
-        }
+        if (!isLifecycle(message)) channel.notify({ method: 'session.event', params: { id: session.id, message } });
+        if (message.type === 'result') session.resultSubtype = message.subtype;
+        // After the event, so that app has read the whole turn when it hears that it is over.
+        session.turn.read(message);
+        if (session.turn.inTurn) clearTimeout(session.idleTimer);
       }
     } catch (error) {
       // Killing the process can surface as an error; that is what the runner asked for.
@@ -200,6 +222,7 @@ export class SessionService {
     }
     clearTimeout(session.idleTimer);
     clearTimeout(session.killTimer);
+    session.turn.end();
     session.input.end();
     session.ended.abort();
     // Let cancelled approvals reach app before session.ended.
@@ -210,6 +233,7 @@ export class SessionService {
     log[failure === null ? 'info' : 'warn']({ session: session.id, reason, error: failure }, 'session ended');
   }
 
+  /** Between turns only. A turn without an end is the user's to stop (session.turnUnclear). */
   #armIdleTimer(session: LiveSession): void {
     clearTimeout(session.idleTimer);
     session.idleTimer = setTimeout(() => {
@@ -231,15 +255,6 @@ export class SessionService {
 function withStderr(message: string, tail: string): string {
   const exited = /^Claude Code process (exited|terminated)/.test(message) && !message.includes('stderr: ');
   return exited && tail ? `${message}. stderr: ${tail}` : message;
-}
-
-function isTurnActivity(message: SDKMessage): boolean {
-  return (
-    message.type === 'assistant' ||
-    message.type === 'user' ||
-    message.type === 'stream_event' ||
-    (message.type === 'system' && message.subtype === 'init')
-  );
 }
 
 type AppAnswer = Awaited<ReturnType<AppChannel['requestPermission']>>;

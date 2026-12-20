@@ -353,6 +353,8 @@ const MessageBody = z.object({
   restored: RestoreNotice.optional(),
   /** The snapshot of the workspace that its turn began with. None for a message that joined a turn, or of a session that cannot write. */
   snapshot: SnapshotId.optional(),
+  /** The session has not been sent it yet: it waits in the queue, or for the next turn. */
+  unsent: z.literal(true).optional(),
 });
 /**
  * `plan`: the approved prompt of plan v`planVersion`, main's first message. `main`: what main said to
@@ -401,6 +403,8 @@ export const SessionErrorCode = z.enum([
   'execution_error',
   /** Claude Code ended in the middle of a turn. */
   'session_crashed',
+  /** Claude Code never said that the turn is over. The session keeps its write lock until the user stops it. */
+  'turn_unclear',
 ]);
 export type SessionErrorCode = z.infer<typeof SessionErrorCode>;
 export const SessionError = z.object({ code: SessionErrorCode, message: z.string() });

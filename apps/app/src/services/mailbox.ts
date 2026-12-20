@@ -58,6 +58,24 @@ export class MailboxService {
     return row ? toMail(row) : null;
   }
 
+  /** The last report of a worker, its own or the one that app wrote for it. */
+  lastReport(worker: string): Extract<MailRow, { type: 'report' }> | null {
+    const row = this.#db
+      .select()
+      .from(mailbox)
+      .where(and(eq(mailbox.fromSession, worker), eq(mailbox.type, 'report')))
+      .orderBy(desc(mailbox.id))
+      .limit(1)
+      .get();
+    return row ? (toMail(row) as Extract<MailRow, { type: 'report' }>) : null;
+  }
+
+  /** What main gave a worker to start with, oldest first. More than one: main has started it again. */
+  briefs(worker: string): (MailRow & { body: { text: string } })[] {
+    const rows = this.#db.select().from(mailbox).where(and(eq(mailbox.toSession, worker), eq(mailbox.type, 'brief'))).orderBy(asc(mailbox.id)).all();
+    return rows.map((row) => toMail(row) as MailRow & { body: { text: string } });
+  }
+
   /** Whether app has reminded a worker since that row. */
   reminded(worker: string, since: MailRow): boolean {
     const row = this.#db

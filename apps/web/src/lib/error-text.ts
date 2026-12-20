@@ -14,6 +14,7 @@ const TEXT: Record<string, string> = {
   budget_add_not_allowed: 'เพิ่ม budget ต่อวันได้ใน Settings เท่านั้น',
   nothing_to_resume: 'session นี้ไม่มีอะไรให้ทำต่อ',
   session_not_running: 'session นี้หยุดอยู่แล้ว',
+  turn_unclear: 'session นี้ยังไม่บอกว่าจบ turn ก่อนแล้ว กดหยุดก่อน แล้วส่งใหม่',
   task_active: 'หยุดงานก่อนแล้วจึงปิดงานได้',
   task_planning: 'งานยังอยู่ระหว่างวางแผน ยกเลิกหรือยืนยันแผนก่อน',
   task_cancelled: 'งานนี้ยกเลิกแล้ว ปิดงานไม่ได้',
@@ -49,6 +50,7 @@ export const SESSION_ERROR_TEXT: Record<SessionErrorCode, { title: string; help:
   api_error: { title: 'หยุดเพราะ API ตอบ error', help: 'งานที่ทำแล้วยังอยู่ครบ รอสักครู่แล้วลองต่อ' },
   execution_error: { title: 'หยุดเพราะเกิดข้อผิดพลาด', help: 'turn นี้จบไม่สำเร็จ งานที่ทำแล้วยังอยู่ครบ' },
   session_crashed: { title: 'หยุดกลางทาง', help: 'Claude Code ปิดตัวกลาง turn ลองต่อเพื่อเริ่มใหม่จาก transcript' },
+  turn_unclear: { title: 'ไม่รู้ว่า turn จบหรือยัง', help: 'Claude Code ไม่บอกว่าจบ turn แล้ว session นี้จึงยังกันไม่ให้ session อื่นแก้ไฟล์ใน workspace กดหยุดเพื่อปล่อย แล้วค่อยลองต่อ' },
 };
 
 /**

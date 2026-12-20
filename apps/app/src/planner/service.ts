@@ -48,7 +48,7 @@ import type { EventsHub } from '../services/events-hub.ts';
 import type { HealthService } from '../services/health.ts';
 import type { ModelsService } from '../services/models.ts';
 import type { PlanLimitsService } from '../services/plan-limits.ts';
-import type { RunnerHub, SessionTraffic } from '../services/runner-hub.ts';
+import type { RunnerHub } from '../services/runner-hub.ts';
 import type { SettingsService } from '../services/settings.ts';
 import type { TasksService } from '../services/tasks.ts';
 import type { UsageService } from '../services/usage.ts';
@@ -60,6 +60,7 @@ import type { SdkMessage } from '../sessions/messages.ts';
 import { UsageTracker } from '../sessions/usage-tracker.ts';
 import { buildPlannerInput, buildRedraftMessage, buildReplayMessage, buildRetryMessage, buildRevisionMessage, isRetryMessage } from './input.ts';
 import type { PlannerTurn } from './input.ts';
+import type { PlannerTraffic } from './traffic.ts';
 
 /** Runner session ids of Planners: `planner-<task id>` (DESIGN.md "Planner"). */
 export const PLANNER_ID_PREFIX = 'planner-';
@@ -133,7 +134,7 @@ export type PlannerServiceDeps = {
  * plan that does not pass back once, and keeps its conversation in planner_turns so that it can be
  * replayed when the SDK session cannot be resumed.
  */
-export class PlannerService implements Omit<SessionTraffic, 'harnessCall'> {
+export class PlannerService implements PlannerTraffic {
   readonly #deps: PlannerServiceDeps;
   readonly #live = new Map<string, Live>();
   /** Drafts written as `drafting` whose message is not with the runner yet. */

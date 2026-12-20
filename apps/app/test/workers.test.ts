@@ -1,5 +1,3 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RPC_ERROR, RpcError } from '@harness/shared';
@@ -7,7 +5,7 @@ import type { PlanWorker } from '@harness/shared';
 import { approvals, events, harnessCalls, mailbox, plans, sessions, tasks, workspaces } from '../src/db/schema.ts';
 import { newId } from '../src/ids.ts';
 import { REPORT_REMINDER } from '../src/sessions/protocol.ts';
-import { browser, connectRunner, insertUsage, login, startHarness, waitUntil } from './helpers.ts';
+import { IDLE, addReader, browser, connectRunner, insertUsage, login, startHarness, tell, waitUntil } from './helpers.ts';
 import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
 
 /** Main and its workers with a fake runner (DESIGN.md "Worker, คิว และ write lock"): the harness tools, the mailbox and the fallbacks. */
@@ -19,6 +17,7 @@ afterEach(() => h.dispose());
 
 async function boot(options: FakeRunnerOptions = {}, root?: string) {
   h = await startHarness({ root });
+  addReader(h);
   cookie = await login(h);
   runner = await connectRunner(h, options);
 }
@@ -33,10 +32,9 @@ async function settle() {
 
 const INIT = { type: 'system', subtype: 'init', session_id: 'sdk-1' };
 const SUCCESS = { type: 'result', subtype: 'success', is_error: false, api_error_status: null, terminal_reason: 'completed', result: 'Done.' };
-const IDLE = { type: 'system', subtype: 'session_state_changed', state: 'idle' };
 const says = (text: string) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
 async function play(id: string, ...list: object[]) {
-  for (const message of list) runner.peer.notify('session.event', { id, message });
+  tell(runner, id, list);
   await settle();
 }
 const turn = (id: string, ...list: object[]) => play(id, { ...INIT, session_id: `sdk-${id}` }, ...list, SUCCESS, IDLE);
@@ -47,11 +45,11 @@ async function ends(id: string, reason: 'exited' | 'idle_timeout') {
 }
 
 const WORKER: PlanWorker = { key: 'w1', agent: 'coder', model: 'claude-sonnet-5-5', effort: 'low', budget_usd: 0.5, brief: 'Write the fix.', depends_on: [], run: 'auto' };
-/** The main session of a task, in its first turn. Confirm takes no workers before P3 step 6, so the plan gets them afterwards. */
-async function startTask(workers: Partial<PlanWorker>[] = [{}], autoAccept: string[] = []) {
+/** The main session of a task, in its first turn. It cannot write, so its workers need not wait for it (turns.test.ts is about those that do). Confirm takes no workers before P3 step 6, so the plan gets them afterwards. */
+async function startTask(workers: Partial<PlanWorker>[] = [{}], { autoAccept = [], agent = 'orchestrator' }: { autoAccept?: string[]; agent?: string } = {}) {
   const workspaceId = newId();
   h.ctx.db.insert(workspaces).values({ id: workspaceId, name: 'demo' }).run();
-  const res = await post('/tasks', { request: 'Fix the bug', workspaceId, skipPlanner: true, agent: 'coder' });
+  const res = await post('/tasks', { request: 'Fix the bug', workspaceId, skipPlanner: true, agent });
   expect(res.status).toBe(201);
   const { taskId, sessionId: main } = res.body as { taskId: string; sessionId: string };
   const plan = h.ctx.db.select().from(plans).where(eq(plans.taskId, taskId)).get()!;
@@ -206,8 +204,8 @@ describe('spawn_worker', () => {
 
   it('refuses an agent for a key of the plan, and takes auto-accept only from the plan', async () => {
     await boot();
-    const { main } = await startTask([{}, { key: 'w2' }], ['w2']);
-    expect(await use(main, 'spawn_worker', { key: 'w2', agent: 'writer' })).toEqual({ isError: true, content: 'w2 is in the approved plan, where its agent is coder. Call spawn_worker without agent.' });
+    const { main } = await startTask([{}, { key: 'w2', agent: 'reader' }], { autoAccept: ['w2'] });
+    expect(await use(main, 'spawn_worker', { key: 'w2', agent: 'writer' })).toEqual({ isError: true, content: 'w2 is in the approved plan, where its agent is reader. Call spawn_worker without agent.' });
     expect(keyed('w2')).toEqual([]);
     await use(main, 'spawn_worker', { key: 'w1', auto_accept: true, autoAccept: true });
     await use(main, 'spawn_worker', { key: 'w2' });
@@ -271,6 +269,7 @@ describe('message_worker', () => {
     expect((await use(main, 'message_worker', { key: 'w1', text: 'Hurry.' })).content).toContain('is at its budget');
     await settle();
     expect(sends(w1)).toHaveLength(3);
+    await play(w1, IDLE);
     const card = h.ctx.approvals.pendingForSession(w1)[0]!;
     expect((await post(`/approvals/${card.id}`, { kind: 'budget', decision: 'add', amountUsd: 5 })).status).toBe(200);
     expect(sends(w1).slice(3)).toMatchObject([{ message: 'Hurry.' }, { message: expect.stringMatching(/^Budget raised/) }]);
@@ -309,7 +308,7 @@ describe('the same call twice', () => {
 
     const { root } = h;
     await h.close();
-    await boot({ liveSessionIds: [main, w1] }, root);
+    await boot({ liveSessionIds: [main, w1], turns: { inTurn: [main, w1] } }, root);
     expect(await call()).toEqual({ content: 'started' });
     expect(await report()).toEqual({ content: 'delivered, stop now' });
     await settle();
@@ -348,9 +347,10 @@ describe('the mailbox', () => {
 
   it('holds reports for a main that the user stopped, and sends them as one message in front of Resume', async () => {
     await boot();
-    const { main } = await startTask([{}, { key: 'w2' }]);
+    const { main } = await startTask([{ agent: 'reader' }, { key: 'w2', agent: 'reader' }], { agent: 'coder' });
     const [w1, w2] = [await spawn(main), await spawn(main, 'w2')];
     await post(`/sessions/${main}/interrupt`);
+    await play(main, IDLE);
     for (const id of [w1, w2]) await use(id, 'submit_report', { ...REPORT, summary: `From ${row(id).key}.`, artifacts: [] });
     await settle();
     expect([status(main), sends(main).length]).toEqual(['interrupted', 1]);
@@ -372,6 +372,7 @@ describe('the mailbox', () => {
     const { main } = await startTask();
     const w1 = await spawn(main);
     await post(`/sessions/${main}/interrupt`);
+    await play(main, IDLE);
     await use(w1, 'submit_report', REPORT);
     refuse = 'all';
     expect((await post(`/sessions/${main}/messages`, { text: 'go on' })).status).toBe(502);
@@ -390,13 +391,11 @@ describe('the notice of a restore and a message of a worker', () => {
 
   it('go out as two messages, the notice first and without the flag', async () => {
     await boot({ snapshots: { restore: () => ({ written, sessionId: null }) } });
-    const { main } = await startTask();
+    const { main } = await startTask([{ agent: 'reader' }]);
     const w1 = await spawn(main);
     await turn(main);
-    await turn(w1);
-    for (const id of [w1, main]) h.ctx.db.update(sessions).set({ status: 'idle' }).where(eq(sessions.id, id)).run();
+    await play(w1, INIT);
     await restore();
-    h.ctx.db.update(sessions).set({ status: 'running' }).where(eq(sessions.id, w1)).run();
     await use(w1, 'submit_report', REPORT);
     await settle();
     expect(sends(main).slice(1)).toEqual([{ message: expect.stringMatching(NOTICE) }, { message: FIXED, synthetic: true }]);
@@ -547,19 +546,14 @@ describe('the point before a turn of a worker', () => {
     await settle();
     await play(w1, INIT);
     await post(`/sessions/${w1}/interrupt`);
+    await play(w1, IDLE);
     await post(`/sessions/${w1}/resume`);
     expect(before()).toEqual(['Write the fix.', 'This one.', 'And the tests.', 'The session was interrupted. Continue where you left off.']);
   });
 
   it('is not taken for a worker that cannot write', async () => {
-    const reader = '---\nname: reader\ndescription: Reads files\nrole: worker\nmodel: claude-sonnet-5-5\neffort: low\nmax_turns: 10\ntools: [Read, Grep]\npermission_mode: default\nsystem_prompt: custom\n---\nRead.\n';
     await boot();
-    mkdirSync(path.join(h.ctx.config.agentsDir, 'reader'), { recursive: true });
-    writeFileSync(path.join(h.ctx.config.agentsDir, 'reader', 'AGENT.md'), reader);
-    const { root } = h;
-    await h.close();
-    await boot({}, root);
-    const { main } = await startTask([{ agent: 'reader' }]);
+    const { main } = await startTask([{ agent: 'reader' }], { agent: 'coder' });
     const w1 = await spawn(main);
     await turn(w1);
     expect(sends(w1)).toHaveLength(2);
@@ -571,7 +565,7 @@ describe('the point before a turn of a worker', () => {
 describe('the cap of the task', () => {
   it('raised on one card, every session that it stopped goes on, and one at its own cap too keeps its card', async () => {
     await boot();
-    const { main, taskId } = await startTask([{}, { key: 'w2' }]);
+    const { main, taskId } = await startTask([{}, { key: 'w2', agent: 'reader' }]);
     const [w1, w2] = [await spawn(main), await spawn(main, 'w2')];
     const cap = h.ctx.db.select().from(tasks).get()!.budgetCapUsd;
     insertUsage(h, { taskId, sessionId: main, costUsd: cap });
@@ -579,6 +573,7 @@ describe('the cap of the task', () => {
     for (const id of [main, w1, w2]) {
       await play(id, { ...INIT, session_id: `sdk-${id}` });
       h.ctx.budget.raiseCard(id, h.ctx.budget.check(id));
+      await play(id, IDLE);
     }
     const cards = () => h.ctx.db.select().from(approvals).all().filter((a) => a.decidedAt === null);
     expect(cards()).toHaveLength(3);

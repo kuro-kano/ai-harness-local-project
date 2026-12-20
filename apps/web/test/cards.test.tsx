@@ -327,6 +327,14 @@ describe('cards of a session that stopped', () => {
     await waitFor(() => expect(posts().map((p) => p.path)).toEqual(['/sessions/s1/resume']));
   });
 
+  it('a turn without an end: only Stop helps, so there is no "try again"', async () => {
+    const { tray, posts, user } = await show([], { status: 'error', lastError: { code: 'turn_unclear', message: 'Claude Code has not said that its last turn is over.' } });
+    expect(tray.getByRole('article', { name: 'main coder ไม่รู้ว่า turn จบหรือยัง' })).toHaveTextContent(/กดหยุดเพื่อปล่อย/);
+    expect(tray.queryByRole('button', { name: 'ลองต่อ' })).not.toBeInTheDocument();
+    await user.click(tray.getByRole('button', { name: 'หยุด' }));
+    await waitFor(() => expect(posts().map((p) => p.path)).toEqual(['/sessions/s1/interrupt']));
+  });
+
   it('interrupted: resume', async () => {
     const { tray, posts, user } = await show([], { status: 'interrupted' });
     await untilItTakesClicks();

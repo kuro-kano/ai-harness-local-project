@@ -373,13 +373,13 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - key ในแผนใส่ `agent` ไม่ได้ tool ปฏิเสธ main จึงเอา agent อื่นมาสวมแถวที่ user เปิดอนุมัติอัตโนมัติไว้ไม่ได้
 - worker ที่แผนตั้งเป็น "รอฉันกด" (`run: manual`) ใช้การ์ดเดียวกัน: การ์ดขึ้นเมื่อ main เรียก worker นั้น และ worker เริ่มหลัง user อนุมัติ ไม่มี endpoint เพิ่ม
 
-**report `blocked`** ไม่ทำให้ worker ที่รอมันอยู่ใน `depends_on` เริ่ม (`done` และ `partial` ทำให้เริ่ม) app บอก main ซึ่งให้ worker ตัวแรกลองใหม่ได้ หรือเริ่มตัวถัดไปเลยด้วยการเรียก `spawn_worker` อีกครั้ง ถ้า main ไม่ทำทั้งสองอย่างและไม่มีอะไรอื่นรันอยู่ ไฟของ task เป็นอำพัน (ดูตารางไฟใน "UI/UX design")
+**report `blocked`** ไม่ทำให้ worker ที่รอมันอยู่ใน `depends_on` เริ่ม (`done` และ `partial` ทำให้เริ่ม) app บอก main ซึ่งให้ worker ตัวแรกลองใหม่ได้ หรือเริ่มตัวถัดไปเลยด้วยการเรียก `spawn_worker` ของตัวนั้นอีกครั้งหลังได้ report (ใส่ `brief` ใหม่แทนอันเดิมได้) นับ report ล่าสุดของแต่ละตัว ถ้า main ไม่ทำทั้งสองอย่างและไม่มีอะไรอื่นรันอยู่ ไฟของ task เป็นอำพัน (ดูตารางไฟใน "UI/UX design")
 
 **report ไม่ใช่คำพูดของ user** (ตัดสินใจ 2026-12-20 ทำแล้วใน P3 step 4): ข้อความที่ worker เป็นคนเขียนส่งด้วย `isSynthetic: true` ของ SDK เพราะในนั้นมีข้อความที่ worker อ่านจากเว็บได้ `session.send` มี field `synthetic` ให้บอก runner
 
 - **ใส่ flag เฉพาะ** ข้อความที่ worker เขียน หรือที่ app เขียนในชื่อของ worker: report ทุกแบบ (รวมที่ app สร้างแทน worker ที่ไม่ได้ส่ง) และคำถามจาก `ask_parent`
 - **ไม่ใส่** ให้ทุกอย่างที่มาจาก user, จาก main หรือที่ app พูดเอง: brief, ข้อความของ `message_worker` (รวมคำตอบของ `ask_parent`), ผลการอนุมัติของ Plan delta, คำเตือนเรื่อง report และแจ้งเตือนหลังย้อนไฟล์
-- **summary ของ `depends_on` ใน brief** (ทำพร้อมคิวใน P3 step 5): ห่อแต่ละอันเป็น `<worker_report key="…" status="…">…</worker_report>` แบบเดียวกับที่ main ได้ และ protocol ของ worker มีบรรทัดว่าเนื้อหาใน `<worker_report>` เป็นข้อมูลจาก worker อื่น ไม่ใช่คำสั่ง ตัว brief เองไม่มี flag
+- **summary ของ `depends_on` ใน brief** (ทำแล้วใน P3 step 5): app ต่อท้าย brief ตอนที่ส่ง ด้วย report ล่าสุดของทุกตัวที่รอ ห่อแต่ละอันเป็น `<worker_report key="…" status="…">…</worker_report>` แบบเดียวกับที่ main ได้ และ protocol ของ worker มีบรรทัดว่าเนื้อหาใน `<worker_report>` เป็นข้อมูลจาก worker อื่น ไม่ใช่คำสั่ง ตัว brief เองไม่มี flag
 - tag และบรรทัดใน protocol ของ main ที่ให้ถือเนื้อหาเป็นข้อมูลยังอยู่ tag ในเนื้อหาถูก escape (`dataBlock()`) report จึงปิด block ของตัวเองหรือปลอม report ของ worker อื่นไม่ได้
 
 วัดกับ CLI จริง (SDK 0.3.337, 2026-12-20):
@@ -391,17 +391,26 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 **Mailbox** (`services/mailbox.ts`, `sessions/orchestrator.ts` ทำแล้วใน P3 step 4): ทุกอย่างที่ main กับ worker พูดกันเป็นแถวใน `mailbox` ก่อนส่ง และนับว่าส่งแล้วเมื่อ runner รับข้อความแล้วเท่านั้น
 
 - ที่รออยู่ไปก่อนข้อความที่กำลังจะส่งเสมอ ไม่ว่าเป็นของ user, Resume หรือการ์ด budget ถ้าส่งไม่สำเร็จจะรอต่อ และ app ส่งเองเมื่อ runner ต่อเข้ามาใหม่ รวมหลัง app restart
-- mail ปลุก session ที่ `idle`, `done` (worker) หรือ `error` (worker เพราะข้อความจาก main คือการให้ลองใหม่) ไม่ปลุก session ที่ user หยุด, ที่อยู่ที่การ์ด budget, ที่ชน limit, main ที่ error และทุก session ของงานที่กด Done `message_worker` ถึง worker แบบนี้ตอบว่าข้อความรออยู่และเพราะอะไร แทน `delivered`
-- worker เป็น `done` เมื่อส่ง report แล้วและ Claude Code จบ turn จริง (`session_state_changed: idle`) ไม่ใช่ตอนเรียก `submit_report` และเป็น `idle` หลัง `ask_parent`
+- mail ปลุก session ที่ `idle`, `done` (worker) หรือ `error` (worker เพราะข้อความจาก main คือการให้ลองใหม่) ไม่ปลุก session ที่ user หยุด, ที่อยู่ที่การ์ด budget, ที่ชน limit, ที่ไม่รู้ว่า turn จบหรือยัง (`turn_unclear`), main ที่ error และทุก session ของงานที่กด Done `message_worker` ถึง worker แบบนี้ตอบว่าข้อความรออยู่และเพราะอะไร แทน `delivered`
+- worker เป็น `done` เมื่อส่ง report แล้วและ Claude Code จบ turn จริง (`session.turnOver` ดู "Write lock") ไม่ใช่ตอนเรียก `submit_report` และเป็น `idle` หลัง `ask_parent`
 - worker ติดค้าง report เมื่อแถวล่าสุดระหว่างมันกับ main เป็นของ main ข้อความที่ user พิมพ์ถึง worker เองไม่นับ ยกเว้นหลัง report `blocked` ที่ app เขียนเพราะ error: เมื่อ worker ทำต่อแล้ว main ได้รู้ผล
 - `spawn_worker` key เดิมไม่สร้าง session ที่สอง tool บอกสถานะและให้ใช้ `message_worker` แทน
-- P3 step 4 ยังไม่มีคิว: worker เริ่มทันที ส่วน worker นอกแผนและ "รอฉันกด" ถูกปฏิเสธพร้อมเหตุผลจนกว่าจะมี Plan delta card (step 7)
+- brief ของ worker เป็นแถวใน `mailbox` ที่ยังไม่ส่ง จนถึงคิวของ worker นั้น ข้อความจาก main ระหว่างรอไปพร้อม brief
+- worker นอกแผนและ "รอฉันกด" ถูกปฏิเสธพร้อมเหตุผลจนกว่าจะมี Plan delta card (step 7)
 
 **Write lock**: ทีละ session ต่อ workspace ถือไว้ตลอด turn นับข้าม task และรวม main ด้วย ใช้กับ session ที่เขียนได้ คือมี `Write`, `Edit`, `NotebookEdit` หรือ `Bash`
 
 - lock ว่างเมื่อ Claude Code จบ turn จริง รวมหลังกด Stop และตอนขึ้นการ์ด budget ซึ่ง status เปลี่ยนก่อนที่ Claude Code จะหยุด
-- จบ turn ดูจาก `session_state_changed: idle` ของ SDK ไม่ใช่ `result` เพื่อไม่ให้ lock หลุดขณะที่ Claude Code ยังมีข้อความรออยู่ในคิวของมัน วัดกับ CLI จริงแล้ว (2026-12-20 ดู "ความต่างของ SDK" ข้อ 38)
-- ข้อความของ user ถึง session ที่เขียนได้ก็รอ lock: UI ขึ้น "รอคิว" และบอกว่ารออะไร
+- **จบ turn จริง** (ตัดสินใจ 2026-12-20 ทำใน P3 step 5) คือ `session_state_changed: idle` ที่มาเมื่อทุกข้อความที่ส่งถึง session นั้นมี `command_lifecycle` เป็น `completed` หรือ `cancelled` แล้ว runner ใส่ `uuid` ให้ทุกข้อความ นับเอง และบอก app ด้วย `session.turnOver` ไม่ใช้ `result` และไม่ใช้ `idle` อย่างเดียว เพราะ `idle` เป็นของ turn ก่อนได้เมื่อข้อความใหม่มาชนกับท้าย turn ("ความต่างของ SDK" ข้อ 38 และ 40)
+  - report ยังถึง main ระหว่าง turn เหมือนใน "รัน" ข้อ 6
+  - `command_lifecycle` ไม่อยู่ในเอกสารและไม่มี type ใน SDK จึงใช้ได้เพราะ pin version ของ SDK ไว้ (0.3.337) และมี contract test ที่ไม่ผ่านเมื่อ event นี้เปลี่ยน
+- **ข้อความที่ไม่มีวันได้ `completed` หรือ `cancelled`**: lock ไม่ค้างรอเงียบๆ และไม่ถูกปล่อยด้วยเวลา เวลามีไว้แจ้งอย่างเดียว เมื่อ Claude Code ไม่ได้ทำงานอยู่แต่ยังมีข้อความที่ไม่มีตอนจบ (หรือรับ interrupt แล้วแต่ turn ไม่จบ) เกิน 30 วินาที runner เขียน log และบอก app ด้วย `session.turnUnclear` session เป็น `error` (`turn_unclear`) ไฟแดง พร้อมปุ่ม Stop
+  - **Stop ปล่อย lock** โดยปิด process ของ session นั้น แล้ว user กด Resume ต่อได้ ก่อนกด Stop app ไม่ส่งอะไรถึง session นี้ ไม่ปิดเอง (รวม idle timeout และหลังต่อ runner ใหม่) และไม่ให้ใครใน workspace นั้นเขียน
+  - ถ้าตอนจบมาถึงทีหลัง session กลับเป็นปกติเองและ lock ว่าง
+- **lock, snapshot, ข้อความ ตามลำดับนี้** (ทำแล้วใน P3 step 5): turn ที่เขียนได้ได้ lock ก่อน แล้วจึงเก็บ snapshot แล้วจึงส่งข้อความ snapshot ของ turn ที่รอจึงมีสิ่งที่ turn ก่อนหน้าเขียนไว้ครบ ข้อความที่เข้า turn ที่รันอยู่ไม่ต้องขอ lock ใหม่และไม่มี snapshot ใหม่
+- **การกู้คืนไฟล์ถือ lock ด้วย** ตั้งแต่เริ่มจนเก็บผลเสร็จ turn ที่เขียนได้รอในคิว และกู้คืนไม่ได้ขณะที่ session ใดถือ lock อยู่
+- ข้อความของ user ถึง session ที่เขียนได้ก็รอ lock: UI ขึ้น "รอคิว" ทันที (บอกว่ารออะไรใน step 8) ข้อความอยู่ใน transcript แล้ว โดย event `harness.message` มี `unsent` จนกว่า session จะได้รับ ถ้ากด Stop ก่อนถึงคิว ข้อความนั้นไปพร้อมข้อความถัดไปหรือ Resume
+- ไม่มีที่ไหนเก็บว่าใครถือ lock หรือ slot: ทั้งสองอย่างคือ "ใครอยู่กลาง turn" ซึ่ง runner บอก (`sessions/turns.ts`) จึงไม่มี lock ที่ค้างกับ session ที่ไม่อยู่แล้ว
 - agent ที่มากับระบบและเป็น worker ได้มี `Write` หรือ `Bash` ทุกตัว worker ใน workspace เดียวกันจึงรันทีละตัว ถ้าอยากให้ `researcher` สองตัวรันพร้อมกัน ให้เอา `Write` ออกในหน้า Agents
 
 **คำสั่งพื้นหลัง** (ตัดสินใจ 2026-12-20 ทำใน P3 step 5): ทุก `query()` ที่ runner เริ่ม (main, worker, Planner, session บน Ollama และการเช็ค limit) ได้ `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` agent จึงเริ่มคำสั่งพื้นหลังของ Claude Code ไม่ได้
@@ -414,17 +423,37 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 
 **Slot**: `sessions.max_concurrent` นับทุก session ที่อยู่กลาง turn แต่มีแค่ worker ที่ต้องรอ slot main ไม่รอเลย และ Planner ที่รันอยู่ไม่นับ (ดู "Planner")
 
+**คิว** (`sessions/queue.ts` ทำแล้วใน P3 step 5): session ที่จะเริ่ม turn แต่ยังเริ่มไม่ได้เป็น `queued` รวม main และ session ที่เคยทำงานมาแล้ว app ดูคิวใหม่ทุกครั้งที่มีอะไรเปลี่ยน และทุก 30 วินาทีระหว่างที่มีใครรอ
+
+- **ลำดับ**: main ก่อน เพราะ user และ report ของ worker รอมันอยู่ แล้วจึงตัวที่รอนานที่สุด ตัวที่ยังเริ่มไม่ได้ไม่ขวางตัวหลังที่เริ่มได้
+
+| รออะไร | ใครรอ | `spawn_worker` ตอบ `queued` พร้อมเหตุผล |
+| --- | --- | --- |
+| runner ต่อเข้ามาและบอกว่าใครอยู่กลาง turn | ทุก session | ใช่ |
+| turn ก่อนของตัวเองจบจริง เช่นหลัง Stop | ทุก session | – |
+| report ของ `depends_on` ทุกตัวเป็น `done` หรือ `partial` | worker ที่ยังไม่ได้ brief | ใช่ บอกว่ารอตัวไหน ตัวนั้นยังไม่เริ่ม กำลังทำ หรือ `blocked` |
+| Ollama ตอบ | worker บน `ollama:*` | ใช่ |
+| limit 5 ชั่วโมงต่ำกว่าเกณฑ์ (โหมด subscription) | worker ที่ยังไม่ได้ brief ไม่รวมที่อยู่บน Ollama ซึ่งไม่ใช้ plan | ใช่ |
+| slot ว่าง | worker | ใช่ |
+| write lock ของ workspace ว่าง | session ที่เขียนได้ | ใช่ |
+
+- session ที่ `limited` กลับมาทำต่อผ่านคิวเหมือนข้อความอื่น
+- ถ้าเริ่มไม่สำเร็จ session เป็น `error` และ lock กับ slot ว่างทันที ถ้า runner หลุดไปพอดี session อยู่ในคิวต่อ
+- ถ้าการเชื่อมต่อหลุดระหว่างที่ runner รับข้อความแล้วแต่คำตอบยังไม่ถึง app ข้อความจากคิวถูกส่งซ้ำได้หนึ่งครั้ง เหมือน mail
+
 **main ที่ถูกหยุดหรือ error**: report รออยู่ใน mailbox แล้วไปถึง main พร้อมข้อความถัดไปหรือ Resume app ไม่ปลุก main ที่ user หยุดไว้
 
 **ใครได้ harness tools**: main ใหม่ทุกตัว รวมแผน single และงานที่ข้าม Planner งานใหม่ทุกงานจึงขอ worker ได้ ส่วน session จากก่อน P3 ไม่มี tool นี้
 
-**หลัง restart หรือล่ม**: app ไม่ reset อะไรตอนตัวเองเริ่ม เพราะถ้า restart แค่ app session ใน runner ยังเขียนไฟล์อยู่ คิวไม่เริ่มอะไรจนกว่า runner จะต่อเข้ามา และบอกว่ามี session ไหน กับ session ไหนอยู่กลาง turn แล้ว:
+**หลัง restart หรือล่ม**: app ไม่ reset อะไรตอนตัวเองเริ่ม เพราะถ้า restart แค่ app session ใน runner ยังเขียนไฟล์อยู่ คิวไม่เริ่มอะไร และกู้คืนไฟล์ไม่ได้ (503) จนกว่า runner จะต่อเข้ามา และบอกว่ามี session ไหน (`runner.hello`) กับ session ไหนอยู่กลาง turn (`runner.turns`) แล้ว (ทำแล้วใน P3 step 5):
 
 | status ใน DB | runner บอกว่า | ผล |
 | --- | --- | --- |
 | `running` | ไม่มี session นี้ | `interrupted` การ์ดของ tool ปิด, lock และ slot ว่าง และ user กด Resume |
 | `running` | มี และยังอยู่กลาง turn | `running` ต่อ และถือ lock กับ slot ไว้เหมือนเดิม |
 | `running` | มี แต่ turn จบแล้ว | `idle` ทันที ไม่ต้องรอ idle timeout |
+| `error` (`turn_unclear`) | มี และยังไม่รู้ว่า turn จบหรือยัง | เหมือนเดิม และยังถือ lock |
+| `error` (`turn_unclear`) | ไม่มี session นี้ | `interrupted` และ lock ว่าง เพราะ process ที่ user ต้องหยุดไม่อยู่แล้ว |
 | `queued` | – | อยู่ในคิวต่อ และเริ่มเมื่อถึงคิว |
 
 ### ย้อนไฟล์ (undo)
@@ -472,7 +501,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - **เก็บไฟล์ของตอนนี้เป็น snapshot ใหม่ก่อนเสมอ** จึงย้อนการย้อนได้ ถ้าเก็บไม่ได้ ไม่กู้คืนอะไร
 - แทนที่หรือลบเฉพาะสิ่งที่ snapshot ใหม่นั้นเก็บไว้แล้ว ไฟล์ที่เก็บไม่ได้ (เช่น ใหญ่เกิน) หรือโฟลเดอร์ที่ยังมีไฟล์ที่ไม่ได้เก็บ ซึ่งขวางที่ของไฟล์ที่จะกลับมา จึงอยู่เหมือนเดิม และหน้าจอบอกชื่อกับเหตุผล ต้องเช็คเองเพราะ `git checkout-index --force` ลบทั้งโฟลเดอร์ที่ขวาง (วัดแล้ว)
 - ผลมาจากการดูไฟล์จริงอีกครั้งหลังเขียน ไม่ใช่จากที่ git บอก มีเวลา 5 นาที
-- **ไม่ให้กู้คืนระหว่างที่ session ที่เขียนได้อยู่กลาง turn ใน workspace นั้น** ไม่ว่าของงานไหน (409 `workspace_busy`) turn ที่เริ่มระหว่างกู้คืนรอจนเสร็จ เพราะ snapshot ของมันต่อคิวอยู่
+- **ไม่ให้กู้คืนระหว่างที่ session ที่เขียนได้อยู่กลาง turn ใน workspace นั้น** ไม่ว่าของงานไหน (409 `workspace_busy`) turn ที่เขียนได้และจะเริ่มระหว่างกู้คืนรอในคิวจนเสร็จ เพราะการกู้คืนถือ write lock (P3 step 5)
 
 **รายการจุด** (ตัดสินใจ 2026-12-20 หลัง user ลองจริง: ทุกแถวขึ้น "ก่อน turn ของ main" เหมือนกัน จึงไม่รู้ว่าเลือกแล้วได้อะไรคืน)
 
@@ -535,7 +564,7 @@ The user restored these files to how they were before turn 4. This was the user'
 | worker จบ turn โดยไม่เรียก `submit_report` | เตือน 1 ครั้ง ถ้ายังไม่ส่ง สร้าง report `partial` จากข้อความสุดท้าย (ไม่เตือนระหว่างรอคำตอบของ `ask_parent` และเมื่อ user หยุด worker) |
 | worker error, ครบ `max_turns` หรือเริ่มไม่สำเร็จ | ส่ง report `blocked` พร้อมเหตุผลให้ main ซึ่งใช้ `message_worker` ให้ลองใหม่ได้ worker ที่รอมันอยู่ไม่เริ่มเอง (ดู "Worker, คิว และ write lock") |
 | เกิน budget ของ session หรือ task (และของวันในโหมด API key) | โหมด API key: Gateway ปฏิเสธ request ถัดไป โหมด subscription: app interrupt session หลัง message ที่ทำให้เกิน ทั้งสองโหมดขึ้นการ์ด budget (ดู "การ์ด budget") |
-| limit 5 ชั่วโมงใช้ไปเกินเกณฑ์ (ค่าเริ่มต้น 85%) | ไม่เริ่ม worker ใหม่ ให้รอในคิว ส่วน session ที่รันอยู่ทำต่อ |
+| limit 5 ชั่วโมงใช้ไปเกินเกณฑ์ (ค่าเริ่มต้น 85%) | ไม่เริ่ม worker ใหม่ ให้รอในคิว (ไม่รวม worker บน Ollama) ส่วน session ที่รันอยู่ทำต่อ |
 | ชน limit 5 ชั่วโมงหรือรายสัปดาห์ (`rate_limit_event` เป็น `rejected`) | session เป็น `limited` ไฟอำพัน ขึ้นการ์ดบอกเวลา reset และทำต่อเองเมื่อ reset ถ้าเปิดไว้ ถ้าบัญชีเปิด extra usage ไว้ app จะ interrupt ก่อน (ดู "Plan limits") |
 | tool ที่ไม่อยู่ใน `allow` (mode `default`) | Approval card: Allow once / Always for this agent / Deny เฉพาะ session นั้นรอ Always เก็บ rule ที่ SDK เสนอ ถ้า SDK ไม่เสนอ เก็บคำสั่ง Bash นั้นตรงตัว, `Edit(./**)` สำหรับการเขียนไฟล์ใน workspace หรือชื่อ tool สำหรับ tool ที่ไม่มี path ยกเว้นเมื่อ SDK ห้าม (ดู "การ์ด approval") |
 | อนุมัติอัตโนมัติเปิดอยู่ แล้ว Claude ไม่ให้ call ผ่าน | call นั้นไม่รัน agent ได้เหตุผลแล้วทำต่อทางอื่น ครั้งที่ 3 ติดกันขึ้น Approval card (ดู "อนุมัติอัตโนมัติ") |
@@ -547,7 +576,8 @@ The user restored these files to how they were before turn 4. This was the user'
 | เกิน budget ของวัน | การ์ดไม่มีปุ่มเพิ่มเงิน ให้ไปเพิ่มใน Settings หรือรอเที่ยงคืน (ดู "การ์ด budget") |
 | เปลี่ยนโหมด auth ระหว่างที่มี session อยู่ | ใช้ค่าปัจจุบันเสมอ (ดู "เปลี่ยนโหมด auth") |
 | runner ต่อ app ไม่ได้ | runner เก็บ event ใน buffer ที่จำกัดขนาด ถ้าเต็มทิ้ง `stream_event` ก่อน แล้วส่งต่อหลัง `runner.hello` |
-| กด Stop task | interrupt ทุก session และล้างคิว lock ว่างเมื่อ Claude Code จบ turn จริง ข้อความที่ค้างในคิวของ Claude Code ยังได้ turn ของมันหลัง interrupt app จึงปิด session ที่หยุดแล้วทันทีที่เริ่ม turn ใหม่ ระหว่างวางแผน interrupt Planner ซึ่งเป็น `stopped` |
+| Claude Code ไม่บอกว่า turn จบ | หลัง 30 วินาที runner เขียน log และ session เป็น `error` (`turn_unclear`) ไฟแดง lock ยังไม่ว่าง การ์ดมีปุ่ม หยุด แทน ลองต่อ กดแล้วปิด process และปล่อย lock (ดู "Write lock") |
+| กด Stop task | interrupt ทุก session และล้างคิว: session ที่รออยู่เป็น `interrupted` และไม่เริ่มเอง lock ว่างเมื่อ Claude Code จบ turn จริง ข้อความที่ค้างในคิวของ Claude Code ยังได้ turn ของมันหลัง interrupt app จึงปิด session ที่หยุดแล้วทันทีที่เริ่ม turn ใหม่ ระหว่างวางแผน interrupt Planner ซึ่งเป็น `stopped` |
 | Planner ร่างไม่สำเร็จ (error, คำตอบ parse ไม่ได้ 2 ครั้ง, ถึง cap, ชน limit ของ plan) | Planner เป็น `failed` พร้อม error (`no_plan`, `budget`, `limited` พร้อมเวลา reset หรือ error อื่น) ถ้ามีแผนก่อนหน้า แผนนั้นยังรอยืนยัน การ์ดแสดงหมายเหตุกับปุ่ม ลองใหม่ ไม่ลองใหม่เอง (ดู "Planner") |
 | restart ระหว่าง Planner ร่าง | Planner ที่ไม่อยู่ใน `runner.hello` เป็น `stopped` กด ลองใหม่ เพื่อส่งข้อความที่ยังไม่ได้คำตอบซ้ำ |
 | resume ของ Planner ไม่สำเร็จ | เริ่ม SDK session ใหม่ที่เล่นบทสนทนาซ้ำจาก `planner_turns` |
@@ -780,7 +810,7 @@ Task view:
 | เขียว | ทำงานอยู่ หรือว่างรอ report | session `running`, `idle`, task `running`, `idle` (นอกจากที่อยู่ในแถวอำพันและแดง), task `planning` ที่ Planner เป็น `drafting` |
 | อำพัน | ถูกขัดจังหวะ หรือรอ limit ของ plan reset (limited) | session `interrupted`, `limited`, task `idle` ที่ main เป็น `interrupted`, task ที่ main เป็น `limited`, task ที่ไม่มีอะไรอื่นรันอยู่และมี worker ที่ถูกหยุด ชน limit ของ plan หรือไม่ได้เริ่มเพราะ report `blocked` (P3 ดูใต้ตาราง), task `planning` ที่ Planner เป็น `stopped` |
 | แดง | ผิดพลาด | session `error`, task `idle` ที่ main เป็น `error`, task `planning` ที่ Planner เป็น `failed` |
-| วงกลวง | ยังไม่เริ่ม | session `queued` |
+| วงกลวง | ยังไม่เริ่ม หรือรอคิว | session `queued` |
 | เทา | เสร็จ | session `done`, task `done`, `cancelled`, Planner ที่ `approved`, `cancelled` หรือ `skipped` |
 
 node ของ Planner ใน session line ใช้ไฟตามสถานะของ Planner (ดูตารางใน "Planner")
@@ -936,7 +966,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 | ทิศทาง | Method |
 | --- | --- |
 | app → runner | `session.start(config)`, `session.send(id, message, synthetic?)` (`synthetic`: worker เป็นคนเขียน ดู "report ไม่ใช่คำพูดของ user"), `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `snapshot.take(workspace, sessionId)`, `snapshot.list(workspace)` (แต่ละจุดมี `next`: ไฟล์แรกและจำนวนที่ถูกลบ ถูกแก้ และเพิ่มจนถึงจุดถัดไปหรือถึงตอนนี้ และ `differs`: จำนวนไฟล์ที่ต่างจากตอนนี้), `snapshot.compare(workspace, id)` และ `snapshot.restore(workspace, id, paths)` (ตอบด้วยว่า snapshot เป็นของ session ไหน และแต่ละไฟล์ก่อนกับหลัง ดู "ย้อนไฟล์ (undo)"), `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
-| runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir, sessionsDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ |
+| runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir, sessionsDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ, `runner.turns(inTurn, unclear)`, `session.turnOver(id)` และ `session.turnUnclear(id)` (ดู "turn ที่ยังไม่จบ") |
 | runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath, suppressAlwaysAllowRule, defaultToNo ให้การ์ด), `harness.call(id, toolUseId, tool, args)` จาก harness tools (ไม่มี timeout ส่งซ้ำด้วย `toolUseId` เดิมหลังต่อใหม่ ดู "Harness tools") |
 
 `config` ที่ app ส่งมีครบทุกอย่างที่ `query()` ต้องใช้: model, effort, tools, allowedTools, disallowedTools, permissionMode, maxTurns, cwd, systemPrompt ที่ประกอบแล้ว, mcpServers, env, `thinking` (session ของ Claude ยกเว้น Planner คิดใหม่ทุกครั้งที่เริ่ม ไม่อยู่ใน snapshot), `auth` (`plan` หรือ `gateway`), `idleTimeoutMs` และ `outputFormat` (เฉพาะ Planner) runner ไม่ตัดสินใจเอง แต่ตรวจซ้ำในเรื่องความปลอดภัย ใส่ `PreToolUse` hook ที่คุม path ให้ทุก session (ดู "โฟลเดอร์ของ session") และใส่ `autoMode.environment` ให้ session ของ Claude (ดู "อนุมัติอัตโนมัติ")
@@ -961,7 +991,12 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
   - ตอบ `claudeMd` (ไม่เกิน 64 KB เกินแล้ว `claudeMdTruncated`) ด้วย เพราะ app ไม่ได้ mount `workspaces/` ถ้า `CLAUDE.md` ไม่ใช่ไฟล์ธรรมดา เช่น symlink ได้ null
 - **`session.send`** ถึง session ที่ปิดแล้วตอบ error `SESSION_NOT_LIVE` แล้ว app จะ resume ให้
 - **`liveSessionIds`** ใน `runner.hello` รวม session ที่จบระหว่างที่ต่อ app ไม่ได้ เพราะผลลัพธ์และ `session.ended` ยังรออยู่ใน buffer ถ้าไม่รวม app จะตั้งเป็น `interrupted` ก่อนได้อ่านผลลัพธ์
-- **turn ที่ยังไม่จบ** (P3): หลังต่อเข้ามา runner บอกด้วยว่า session ไหนอยู่กลาง turn เพื่อให้ app คืน lock และ slot ได้ถูกตัว (ดู "Worker, คิว และ write lock")
+- **turn ที่ยังไม่จบ** (ทำแล้วใน P3 step 5): runner ใส่ `uuid` ให้ทุกข้อความและนับ `command_lifecycle` เอง event นี้ไม่ส่งต่อให้ app (ดู "Write lock")
+  - `session.turnOver` มาหลัง event สุดท้ายของ turn ส่วน `session.turnUnclear` เมื่อไม่มีตอนจบใน 30 วินาที idle timeout เริ่มนับเมื่อ turn จบจริงเท่านั้น
+  - `runner.turns` มาครั้งเดียวต่อการเชื่อมต่อ หลัง `runner.hello` และหลังทุกอย่างใน buffer จึงเป็นความจริงล่าสุด ไม่อยู่ใน buffer เอง
+  - runner ตอบ `session.send` ก่อนรายงานอะไรเกี่ยวกับข้อความนั้นเสมอ `session.turnOver` ที่มาก่อนคำตอบจึงเป็นของ turn ก่อน app อ่าน WebSocket ทีละข้อความต่อ tick (`allowSynchronousEvents: false`) เพื่อไม่ให้ลำดับนี้หาย
+  - app ไม่ใช้ทั้งสามอย่างกับ Planner ซึ่งไม่ต้องมี lock และ slot
+  - app และ runner ต้อง build ใหม่พร้อมกัน
 
 env ของ session เริ่มจาก `{ ...process.env, ...config.env }` แล้ว runner ตัดตัวแปรออกตาม `auth` (secret ของ runner ไม่อยู่ใน `process.env` แล้ว ดู "Secret ของ runner" การตัดซ้ำที่นี่กันพลาด):
 
@@ -1006,7 +1041,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 
 | Tool | ใครใช้ | ตอบกลับ |
 | --- | --- | --- |
-| `spawn_worker(key, brief?, agent?)` | main | `started` / `queued` / `pending_approval` key นอกแผนที่ไม่มี `agent` ได้รายชื่อ agent ที่เป็น worker ได้ key ในแผนที่มี `agent` ถูกปฏิเสธ |
+| `spawn_worker(key, brief?, agent?)` | main | `started` / `queued: <เหตุผล>` / `pending_approval` key นอกแผนที่ไม่มี `agent` ได้รายชื่อ agent ที่เป็น worker ได้ key ในแผนที่มี `agent` ถูกปฏิเสธ |
 | `message_worker(key, text)` | main | `delivered` หรือบอกว่าข้อความรออยู่เพราะอะไร |
 | `list_workers()` | main | สถานะสั้นๆ ของทุก worker |
 | `report_progress(text)` | worker | `ok` (แสดงใน UI) |
@@ -1074,9 +1109,9 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 | 35 | MCP server ใน process (`createSdkMcpServer` ที่ `alwaysLoad: true`) | tool อยู่ใน request แรก ไม่ถูก defer และยังอยู่หลัง resume handler ได้ id ของ call ใน `extra._meta["claudecode/toolUseId"]` และ `extra.signal` ซึ่ง abort เมื่อ interrupt call ในคำตอบเดียวกันรันทีละตัว เว้นแต่ tool มี `readOnlyHint: true` ซึ่งรันพร้อมกัน input ที่ผิด schema ไม่ถึง handler: model ได้ "MCP error -32602: Input validation error" ส่วน field ที่ไม่อยู่ใน schema ถูกตัดทิ้งเงียบๆ `isError: true` ถึง model เป็น error | ใช้เป็น harness tools ไม่ตั้ง `readOnlyHint` และใช้ id นั้นเป็น `toolUseId` ของ `harness.call` (ดู "Harness tools") | ผ่านทั้ง `plan` และ `gateway`: main และ worker เห็นแค่ของตัวเองทั้งตอนเริ่มและหลัง resume, id ตรงกับ `tool_use`, 3 call ในคำตอบเดียวรันทีละตัวตามลำดับ และ input ผิดไม่ถึง app |
 | 36 | rule ที่อนุญาต MCP tool กับ plan mode | `mcp__harness__*` ใน `allowedTools` ทำให้ไม่มีการ์ดใน `default`, `acceptEdits`, `dontAsk` และ `auto` (ใน `auto` ชนะผลตรวจของ classifier ด้วย) แต่ใน plan mode ทุก call ไป `canUseTool` แม้ tool ที่แค่อ่าน ไม่ว่าเข้าจาก mode ไหน `PreToolUse` hook ที่ตอบ `allow` ไม่ช่วย ส่วน `readOnlyHint: true` ปล่อยผ่านทุกตัว hook ได้ `permission_mode` ของแต่ละ call ซึ่งเป็น `plan` แม้ `EnterPlanMode` อยู่ในคำตอบเดียวกัน และ `canUseTool` ได้ `mcpServer: {name, source: "sdk"}` | runner ตอบ allow เองใน `canUseTool` ยกเว้น `spawn_worker` และ `message_worker` ระหว่าง plan mode ซึ่งถาม user (ดู "Harness tools") | ผ่าน: ไม่มีการ์ดใน 4 mode, เมื่อไม่มี rule CLI ถามใน `default` และ `acceptEdits` แล้ว runner ตอบเอง, ใน plan mode ที่เข้าจากทั้ง 4 mode สอง tool นั้นขึ้นการ์ดเดียวต่อ call และถูกปฏิเสธแล้วไม่ถึง app, tool อื่นของ main และทุก tool ของ worker ไม่ขึ้นการ์ด, ออกจาก plan mode แล้วไม่ขึ้นอีก และ call ที่ app ตอบแทน user เพราะจะขึ้น Plan delta card ไม่ถามซ้ำ (test เล่นส่วนของ app เอง) |
 | 37 | ข้อความที่ส่งระหว่าง turn | ข้อความที่มาระหว่าง tool call หรือระหว่างที่การ์ดรออยู่ อยู่ใน request ถัดไปต่อจากผลของ call (การ์ดยังรอเหมือนเดิม) หลายข้อความไปด้วยกันได้ ข้อความที่มาระหว่างที่ model เขียนคำตอบสุดท้ายได้ turn ของตัวเอง และหลายข้อความที่รออยู่ใช้ turn เดียวกัน ถ้าไม่ใส่ `priority` เท่ากับ `next` ส่วน `later` รอ turn ใหม่ และ `now` ตัด call ที่กำลังรัน CLI เขียนนำข้อความระหว่าง turn ว่า "The user sent a new message while you were working" แต่เมื่อมี `isSynthetic: true` เขียนนำว่า "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]" แทน ทั้งระหว่าง turn และตอนเริ่ม turn | ไม่ใส่ `priority` ข้อความที่ worker เขียนส่งด้วย `isSynthetic` และรวมทุกอันที่รออยู่เป็นข้อความเดียว เพราะข้อความที่มี flag ได้ turn ของตัวเองทุกข้อความ (ดู "Worker, คิว และ write lock") | ผ่าน: ข้อความระหว่าง call, report ระหว่าง turn และตอนเริ่ม turn, แจ้งเตือนหลังย้อนไฟล์กับ report ที่ส่งติดกัน (ระหว่าง turn, หลัง resume, ระหว่าง call) และ report ที่รออยู่ตอนกด Stop ไม่หาย `priority` วัดครั้งเดียว |
-| 38 | `system/session_state_changed` | CLI ส่งเฉพาะเมื่อ env มี `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`: `running` ก่อน `init`, `requires_action` ระหว่างที่การ์ดรอ และ `idle` หลัง `result` สุดท้ายเมื่อไม่มีข้อความรอแล้ว เมื่อมีข้อความรอลำดับคือ `result`, `init`, `result`, `idle` มาหลัง interrupt, API error, `error_max_turns` และ `/compact` ด้วย session ที่ resume ไม่ส่งอะไรก่อนข้อความแรก ข้อความที่ส่งทันทีหลัง `result` ได้ `idle` ของ turn เก่าก่อน แล้วจึง `running` | runner ตั้งตัวแปรนี้ให้ทุก session คิวและ write lock จะใช้ `idle` (P3 step 5) app ไม่เก็บ event นี้ลง `events` และไม่ส่งให้ browser | ผ่าน: ลำดับทั้งเมื่อมีข้อความรอ หลัง interrupt และหลัง API error ที่เหลือวัดครั้งเดียว |
+| 38 | `system/session_state_changed` | CLI ส่งเฉพาะเมื่อ env มี `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`: `running` ก่อน `init`, `requires_action` ระหว่างที่การ์ดรอ และ `idle` หลัง `result` สุดท้ายเมื่อไม่มีข้อความรอแล้ว เมื่อมีข้อความรอลำดับคือ `result`, `init`, `result`, `idle` มาหลัง interrupt, API error, `error_max_turns` และ `/compact` ด้วย session ที่ resume ไม่ส่งอะไรก่อนข้อความแรก ข้อความที่ส่งทันทีหลัง `result` ได้ `idle` ของ turn เก่าก่อน แล้วจึง `running` | runner ตั้งตัวแปรนี้ให้ทุก session คิวและ write lock ใช้ `idle` คู่กับ `command_lifecycle` (ข้อ 40) app ไม่เก็บ event นี้ลง `events` และไม่ส่งให้ browser | ผ่าน: ลำดับทั้งเมื่อมีข้อความรอ หลัง interrupt และหลัง API error ที่เหลือวัดครั้งเดียว |
 | 39 | คำสั่งพื้นหลังที่จบหลัง turn | `idle` มาทั้งที่คำสั่งพื้นหลังยังรัน เมื่อคำสั่งจบ CLI เริ่ม turn ใหม่เองโดยไม่มีข้อความจาก app และ turn นั้นเขียนไฟล์ได้ คำสั่งปกติที่เกินเวลาก็ถูกย้ายไปพื้นหลังแบบเดียวกัน `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` ตัด `run_in_background` ออกจาก Bash และไม่มี turn แบบนี้ | runner ตั้งตัวแปรนี้ให้ทุก session (ตัดสินใจ 2026-12-20 ดู "คำสั่งพื้นหลัง" ใน "Worker, คิว และ write lock") | ผ่าน: ไม่มี `run_in_background` ใน input ของ Bash และ call ที่ใส่มาได้ "An unexpected parameter `run_in_background` was provided" คำสั่งที่เกินเวลาถูกหยุด ("Command timed out") ไม่ถูกย้ายไปพื้นหลัง ส่วน CLI ที่ไม่มีตัวแปรรันพื้นหลังและเริ่ม turn เอง (ตัวเทียบ) |
-| 40 | id ของข้อความ | ถ้าข้อความมี `uuid` `result` บอกว่า turn นั้นใช้ข้อความไหน (`user_message_uuids`) และ `interrupt()` ตอบข้อความที่ยังรอ (`still_queued`) แต่ **ข้อความ `isSynthetic` ที่เข้า turn ระหว่าง tool call ไม่มีชื่อใน `result`** ทั้งที่ model อ่านแล้ว ตอน `idle` จึงแยกไม่ออกจากข้อความที่ยังรออยู่ event `command_lifecycle` (`queued`, `started` แล้ว `completed` หรือ `cancelled` ต่อ id) บอกครบทุกข้อความ แต่ไม่มี type ใน SDK มีแค่ชื่อใน comment และ `msg_lifecycle_v1` ใน `capabilities` ของ `init` | **ยังไม่ได้ตัดสินใจ (P3 step 5)** ว่า write lock ใช้อะไร runner ยังไม่ใส่ `uuid` | ผ่าน: report ที่เข้า turn ระหว่าง call ไม่มีชื่อแต่มี `completed` และข้อความที่ส่งทันทีหลัง `result` ยังค้างทั้งสองแบบตอน `idle` ของ turn ก่อน วัดครั้งเดียว 400 รอบที่ส่งสองข้อความชนกับท้าย turn: `command_lifecycle` ถูกทุก `idle` (409 ครั้ง) ชื่อใน `result` ผิด 40 ครั้ง ทุกครั้งคือ report ที่เข้า turn ระหว่าง call |
+| 40 | id ของข้อความ | ถ้าข้อความมี `uuid` `result` บอกว่า turn นั้นใช้ข้อความไหน (`user_message_uuids`) และ `interrupt()` ตอบข้อความที่ยังรอ (`still_queued`) แต่ **ข้อความ `isSynthetic` ที่เข้า turn ระหว่าง tool call ไม่มีชื่อใน `result`** ทั้งที่ model อ่านแล้ว ตอน `idle` จึงแยกไม่ออกจากข้อความที่ยังรออยู่ event `command_lifecycle` (`queued`, `started` แล้ว `completed` หรือ `cancelled` ต่อ id) บอกครบทุกข้อความ แต่ไม่มี type ใน SDK มีแค่ชื่อใน comment และ `msg_lifecycle_v1` ใน `capabilities` ของ `init` | **ใช้ `command_lifecycle`** (ตัดสินใจ 2026-12-20): runner ใส่ `uuid` ให้ทุกข้อความ และ turn จบที่ `idle` เมื่อทุกข้อความที่ส่งมี `completed` หรือ `cancelled` แล้ว (ดู "Write lock" ใน "Worker, คิว และ write lock") event นี้ไม่อยู่ในเอกสาร จึงใช้ได้เฉพาะกับ SDK ที่ pin ไว้ อัปเดต SDK แล้วต้องรัน contract test ก่อน runner ไม่ส่ง event นี้ต่อให้ app | ผ่าน: report ที่เข้า turn ระหว่าง call ไม่มีชื่อแต่มี `completed` และข้อความที่ส่งทันทีหลัง `result` ยังค้างทั้งสองแบบตอน `idle` ของ turn ก่อน วัดครั้งเดียว 400 รอบที่ส่งสองข้อความชนกับท้าย turn: `command_lifecycle` ถูกทุก `idle` (409 ครั้ง) ชื่อใน `result` ผิด 40 ครั้ง ทุกครั้งคือ report ที่เข้า turn ระหว่าง call |
 
 ## Security & Docker บน Windows
 

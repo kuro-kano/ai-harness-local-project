@@ -1,7 +1,6 @@
 import { Square } from 'lucide-react';
 import { useMemo } from 'react';
 import { useParams } from 'react-router';
-import { ACTIVE_STATUSES } from '@harness/shared';
 import type { TaskDetail } from '@harness/shared';
 import { CardTray } from '@/components/cards/card-tray.tsx';
 import { Composer, PlannerComposer } from '@/components/composer.tsx';
@@ -19,6 +18,7 @@ import { formatUsd, sessionName } from '@/lib/format.ts';
 import { usePlanEdits } from '@/lib/plan-edits.ts';
 import { usePlanHistory } from '@/lib/plan-history.ts';
 import { useTask, useTaskAction, useUsage } from '@/lib/queries.ts';
+import { canStop } from '@/lib/session-actions.ts';
 import { useTranscript } from '@/stores/transcripts.ts';
 import { useUi } from '@/stores/ui.ts';
 
@@ -54,7 +54,7 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
   const liveConnected = useUi((s) => s.liveConnected);
   const billed = useUsage().data?.authMode === 'api_key';
   const action = useTaskAction(detail.task.id);
-  const active = detail.sessions.some((s) => ACTIVE_STATUSES.includes(s.status));
+  const active = detail.sessions.some(canStop);
   const planning = detail.task.status === 'planning';
   // The card's edits of the plan that waits; the composer waits for them too before a revise.
   const edits = usePlanEdits(detail.task.id, detail.plans.find((p) => p.status === 'proposed'));

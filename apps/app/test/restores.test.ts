@@ -5,7 +5,7 @@ import type { RestoreResult, WrittenFile } from '@harness/shared';
 import { approvals, events, restores, sessions, workspaces } from '../src/db/schema.ts';
 import { newId } from '../src/ids.ts';
 import { restoreNotice, withNotice } from '../src/services/restores.ts';
-import { browser, connectRunner, login, recordBroadcasts, startHarness, waitUntil } from './helpers.ts';
+import { IDLE, browser, connectRunner, login, recordBroadcasts, startHarness, tell, waitUntil, withEnd } from './helpers.ts';
 import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
 
 /** What sessions are told after a restore (DESIGN.md "แจ้ง session หลังย้อนไฟล์"), through the public API. */
@@ -44,7 +44,7 @@ function addWorkspace(name = 'demo'): string {
 const INIT = { type: 'system', subtype: 'init', session_id: 'sdk-1' };
 const SUCCESS = { type: 'result', subtype: 'success', is_error: false, api_error_status: null, terminal_reason: 'completed', result: 'Done.' };
 async function play(id: string, ...list: object[]) {
-  for (const message of list) runner.peer.notify('session.event', { id, message });
+  tell(runner, id, withEnd(list));
   await h.ctx.runner.request('auth.status', {});
 }
 /** A session that has had its first turn and is idle. */
@@ -188,6 +188,7 @@ describe('the notice after a restore', () => {
     const id = await idle(addWorkspace());
     await post(`/sessions/${id}/messages`, { text: 'more' });
     await post(`/sessions/${id}/interrupt`);
+    await play(id, IDLE);
     await restore();
     expect((await post(`/sessions/${id}/resume`)).status).toBe(200);
     expect(sent(id).at(-1)).toBe(`${block('before an earlier restore', '- changed back: src/b.ts')}The session was interrupted. Continue where you left off.`);
@@ -210,13 +211,15 @@ describe('the notice after a restore', () => {
     const id = await idle(addWorkspace());
     const restoring = restore();
     await waitUntil(() => started);
-    const saying = say(id);
-    await waitUntil(() => runner.snapshots.length === 2);
+    expect((await post(`/sessions/${id}/messages`, { text: 'go on' })).status).toBe(200);
     await h.ctx.runner.request('auth.status', {});
-    expect(sent(id)).toHaveLength(1);
+    // No snapshot either: it would have files of both.
+    expect([row(id).status, sent(id).length, runner.snapshots.length]).toEqual(['queued', 1, 1]);
     finish();
     await restoring;
-    expect(await saying).toBe(`${block('before an earlier restore', '- changed back: src/b.ts')}go on`);
+    await waitUntil(() => sent(id).length === 2);
+    expect(sent(id).at(-1)).toBe(`${block('before an earlier restore', '- changed back: src/b.ts')}go on`);
+    expect(runner.snapshots).toHaveLength(2);
   });
 
   it('waits with the first message of a new session too', async () => {
@@ -227,13 +230,12 @@ describe('the notice after a restore', () => {
     const workspace = addWorkspace();
     const restoring = restore();
     await waitUntil(() => started);
-    const creating = post('/tasks', { request: 'Fix the bug', workspaceId: workspace, skipPlanner: true, agent: 'coder' });
-    await waitUntil(() => runner.snapshots.length === 1);
+    const { sessionId } = (await post('/tasks', { request: 'Fix the bug', workspaceId: workspace, skipPlanner: true, agent: 'coder' })).body as { sessionId: string };
     await h.ctx.runner.request('auth.status', {});
-    expect(runner.calls.map((c) => c.method)).toEqual(['session.start']);
+    expect([row(sessionId).status, runner.calls.length, runner.snapshots.length]).toEqual(['queued', 0, 0]);
     finish();
     await restoring;
-    const { sessionId } = (await creating).body as { sessionId: string };
+    await waitUntil(() => sent(sessionId).length === 1);
     expect(sent(sessionId)).toEqual([`${block('before an earlier restore', '- changed back: src/b.ts')}Fix the bug`]);
     expect(messages(sessionId)).toMatchObject([{ text: 'Fix the bug', restored: { total: 1 } }]);
   });

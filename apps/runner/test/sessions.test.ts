@@ -8,14 +8,15 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { HARNESS_TOOLS, JsonRpcPeer, RPC_ERROR, appApi, harnessToolId, runnerApi } from '@harness/shared';
-import type { HarnessCallParams, HarnessCallResult, HarnessToolName, PermissionRequestParams, PermissionResult, SessionConfig } from '@harness/shared';
+import type { HarnessCallParams, HarnessCallResult, HarnessToolName, PermissionRequestParams, PermissionResult, RunnerTurnsParams, SessionConfig } from '@harness/shared';
 import { AppChannel } from '../src/app-channel.ts';
 import type { RunnerPeer } from '../src/connection.ts';
 import { SessionService } from '../src/sessions.ts';
 import type { SessionServiceDeps } from '../src/sessions.ts';
 import { until } from './fake-app.ts';
 import type { AppPeer } from './fake-app.ts';
-import { fakeQuery, sessionConfig } from './fake-query.ts';
+import { fakeQuery, lifecycle, sessionConfig, sessionState } from './fake-query.ts';
+import type { FakeQuery } from './fake-query.ts';
 
 const log = pino({ level: 'silent' });
 let root: string;
@@ -34,24 +35,26 @@ function setup({ ignoreInputEnd, setMode, ...deps }: Parameters<typeof fakeQuery
   const { query: fake, queries } = fakeQuery({ ignoreInputEnd, setMode });
   const channel = new AppChannel({ log });
   const notes: Note[] = [];
+  /** What app heard after each connect. */
+  const turns: RunnerTurnsParams[] = [];
   const asks: { params: PermissionRequestParams; answer: (r: PermissionResult) => void; fail: (e: Error) => void }[] = [];
   const calls: { params: HarnessCallParams; answer: (r: HarnessCallResult) => void; fail: (e: Error) => void }[] = [];
   /** Connects a new pair of peers, as after a reconnect. */
   const connect = () => {
     const runnerPeer: RunnerPeer = new JsonRpcPeer({ local: runnerApi, remote: appApi, send: (text) => void appPeer.receive(text) });
     const appPeer: AppPeer = new JsonRpcPeer({ local: appApi, remote: runnerApi, send: (text) => void runnerPeer.receive(text) });
-    for (const method of ['session.event', 'session.ended', 'permission.cancelled'] as const) {
+    for (const method of ['session.event', 'session.turnOver', 'session.turnUnclear', 'session.ended', 'permission.cancelled'] as const) {
       appPeer.on(method, (params) => void notes.push([method, params]));
     }
+    appPeer.on('runner.turns', (params) => void turns.push(params));
     appPeer.handle('permission.request', (params) => new Promise((answer, fail) => asks.push({ params, answer, fail })));
     appPeer.handle('harness.call', (params) => new Promise((answer, fail) => calls.push({ params, answer, fail })));
-    channel.attach(runnerPeer);
+    channel.attach(runnerPeer, sessions.turns);
     return () => {
       runnerPeer.close();
       channel.detach();
     };
   };
-  const disconnect = connect();
   const sessions = new SessionService({
     query: fake,
     channel,
@@ -63,12 +66,15 @@ function setup({ ignoreInputEnd, setMode, ...deps }: Parameters<typeof fakeQuery
     exitGraceMs: 1000,
     ...deps,
   });
+  const disconnect = connect();
   const start = (overrides: Partial<SessionConfig> = {}) => sessions.start(sessionConfig({ cwd: path.join(root, 'demo'), ...overrides }));
   const ended = () => notes.filter(([m]) => m === 'session.ended').map(([, p]) => p);
-  return { sessions, queries, notes, asks, calls, start, ended, connect, disconnect };
+  return { sessions, queries, notes, turns, asks, calls, start, ended, connect, disconnect };
 }
 
 const RESULT = { type: 'result', subtype: 'success' };
+/** The end of a turn as Claude Code tells it: every message it was sent is done, then `idle`. */
+const finish = (q: FakeQuery) => [RESULT, ...q.ids.map((id) => lifecycle(id, 'completed')), sessionState('idle')].forEach(q.emit);
 const flush = () => new Promise((r) => setImmediate(r));
 const notLive = { code: RPC_ERROR.SESSION_NOT_LIVE };
 
@@ -215,6 +221,120 @@ describe('a process that fails to start', () => {
   });
 });
 
+describe('the end of a turn', () => {
+  const told = (notes: Note[]) => notes.flatMap(([method]) => (method === 'session.event' ? [] : [method]));
+
+  it('is the `idle` at which every message has an end, not the one of the turn before', async () => {
+    const { sessions, queries, notes, start } = setup();
+    await start();
+    expect(sessions.turns).toEqual({ inTurn: [], unclear: [] });
+    sessions.send('s1', 'one');
+    expect(sessions.turns.inTurn).toEqual(['s1']);
+    await flush();
+    const fake = queries[0]!;
+    const [one] = fake.ids as [string];
+    [sessionState('running'), lifecycle(one, 'queued'), lifecycle(one, 'started'), RESULT].forEach(fake.emit);
+    await flush();
+    // It crosses with the end of the first turn.
+    sessions.send('s1', 'two');
+    [lifecycle(one, 'completed'), sessionState('idle'), sessionState('running')].forEach(fake.emit);
+    await flush();
+    expect([told(notes), sessions.turns.inTurn]).toEqual([[], ['s1']]);
+    [lifecycle(fake.ids[1]!, 'started'), RESULT, lifecycle(fake.ids[1]!, 'cancelled'), sessionState('idle')].forEach(fake.emit);
+    await flush();
+    expect(new Set(fake.ids).size).toBe(2);
+    // Last, so that app has read the whole turn.
+    expect(notes.at(-1)).toEqual(['session.turnOver', { id: 's1' }]);
+    expect([told(notes), sessions.turns.inTurn]).toEqual([['session.turnOver'], []]);
+    // Claude Code's word about one message is not for the transcript.
+    expect(JSON.stringify(notes)).not.toContain('command_lifecycle');
+  });
+
+  it('a turn that Claude Code starts by itself is one too', async () => {
+    const { sessions, queries, notes, start } = setup();
+    await start();
+    queries[0]!.emit(sessionState('running'));
+    await flush();
+    expect(sessions.turns.inTurn).toEqual(['s1']);
+    queries[0]!.emit(sessionState('idle'));
+    await flush();
+    expect([told(notes), sessions.turns.inTurn]).toEqual([['session.turnOver'], []]);
+  });
+
+  type Fake = { fake: FakeQuery; sessions: SessionService };
+  it.each<[string, (s: Fake) => void | Promise<void>]>([
+    ['a message has no end', ({ fake }) => [sessionState('running'), RESULT, sessionState('idle')].forEach(fake.emit)],
+    ['no `idle` comes', ({ fake }) => [sessionState('running'), RESULT, lifecycle(fake.ids[0]!, 'completed')].forEach(fake.emit)],
+    ['an interrupt ends nothing', async ({ fake, sessions }) => {
+      fake.emit(sessionState('running'));
+      await flush();
+      await sessions.interrupt('s1');
+    }],
+    ['an idle Claude Code does not start on a message', async ({ fake, sessions }) => {
+      [sessionState('running'), lifecycle(fake.ids[0]!, 'completed'), sessionState('idle')].forEach(fake.emit);
+      await flush();
+      sessions.send('s1', 'lost');
+    }],
+  ])('when %s, app hears of it after a while, and the turn is not over, however long it takes', async (_, act) => {
+    const { sessions, queries, notes, turns, start, connect, disconnect } = setup({ endDueMs: 1000 });
+    await start({ idleTimeoutMs: 5000 });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    sessions.send('s1', 'one');
+    await flush();
+    await act({ fake: queries[0]!, sessions });
+    await flush();
+    notes.length = 0;
+    vi.advanceTimersByTime(999);
+    expect(notes).toEqual([]);
+    vi.advanceTimersByTime(1);
+    await flush();
+    expect(notes).toEqual([['session.turnUnclear', { id: 's1' }]]);
+    vi.advanceTimersByTime(86_400_000);
+    await flush();
+    expect(sessions.turns).toEqual({ inTurn: ['s1'], unclear: ['s1'] });
+    expect([queries[0]!.inputEnded, queries[0]!.closed, notes.length]).toEqual([false, false, 1]);
+
+    // App may have restarted meanwhile.
+    disconnect();
+    connect();
+    await flush();
+    expect(turns).toEqual([{ inTurn: [], unclear: [] }, { inTurn: ['s1'], unclear: ['s1'] }]);
+    await sessions.close('s1');
+    expect(sessions.turns).toEqual({ inTurn: [], unclear: [] });
+  });
+
+  it('that comes late is the end all the same', async () => {
+    const { sessions, queries, notes, start } = setup({ endDueMs: 1000 });
+    await start();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    sessions.send('s1', 'one');
+    await flush();
+    [sessionState('running'), sessionState('idle')].forEach(queries[0]!.emit);
+    await flush();
+    vi.advanceTimersByTime(1000);
+    queries[0]!.emit(lifecycle(queries[0]!.ids[0]!, 'completed'));
+    await flush();
+    expect(told(notes)).toEqual(['session.turnUnclear', 'session.turnOver']);
+    expect(sessions.turns).toEqual({ inTurn: [], unclear: [] });
+  });
+
+  it('nothing is said about a Claude Code that is at work, or that is still starting', async () => {
+    const { sessions, queries, notes, start } = setup({ endDueMs: 1000 });
+    await start();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    sessions.send('s1', 'one');
+    await flush();
+    vi.advanceTimersByTime(60_000);
+    await sessions.interrupt('s1');
+    // The interrupt came too early to reach the turn.
+    [sessionState('running'), lifecycle(queries[0]!.ids[0]!, 'started')].forEach(queries[0]!.emit);
+    await flush();
+    vi.advanceTimersByTime(3_600_000);
+    await flush();
+    expect(told(notes)).toEqual([]);
+  });
+});
+
 describe('idle close', () => {
   const useFakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
@@ -225,7 +345,8 @@ describe('idle close', () => {
     sessions.send('s1', 'work');
     vi.advanceTimersByTime(60_000);
     expect(queries[0]!.inputEnded).toBe(false);
-    queries[0]!.emit(RESULT);
+    await flush();
+    finish(queries[0]!);
     await flush();
     vi.advanceTimersByTime(4999);
     await flush();
@@ -244,16 +365,32 @@ describe('idle close', () => {
     useFakeTimers();
     sessions.send('s1', 'one');
     sessions.send('s1', 'two');
-    queries[0]!.emit(RESULT);
-    queries[0]!.emit({ type: 'system', subtype: 'init' });
+    await flush();
+    const fake = queries[0]!;
+    [sessionState('running'), RESULT, lifecycle(fake.ids[0]!, 'completed'), { type: 'system', subtype: 'init' }].forEach(fake.emit);
     await flush();
     vi.advanceTimersByTime(3_600_000);
     await flush();
-    expect(sessions.liveIds).toEqual(['s1']);
-    queries[0]!.emit(RESULT);
+    expect(fake.inputEnded).toBe(false);
+    finish(fake);
     // Not part of a turn, so the timer goes on.
-    queries[0]!.emit({ type: 'rate_limit_event' });
-    queries[0]!.emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+    fake.emit({ type: 'rate_limit_event' });
+    await flush();
+    vi.advanceTimersByTime(5000);
+    await flush();
+    expect(queries[0]!.inputEnded).toBe(true);
+  });
+
+  it('does not close during a turn that Claude Code started by itself', async () => {
+    const { queries, start } = setup();
+    useFakeTimers();
+    await start({ idleTimeoutMs: 5000 });
+    queries[0]!.emit(sessionState('running'));
+    await flush();
+    vi.advanceTimersByTime(3_600_000);
+    await flush();
+    expect(queries[0]!.inputEnded).toBe(false);
+    queries[0]!.emit(sessionState('idle'));
     await flush();
     vi.advanceTimersByTime(5000);
     await flush();

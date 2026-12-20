@@ -20,7 +20,9 @@ export async function buildInternalServer(ctx: AppContext): Promise<FastifyInsta
     logController: new LogController({ disableRequestLogging: ctx.config.env === 'test' }),
   });
 
-  await app.register(fastifyWebsocket, { options: { maxPayload: 32 * 1024 * 1024 } });
+  // One message per tick: when the runner says that a turn is over, app has to have gone on from the answer
+  // that came before it (Turns in sessions/turns.ts).
+  await app.register(fastifyWebsocket, { options: { maxPayload: 32 * 1024 * 1024, allowSynchronousEvents: false } });
 
   app.get(
     RUNNER_CHANNEL_PATH,
