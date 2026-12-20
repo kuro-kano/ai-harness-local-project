@@ -81,7 +81,7 @@ export const taskDetail = (sessionOverrides: Partial<SessionDto> = {}, overrides
       cacheHitRate: null,
     },
   ],
-  planValidation: { agents: [{ name: 'writer', role: 'both' }], modelIds: ['claude-sonnet-5-5'], maxWorkers: 0, taskBudgetCapUsd: 2 },
+  planValidation: { agents: [{ name: 'writer', role: 'both' }], modelIds: ['claude-sonnet-5-5'], maxWorkers: 5, taskBudgetCapUsd: 2 },
   costUsd: 0.25,
   ...overrides,
 });

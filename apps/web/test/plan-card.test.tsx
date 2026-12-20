@@ -75,7 +75,8 @@ describe('what the card shows', () => {
       ],
     };
     const models = ['claude-opus-5-5', 'claude-sonnet-5-5', 'ollama:qwen3:8b'];
-    openTask(waiting(plan, {}, { planValidation: { ...taskDetail().planValidation, modelIds: models } }));
+    const agents = [{ name: 'writer', role: 'both' as const }, { name: 'researcher', role: 'worker' as const }, { name: 'local-helper', role: 'worker' as const }];
+    openTask(waiting(plan, {}, { planValidation: { agents, modelIds: models, maxWorkers: 2, taskBudgetCapUsd: 5 } }));
     const c = await card();
     expect(c.getByText(/v1 · budget รวม/)).toHaveTextContent('v1 · budget รวม $2.50');
     const table = within(c.getByRole('table', { name: 'Session ตามแผนนี้' }));
@@ -100,8 +101,14 @@ describe('what the card shows', () => {
     expect(w2!.getAllByText('ไม่ใช้กับ Ollama')).toHaveLength(2);
     expect(w2!.getByRole('combobox', { name: 'การเริ่มของ w2' })).toHaveDisplayValue('รอฉันกด');
     expect(w2!.getByText('หลัง w1 ส่ง report')).toBeInTheDocument();
-    // P2 plans have no workers: the checks say so.
-    expect(c.getByRole('region', { name: 'คำเตือนจากการตรวจ' })).toHaveTextContent('2 workers exceed the maximum of 0');
+    expect(c.queryByRole('region', { name: 'คำเตือนจากการตรวจ' })).not.toBeInTheDocument();
+  });
+
+  it('more workers than Settings allows: the checks say so', async () => {
+    const one = { agent: 'writer', model: 'claude-sonnet-5-5', effort: 'medium' as const, budget_usd: 0.1, brief: 'Write.', depends_on: [], run: 'auto' as const };
+    const plan: Plan = { ...asked(), mode: 'orchestrated', workers: [{ key: 'w1', ...one }, { key: 'w2', ...one }] };
+    openTask(waiting(plan, {}, { planValidation: { ...taskDetail().planValidation, maxWorkers: 1 } }));
+    expect((await card()).getByRole('region', { name: 'คำเตือนจากการตรวจ' })).toHaveTextContent('2 workers exceed the maximum of 1');
   });
 
   it('main prompt: folded, with its size, editable; a worker brief too', async () => {
@@ -388,6 +395,23 @@ describe('the edits, stored on app', () => {
       await pass(EDIT_SAVE_DELAY_MS);
       expect(saved()).toEqual([['main'], []]);
     });
+  });
+
+  it("auto-accept of one worker: only its own row changes, and Confirm sends it first", async () => {
+    const worker = (key: string) => ({ key, agent: 'writer', model: 'claude-sonnet-5-5', effort: 'medium' as const, budget_usd: 0.1, brief: 'Write.', depends_on: [], run: 'auto' as const });
+    const plan: Plan = { ...asked(), mode: 'orchestrated', workers: [worker('w1'), worker('w2')] };
+    const { user, writes } = openTask(waiting(plan), { 'POST /plans/p1/approve': { sessionId: 's1' } });
+    const c = await card();
+    const on = () => ['main', 'w1', 'w2'].filter((key) => c.getByRole('switch', { name: `อนุมัติอัตโนมัติของ ${key}` }).getAttribute('aria-checked') === 'true');
+    expect(on()).toEqual([]);
+    await user.click(c.getByRole('switch', { name: 'อนุมัติอัตโนมัติของ w1' }));
+    expect(on()).toEqual(['w1']);
+    await user.click(c.getByRole('button', { name: /ยืนยันแผน/ }));
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()).toEqual([
+      { method: 'PUT', path: '/plans/p1/edits', body: { edited: plan, autoAccept: ['w1'] } },
+      { method: 'POST', path: '/plans/p1/approve', body: {} },
+    ]);
   });
 
   it('Confirm sends the save that waits first, then approves', async () => {

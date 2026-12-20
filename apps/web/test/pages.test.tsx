@@ -65,14 +65,22 @@ describe('New task', () => {
     expect(posts()).toEqual([{ method: 'POST', path: '/tasks', body: { request: 'create hello.txt', workspaceId: 'w2', budgetUsd: 3, plannerEffort: 'xhigh' } }]);
   });
 
-  it('lists the agents the Planner can choose from: ready, and main until Phase 3', async () => {
+  it('lists the agents the Planner can choose from: every one that is ready, workers too', async () => {
     start();
     const list = within(await screen.findByRole('region', { name: 'Agents ที่ Planner เลือกได้' }));
-    expect(list.getAllByRole('listitem').map((li) => li.firstChild?.textContent)).toEqual(['coder', 'assistant']);
+    expect(list.getAllByRole('listitem').map((li) => li.firstChild?.textContent)).toEqual(['coder', 'assistant', 'reviewer']);
     expect(list.getAllByRole('listitem')[0]).toHaveTextContent('About coder.');
     expect(list.getAllByRole('listitem')[0]).toHaveTextContent('Sonnet 5.5');
     expect(list.getByText(/อีก 1 agent มีคำเตือน/)).toBeInTheDocument();
     expect(list.getByRole('link', { name: 'จัดการ agents' })).toHaveAttribute('href', '/agents');
+  });
+
+  it('counts a worker with a warning, and lists none when no agent that is ready can be main', async () => {
+    start({ 'GET /agents': { agents: [agent('coder', { state: 'warning' }), agent('local-helper', { state: 'warning' }, 'worker'), agent('reviewer', {}, 'worker')] } });
+    const list = within(await screen.findByRole('region', { name: 'Agents ที่ Planner เลือกได้' }));
+    expect(list.queryAllByRole('listitem')).toEqual([]);
+    expect(list.getByText(/ยังไม่มี agent ที่ Planner ให้เป็น main ได้/)).toBeInTheDocument();
+    expect(list.getByText(/อีก 2 agent มีคำเตือน/)).toBeInTheDocument();
   });
 
   it('skip Planner: the agent instead of the effort, and the task starts at once', async () => {

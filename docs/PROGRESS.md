@@ -141,12 +141,12 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
   - [x] Commit 2, two parts, each committed on its own:
     - [x] The 30-second error for a turn without an end only after Claude Code has been idle for 30 seconds with a message unfinished, never while it works (7cf017e)
     - [x] A message never goes out twice: the runner recognises one that it already took for a session, does not pass it on again, and app still learns that it was taken. Test: the connection drops right after the runner took a message
-- [ ] Step 6. Plans with workers
+- [x] Step 6. Plans with workers
   - [x] `PLANNER_MAX_WORKERS` and `SinglePlan` go: the schema (`maxItems`), the Planner's input and `validatePlan()` use `workers.max_per_plan`; worker keys have only letters, digits, `-` and `_`
   - [x] Confirm accepts workers, each with the auto-accept toggle of its row
     - [x] Tests: a Planner answer that tries to set it is refused; a fresh plan has every worker switch off; with only main on, the reviewer still starts in `dontAsk`; with only `w1` on, only `w1` starts in `auto`
   - [x] The Planner's instructions (`apps/app/assets/prompts/planner.md` and the same block in DESIGN.md): a reviewer that runs after a coder lists it in `depends_on`, because that is how it gets the test results. Only the real token shows whether the Planner follows it
-  - [ ] New task lists the worker agents too (`plannerAgents()` in `pages/new-task.tsx`)
+  - [x] New task lists the worker agents too (`plannerAgents()` in `pages/new-task.tsx`)
 - [ ] Step 7. Workers outside the plan
   - [ ] A `spawn_worker` that would start nothing is refused at once, without a card, in plan mode too (decided by the user on 2026-12-20, DESIGN.md "Harness tools"). Test
   - [ ] `plan_delta` in `PendingApproval` and `ApprovalDecision`; a card in `card-tray.tsx`, also for "รอฉันกด"; the answer reaches main as a message
@@ -173,8 +173,8 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan (version 4, approved), steps 0 to 5, two fixes before step 2, three commits after step 2, the small fix before step 5, and the two commits before step 6 (held workers; the 30-second error and "a message never goes out twice", which are two commits in git). The user's browser checks of step 2, of the notice, of the list of points, of step 4, of the small fix and of step 5 passed (the last two on images built from 94f71b3).
-- In progress: step 6, in three commits. Done: the limit, the schema and Confirm (bb0a06e); the Planner's instructions. Left: New task's agent list and the web fixtures.
+- Done: the plan (version 4, approved), steps 0 to 6, two fixes before step 2, three commits after step 2, the small fix before step 5, and the two commits before step 6 (held workers; the 30-second error and "a message never goes out twice", which are two commits in git). The user's browser checks of step 2, of the notice, of the list of points, of step 4, of the small fix and of step 5 passed (the last two on images built from 94f71b3).
+- In progress: nothing. The user has not checked step 6 in the browser yet; it needs new images.
 - Next: step 7, workers outside the plan, after the user says so.
 - Open:
   - New SDK version: the write lock goes by `command_lifecycle`, which nothing documents. When the contract tests "the end of a turn, which the write lock waits for" fail, do not take that version before this is solved.
@@ -239,8 +239,6 @@ Worked out while planning, not decisions and not tested:
 
 Carried over from Phase 2, with one new note for P4. The ones for P3 name their step.
 
-- P3, step 6: New task's list "Agents ที่ Planner เลือกได้" shows only agents that can be main (`plannerAgents()` in `pages/new-task.tsx`), because P2 plans are single. Add the worker agents.
-- P3, step 6: lift the P2 limits (workers in the Planner's schema, the input line "orchestration is not available yet", `maxWorkers`, Confirm with workers). Phase 2 measured with `maxItems: 0` that Claude Code itself refuses an answer with more, so `workers.max_per_plan` can go into the schema the same way (SDK row 20).
 - P3, step 5: a running Planner does not count toward `sessions.max_concurrent` (DESIGN.md "Planner", P3 prompt).
 - P5: the reviewer's `npm test`, looked at again when the sandbox works (DESIGN.md "`npm test` ของ `reviewer`" and the P5 prompt).
 - P4, shortening reports: the `compress` prompt keeps every file path, number and open issue. It has to keep the test command too, because the reviewer needs it. New on 2026-12-14.
@@ -523,3 +521,11 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - The system prompt of the Planner is cached, so the next draft of every task writes its cache once more.
 - Broken on purpose, each caught by a test: one of the two copies changed alone (both ways), and the rule about the reviewer gone from both. Whether the Planner follows it shows only with the real token (step 9).
 - Files, changed: `apps/app/assets/prompts/planner.md`, `apps/app/test/planner-input.test.ts`, `docs/DESIGN.md`.
+
+### Step 6, third part: New task and the card (2026-12-20)
+
+- New task lists every agent that can start a session now, workers too, as `docs/ui/NewTask.dc.html` shows it, and counts warnings of all agents. When none of them can be main it lists none and says so, because every plan needs a main.
+- The card needed no change: the rows of workers were there. Tests now have a plan with workers that passes the checks, one over the limit, and the switch of one worker that goes to app before Confirm.
+- Broken on purpose, each caught by a test: only agents that can be main; workers listed without a main; warnings counted for main agents only; a worker's switch that turns on main too.
+- Files, changed: in `apps/web`: `src/pages/new-task.tsx`, `test/events.ts`, `test/pages.test.tsx`, `test/plan-card.test.tsx`. `docs/DESIGN.md`.
+- Also, as a commit of its own: "a limited session goes back to work through the queue" in `turns.test.ts` failed once in a whole run. Its limit reset at the next full second, which could be milliseconds away, and then main went first, as it should. Shown by forcing that moment; the reset is at least a second away now.

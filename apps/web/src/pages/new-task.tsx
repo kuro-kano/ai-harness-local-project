@@ -27,10 +27,13 @@ const EFFORT_HINT: Record<PlannerEffort, string> = {
 export const mainAgents = (agents: readonly AgentDto[]) => agents.filter((a) => a.state !== 'error' && a.frontmatter && a.frontmatter.role !== 'worker');
 
 /**
- * What the Planner can put in a plan: the agents a session can start as (no warnings, like
- * `AgentsService.ready()`), and until P3 only as main, because plans are single.
+ * What the Planner can put in a plan, as main or as a worker: the agents a session can start as (no
+ * warnings, like `AgentsService.ready()`). None when no agent can be main, which every plan needs.
  */
-export const plannerAgents = (agents: readonly AgentDto[]) => agents.filter((a) => a.state === 'valid' && a.frontmatter && canRunAs(a.frontmatter.role, 'main'));
+export const plannerAgents = (agents: readonly AgentDto[]) => {
+  const ready = agents.filter((a) => a.state === 'valid' && a.frontmatter);
+  return ready.some((a) => canRunAs(a.frontmatter!.role, 'main')) ? ready : [];
+};
 
 /** New task (docs/ui NewTask.dc.html): the Planner drafts a plan first, unless "ข้าม Planner" is on. */
 export function NewTaskPage() {
@@ -217,7 +220,7 @@ function NewTaskForm({ agents, workspaces, settings }: { agents: AgentDto[]; wor
 function PlannerAgents({ agents }: { agents: AgentDto[] }) {
   const id = useId();
   const listed = plannerAgents(agents);
-  const warned = mainAgents(agents).filter((a) => a.state === 'warning').length;
+  const warned = agents.filter((a) => a.state === 'warning').length;
   return (
     <section aria-labelledby={id} className="border-t border-hair pt-6">
       <div className="mb-1 flex items-baseline justify-between gap-3">
@@ -229,7 +232,7 @@ function PlannerAgents({ agents }: { agents: AgentDto[] }) {
         </Link>
       </div>
       {listed.length === 0 ? (
-        <p className="m-0 py-2.5 text-muted">ยังไม่มี agent ที่ Planner เลือกได้ แก้ AGENT.md ที่หน้า Agents ก่อนร่างแผน</p>
+        <p className="m-0 py-2.5 text-muted">ยังไม่มี agent ที่ Planner ให้เป็น main ได้ แก้ AGENT.md ที่หน้า Agents ก่อนร่างแผน</p>
       ) : (
         <ul className="m-0 list-none p-0">
           {listed.map((a) => (
