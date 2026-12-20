@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Plan, PlanValidationContext, Report, SinglePlan, assumedOption, canRunAs, countWords, findDependencyCycle, planJsonSchema, validatePlan } from '../src/index.ts';
+import { Plan, PlanValidationContext, Report, assumedOption, canRunAs, countWords, findDependencyCycle, planJsonSchema, validatePlan } from '../src/index.ts';
 import type { PlanQuestion } from '../src/index.ts';
 
 const basePlan = (): Plan => ({
@@ -60,6 +60,12 @@ describe('Plan schema', () => {
     expect(Plan.safeParse(rest).success).toBe(false);
   });
 
+  it('rejects a worker key with anything but letters, digits, "-" and "_"', () => {
+    const keyed = (key: string) => ({ ...basePlan(), workers: [{ ...basePlan().workers[0]!, key }] });
+    for (const key of ['w1', 'api-tests', 'A_2']) expect(Plan.safeParse(keyed(key)).success, key).toBe(true);
+    for (const key of ['', 'a b', 'w.1', 'w1">', 'ก']) expect(Plan.safeParse(keyed(key)).success, key).toBe(false);
+  });
+
   it('rejects an unknown effort', () => {
     const p = basePlan();
     expect(Plan.safeParse({ ...p, main: { ...p.main, effort: 'extreme' } }).success).toBe(false);
@@ -112,8 +118,8 @@ function nodes(node: Node, at = '#'): [string, Node][] {
 
 describe('the Planner\'s JSON schema', () => {
   it.each([
-    ['the P2 variant', planJsonSchema()],
-    ['the full plan', planJsonSchema(Plan)],
+    ['5 workers', planJsonSchema(5)],
+    ['1 worker', planJsonSchema(1)],
   ])('%s: every object is closed and requires every field, as structured outputs need', (_name, schema) => {
     const objects = nodes(schema).filter(([, node]) => node.type === 'object');
     expect(objects.map(([at]) => at)).toEqual(expect.arrayContaining(['#', '#/main', '#/workers/items', '#/questions/items', '#/questions/items/options/items']));
@@ -124,17 +130,16 @@ describe('the Planner\'s JSON schema', () => {
   });
 
   it('has no $schema, which Claude Code refuses for drafts it does not know', () => {
-    expect(planJsonSchema()).not.toHaveProperty('$schema');
-    expect(planJsonSchema(Plan)).not.toHaveProperty('$schema');
+    expect(planJsonSchema(5)).not.toHaveProperty('$schema');
   });
 
-  it('allows no workers until Phase 3, in Zod and in the JSON schema', () => {
-    expect((planJsonSchema().properties as Node).workers).toMatchObject({ type: 'array', maxItems: 0 });
-    expect((planJsonSchema(Plan).properties as Node).workers).not.toHaveProperty('maxItems');
-    const single: Plan = { ...basePlan(), mode: 'single', main: { ...basePlan().main, agent: 'coder' }, workers: [] };
-    expect(SinglePlan.parse(single)).toEqual(single);
-    expect(SinglePlan.safeParse(basePlan()).success).toBe(false);
-    expect(SinglePlan.safeParse({ ...single, extra: 1 }).success).toBe(false);
+  it('has the limit on workers and the form of their keys, which Claude Code checks itself', () => {
+    for (const max of [1, 5, 20]) expect((planJsonSchema(max).properties as Node).workers).toMatchObject({ type: 'array', maxItems: max });
+    expect(nodes(planJsonSchema(5)).find(([at]) => at === '#/workers/items/key')?.[1]).toMatchObject({ type: 'string', pattern: '^[A-Za-z0-9_-]+$' });
+  });
+
+  it('has no field for auto-accept, which only the user turns on', () => {
+    expect(JSON.stringify(planJsonSchema(5))).not.toMatch(/auto.?accept|permission/iu);
   });
 });
 

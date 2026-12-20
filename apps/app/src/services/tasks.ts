@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, lte, sql } from 'drizzle-orm';
-import { HARNESS_EVENT, PLANNER_MAX_WORKERS, PlannerError, SessionError, SessionLimit, plannerStateOf, validatePlan } from '@harness/shared';
+import { HARNESS_EVENT, PlannerError, SessionError, SessionLimit, plannerStateOf, validatePlan } from '@harness/shared';
 import type { LastDraft, PlanValidationContext, PlanVersionDto, PlannerDto, PlannerStatus, SessionDto, SessionStatus, TaskDetail, TaskListItem } from '@harness/shared';
 import type { AgentsService } from '../agents/service.ts';
 import type { Db } from '../db/client.ts';
@@ -9,6 +9,7 @@ import { sessionMode } from '../sessions/config-builder.ts';
 import type { ApprovalsService } from './approvals.ts';
 import type { ModelsService } from './models.ts';
 import type { SessionEventsService } from './session-events.ts';
+import type { SettingsService } from './settings.ts';
 
 export type TasksServiceDeps = {
   db: Db;
@@ -16,6 +17,7 @@ export type TasksServiceDeps = {
   events: Pick<SessionEventsService, 'last'>;
   agents: Pick<AgentsService, 'ready'>;
   models: Pick<ModelsService, 'load'>;
+  settings: Pick<SettingsService, 'get'>;
 };
 
 /** Read side of tasks for the rail and the Task view. SessionManager creates and changes them. */
@@ -39,7 +41,7 @@ export class TasksService {
     return {
       agents: this.#deps.agents.ready().map(({ name, frontmatter }) => ({ name, role: frontmatter.role })),
       modelIds,
-      maxWorkers: PLANNER_MAX_WORKERS,
+      maxWorkers: this.#deps.settings.get('workers.max_per_plan'),
       taskBudgetCapUsd,
     };
   }

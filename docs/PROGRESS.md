@@ -142,9 +142,9 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
     - [x] The 30-second error for a turn without an end only after Claude Code has been idle for 30 seconds with a message unfinished, never while it works (7cf017e)
     - [x] A message never goes out twice: the runner recognises one that it already took for a session, does not pass it on again, and app still learns that it was taken. Test: the connection drops right after the runner took a message
 - [ ] Step 6. Plans with workers
-  - [ ] `PLANNER_MAX_WORKERS` and `SinglePlan` go: the schema (`maxItems`), the Planner's input and `validatePlan()` use `workers.max_per_plan`; worker keys have only letters, digits, `-` and `_`
-  - [ ] Confirm accepts workers, each with the auto-accept toggle of its row
-    - [ ] Tests: a Planner answer that tries to set it is refused; a fresh plan has every worker switch off; with only main on, the reviewer still starts in `dontAsk`; with only `w1` on, only `w1` starts in `auto`
+  - [x] `PLANNER_MAX_WORKERS` and `SinglePlan` go: the schema (`maxItems`), the Planner's input and `validatePlan()` use `workers.max_per_plan`; worker keys have only letters, digits, `-` and `_`
+  - [x] Confirm accepts workers, each with the auto-accept toggle of its row
+    - [x] Tests: a Planner answer that tries to set it is refused; a fresh plan has every worker switch off; with only main on, the reviewer still starts in `dontAsk`; with only `w1` on, only `w1` starts in `auto`
   - [ ] The Planner's instructions (`apps/app/assets/prompts/planner.md` and the same block in DESIGN.md): a reviewer that runs after a coder lists it in `depends_on`, because that is how it gets the test results. Only the real token shows whether the Planner follows it
   - [ ] New task lists the worker agents too (`plannerAgents()` in `pages/new-task.tsx`)
 - [ ] Step 7. Workers outside the plan
@@ -174,8 +174,8 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 ## Now
 
 - Done: the plan (version 4, approved), steps 0 to 5, two fixes before step 2, three commits after step 2, the small fix before step 5, and the two commits before step 6 (held workers; the 30-second error and "a message never goes out twice", which are two commits in git). The user's browser checks of step 2, of the notice, of the list of points, of step 4, of the small fix and of step 5 passed (the last two on images built from 94f71b3).
-- In progress: nothing.
-- Next: step 6, plans with workers. Nothing of it is written. Where the limit is today: `PLANNER_MAX_WORKERS` and `SinglePlan` in `packages/shared/src/plan.ts`, used in `apps/app/src/services/tasks.ts`, `apps/app/src/planner/service.ts` and `input.ts` ("Orchestration is not available yet"); tests that expect it: `contract` in the runner, `plan` in shared, `planner-input` and `tasks` in app; in the web `plannerAgents()` in `pages/new-task.tsx` and `test/events.ts`. The setting `workers.max_per_plan` (1 to 20, default 5) exists already.
+- In progress: step 6, in three commits. Done: the limit, the schema and Confirm. Left: the Planner's instructions, then New task's agent list and the web fixtures.
+- Next: step 7, workers outside the plan, after the user says so.
 - Open:
   - New SDK version: the write lock goes by `command_lifecycle`, which nothing documents. When the contract tests "the end of a turn, which the write lock waits for" fail, do not take that version before this is solved.
   - Why a session waits is not in the UI yet, only "รอคิว" (step 8). Main is told by `spawn_worker` and `list_workers`. A message that waits stands in the transcript like any other; its event has `unsent`, which step 8 can show.
@@ -183,7 +183,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
   - A message can still go out twice, or be lost from the transcript, in three cases (all in DESIGN.md): the runner stays connected but does not answer for 30 seconds (an error, as before: the message leaves the transcript although the runner may have it); the Planner's messages; Resume of a session that has not had its first turn, when the connection drops just then.
   - When the connection drops twice for the same message, the point that its turn began with can be missing on that message in the transcript. The browser hears only after a reload that a message from the queue is no longer `unsent` (as before; step 8 shows `unsent`).
   - A Bash command that takes longer than its timeout is stopped now. Before, Claude Code moved it to the background and it went on. An agent with a long `npm test` has to give the command a longer timeout.
-  - No worker can start in the real app yet. A plan with workers cannot be confirmed before step 6, and `spawn_worker` refuses keys outside the plan before step 7. What the user can see of step 5 today is two tasks in one workspace.
+  - Before step 7 only workers of the plan that start by themselves can start. A worker set to "รอฉันกด" and one outside the plan are refused by `spawn_worker`, and main is told so.
   - A message from main that crosses with the worker's report (main sends it while the worker is writing the report): the worker reads it and may hand in a second report, which main gets. When the worker ends that turn without one, nobody reminds it, because the newest row between the two is the report.
   - The images on this machine: this file said that they are from 2026-12-19 23:05, after 2fea72f, without the list of points, but the user's check of that list passed later. Not verified, so look before relying on it. App and runner have to be built together: the answer of `snapshot.list` (`next`, `differs`), `harness.call`, `SessionConfig.harness`, `synthetic` of `session.send`, since step 5 `runner.turns`, `session.turnOver` and `session.turnUnclear`, and since commit 2 the `ids` of `session.send` are new. With an older runner nothing would ever leave the queue, and it would refuse every message because of the `ids`. Migration 0007 adds two columns and 0008 a table when the new app starts.
   - Restores from before migration 0007 have no record of where they went. Their points say "เก็บไว้ก่อนย้อนไฟล์" and what changed after them. A restore that changed no file, or ended with an error, has none either.
@@ -506,3 +506,12 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - Broken once: 25 changes, one at a time, in a copy of the repo without `.env` and `agents/`, and a control without a change. All 25 were caught.
 - Not seen in a browser yet. No image built, no Docker used. App and runner have to be built together.
 - Tests: typecheck and lint pass; 1,412 tests pass in 70 files, the whole contract test among them. The helper in `workers.test.ts` was changed after that run, and its file was run again. `checks/dod.mjs` and `checks/ui.mjs` were not run (step 9 runs them).
+
+### Step 6, first part: the limit, the schema and Confirm (2026-12-20)
+
+- `workers.max_per_plan` is the one limit: in the Planner's first message, as `maxItems` in its schema, and in `validatePlan()`, which the card and Confirm use. `PLANNER_MAX_WORKERS` and `SinglePlan` are gone. `WorkerKey` moved from `harness-tools.ts` to `plan.ts` and is the type of a worker's key in a plan.
+- Confirm needed no change: it checks with `validatePlan()` and starts main, and `spawn_worker` already took the switch of the worker's own row (step 4).
+- Measured with the real CLI: it refuses an answer with too many workers, with a key of another form and with an extra field such as `auto_accept` by itself, and the Planner can correct it within the same draft.
+- A setting changed during planning counts at once in the checks, and in the schema when the Planner's process opens again (DESIGN.md "Plan").
+- Broken on purpose, each caught by a test: the setting ignored in the checks, in the first message and in the schema; a worker that follows main's switch; any switch that turns on all workers; worker objects that take extra fields; keys of any form; no limit in the schema.
+- Files, changed: in `packages/shared`: `src/plan.ts`, `src/harness-tools.ts`, `test/plan.test.ts`. In `apps/app`: `src/harness.ts`, `src/planner/input.ts`, `src/planner/service.ts`, `src/services/tasks.ts`, the tests `planner-input`, `planner`, `tasks`, `workers`. In `apps/runner`: `test/contract.test.ts`. `docs/DESIGN.md`.

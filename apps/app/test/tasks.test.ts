@@ -142,7 +142,7 @@ describe('a planning task', () => {
 });
 
 describe('plan validation for the card', () => {
-  it('names the agents that can start, the models, no workers until P3, and the cap', async () => {
+  it('names the agents that can start, the models, the limit on workers of now, and the cap', async () => {
     const id = planningTask();
     const { planValidation } = await detail(id);
     // local-helper has no Ollama model in a fresh harness, so it cannot start and is left out.
@@ -156,9 +156,11 @@ describe('plan validation for the card', () => {
         { name: 'writer', role: 'both' },
       ],
       modelIds: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
-      maxWorkers: 0,
+      maxWorkers: 5,
       taskBudgetCapUsd: 2,
     });
     expect(h.ctx.agents.list().find((a) => a.name === 'local-helper')?.state).not.toBe('valid');
+    await h.ctx.settings.update({ 'workers.max_per_plan': 2 });
+    expect((await detail(id)).planValidation.maxWorkers).toBe(2);
   });
 });

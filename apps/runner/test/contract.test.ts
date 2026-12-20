@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { PermissionResult as SdkPermissionResult, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { ALWAYS_DENIED_TOOLS, AllowRule, CLAUDE_CODE_TOOLS, HARNESS_TOOLS, OTHER_SESSIONS_REFUSAL, RPC_ERROR, SinglePlan, harnessToolId, matchGatewayRoute, outsideRefusal, parseRule, planJsonSchema } from '@harness/shared';
+import { ALWAYS_DENIED_TOOLS, AllowRule, CLAUDE_CODE_TOOLS, HARNESS_TOOLS, OTHER_SESSIONS_REFUSAL, Plan, RPC_ERROR, harnessToolId, matchGatewayRoute, outsideRefusal, parseRule, planJsonSchema } from '@harness/shared';
 import type { HarnessCallParams, HarnessCallResult, HarnessToolName, PermissionRequestParams, PermissionResult, SessionAuth, SessionConfig, SessionEndedParams, SessionRole } from '@harness/shared';
 import { reachesOtherSessions } from '@harness/shared/session-files';
 import { blocksOf, fakeAnthropic } from './fake-anthropic.ts';
@@ -2050,7 +2050,7 @@ describe("Claude Code's session-naming call", { timeout: 3 * SLOW }, () => {
   });
 });
 
-/** A plan as the Planner returns it in Phase 2: single, without workers. */
+/** A plan as the Planner returns it: single, without workers. */
 const singlePlan = (title = 'Add a README') => ({
   title,
   summary_th: 'writer เขียน README ของโปรเจกต์',
@@ -2060,6 +2060,11 @@ const singlePlan = (title = 'Add a README') => ({
   questions: [],
   assumptions: ['The project has no README yet.'],
 });
+const planWorker = (key: string, dependsOn: string[] = []) => ({ key, agent: 'writer', model: 'claude-sonnet-5-5', effort: 'medium', budget_usd: 0.5, brief: 'Write it.', depends_on: dependsOn, run: 'auto' });
+/** One with workers. */
+const teamPlan = (workers = [planWorker('w1'), planWorker('api-tests_2', ['w1'])]) => ({ ...singlePlan(), mode: 'orchestrated', workers });
+/** `workers.max_per_plan`, as Settings has it at first. */
+const MAX_WORKERS = 5;
 const answer = (plan: unknown) => call('StructuredOutput', plan as Record<string, unknown>);
 
 /** Measured for DESIGN.md "Planner" and "ความต่างของ SDK": what Claude Code does with outputFormat. */
@@ -2074,7 +2079,7 @@ describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
     permissionMode: 'dontAsk',
     maxTurns: 3,
     systemPrompt: 'You are the Planner of a local multi-agent harness. You answer with one JSON object that matches the Plan schema.',
-    outputFormat: { type: 'json_schema', schema: planJsonSchema() },
+    outputFormat: { type: 'json_schema', schema: planJsonSchema(MAX_WORKERS) },
     ...overrides,
   });
   /** The Planner's own calls. Claude Code's background calls offer no StructuredOutput tool. */
@@ -2086,9 +2091,9 @@ describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
     const id = `planner-${auth}`;
     const before = api.calls.length;
     await startSession(id, planner({ auth }));
-    await turn(id, answer(singlePlan()));
-    expect(lastResult(id)!.structured_output).toEqual(singlePlan());
-    expect(SinglePlan.parse(lastResult(id)!.structured_output)).toEqual(singlePlan());
+    await turn(id, answer(teamPlan()));
+    expect(lastResult(id)!.structured_output).toEqual(teamPlan());
+    expect(Plan.parse(lastResult(id)!.structured_output)).toEqual(teamPlan());
     expect(asksFor(id)).toEqual([]);
     expect(messages(id).find((m) => m.subtype === 'init')).toMatchObject({ tools: ['StructuredOutput'], permissionMode: 'dontAsk' });
 
@@ -2102,7 +2107,7 @@ describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
     expect(calls).toHaveLength(1);
     expect(offered.map((t) => t.name)).toEqual(['StructuredOutput']);
     // A plain tool with the schema unchanged: the API does not constrain it, Claude Code checks the answer.
-    expect(offered[0]!.input_schema).toEqual(planJsonSchema());
+    expect(offered[0]!.input_schema).toEqual(planJsonSchema(MAX_WORKERS));
     expect(offered[0]).not.toHaveProperty('strict');
     // Opus 5.5 refuses a forced tool_choice; Claude Code sends none.
     expect(body).not.toHaveProperty('tool_choice');
@@ -2119,13 +2124,17 @@ describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
     }
   });
 
-  it('refuses a plan with a worker by itself, reminds once after an answer without the tool, then ends without a plan', async () => {
-    const id = 'planner-refused';
+  it.each([
+    ['more workers than the limit', { ...teamPlan(Array.from({ length: MAX_WORKERS + 1 }, (_, i) => planWorker(`w${i + 1}`))) }, '/workers: must NOT have more than 5 items (got 6)'],
+    ['a worker key with other characters', teamPlan([planWorker('w1"><x')]), '/workers/0/key: must match pattern "^[A-Za-z0-9_-]+$"'],
+    ['a worker with auto-accept', teamPlan([{ ...planWorker('w1'), auto_accept: true } as ReturnType<typeof planWorker>]), '/workers/0: must NOT have additional properties'],
+  ])('refuses a plan with %s by itself, reminds once after an answer without the tool, then ends without a plan', async (what, plan, refusal) => {
+    const id = `planner-refused-${what.replaceAll(' ', '-')}`;
     const before = api.calls.length;
     await startSession(id, planner());
-    const worker = { key: 'w1', agent: 'writer', model: 'claude-sonnet-5-5', effort: 'medium', budget_usd: 1, brief: 'Write it.', depends_on: [], run: 'auto' };
-    await turn(id, answer({ ...singlePlan(), mode: 'orchestrated', workers: [worker] }));
-    expect(toolOutput(id)).toContain('Output does not match required schema: /workers: must NOT have more than 0 items (got 1)');
+    await turn(id, answer(plan));
+    console.info(`[contract] planner, ${what}: ${toolOutput(id)}`);
+    expect(toolOutput(id)).toContain(`Output does not match required schema: ${refusal}`);
     const reminders = messages(id)
       .filter((m) => m.type === 'user')
       .flatMap((m) => blocksOf(m.message))
@@ -2157,10 +2166,10 @@ describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
         return { error: String(error), stderr };
       }
     };
-    const zod = await run(z.toJSONSchema(SinglePlan));
+    const zod = await run(z.toJSONSchema(Plan));
     console.info(`[contract] planner with Zod's $schema: ${zod.stderr.trim().split('\n')[0]}`);
     expect(zod).toMatchObject({ error: expect.any(String), stderr: expect.stringContaining('--json-schema is not a valid JSON Schema') });
-    expect(await run(z.toJSONSchema(SinglePlan, { target: 'draft-7' }))).toMatchObject({ output: singlePlan() });
+    expect(await run(z.toJSONSchema(Plan, { target: 'draft-7' }))).toMatchObject({ output: singlePlan() });
   });
 
   /** Blocks in order, without cache_control, which Claude Code moves to the newest message. */

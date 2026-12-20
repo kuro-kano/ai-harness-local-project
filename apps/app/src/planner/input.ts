@@ -28,7 +28,6 @@ export type CatalogAgent = { name: string; frontmatter: AgentFrontmatter };
 export type PlannerLimits = {
   taskBudgetUsd: number;
   maxConcurrentSessions: number;
-  /** 0 until Phase 3. */
   maxWorkers: number;
 };
 
@@ -91,7 +90,7 @@ function limitsSection(limits: PlannerLimits): string {
       `- Task budget: $${limits.taskBudgetUsd.toFixed(2)} for all sessions of the plan together.`,
       `- Sessions running at once: at most ${limits.maxConcurrentSessions}.`,
       `- Sessions that can edit files (Write, Edit, NotebookEdit or Bash): at most ${FIXED_SETTINGS.writersPerWorkspace} at a time in the workspace.`,
-      limits.maxWorkers === 0 ? '- Orchestration is not available yet: use mode "single" with no workers.' : `- Workers per plan: at most ${limits.maxWorkers}.`,
+      `- Workers per plan: at most ${limits.maxWorkers}.`,
     ].join('\n'),
   ].join('\n\n');
 }

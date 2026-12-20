@@ -5,7 +5,6 @@ import type { Logger } from 'pino';
 import {
   ALWAYS_DENIED,
   OLLAMA_PREFIX,
-  PLANNER_MAX_WORKERS,
   Plan,
   RPC_ERROR,
   RpcError,
@@ -160,7 +159,7 @@ export class PlannerService implements PlannerTraffic {
     const first = buildPlannerInput({
       agents: this.#deps.agents.ready(),
       models: this.#deps.models.load().models,
-      limits: { taskBudgetUsd: budgetCapUsd, maxConcurrentSessions: settings.get('sessions.max_concurrent'), maxWorkers: PLANNER_MAX_WORKERS },
+      limits: { taskBudgetUsd: budgetCapUsd, maxConcurrentSessions: settings.get('sessions.max_concurrent'), maxWorkers: settings.get('workers.max_per_plan') },
       workspace: { files: scan.files, truncated: scan.truncated },
       request: request.request,
     });
@@ -692,7 +691,7 @@ export class PlannerService implements PlannerTraffic {
       systemPrompt: prompt,
       mcp: [],
       idleTimeoutMs: settings.get('sessions.idle_close_minutes') * 60_000,
-      outputFormat: { type: 'json_schema', schema: planJsonSchema() },
+      outputFormat: { type: 'json_schema', schema: planJsonSchema(settings.get('workers.max_per_plan')) },
     };
     const built = buildSessionConfig(snapshot, {
       authMode,

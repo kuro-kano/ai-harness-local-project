@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { SessionRole } from './enums.ts';
-import { Report } from './plan.ts';
+import { Report, WorkerKey } from './plan.ts';
 
 /**
  * The tools a session of the harness gets beside Claude Code's own (DESIGN.md "Harness tools"). The
@@ -16,9 +16,6 @@ export type HarnessToolName = z.infer<typeof HarnessToolName>;
 
 /** As Claude Code names it, in calls, rules and cards. */
 export const harnessToolId = (tool: HarnessToolName) => `mcp__${HARNESS_SERVER}__${tool}`;
-
-/** It stands in the tags around reports and questions. */
-export const WorkerKey = z.string().regex(/^[A-Za-z0-9_-]+$/, 'letters, digits, "-" and "_"');
 
 type HarnessTool = { description: string; input: z.ZodObject };
 

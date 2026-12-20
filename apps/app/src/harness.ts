@@ -113,7 +113,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     queueCheckMs: options.queueCheckMs,
   });
   const undo = new UndoService({ db, runner, sessions, restores });
-  const tasks = new TasksService({ db, approvals, events: sessionEvents, agents, models });
+  const tasks = new TasksService({ db, approvals, events: sessionEvents, agents, models, settings });
   const planner = new PlannerService({
     config,
     db,

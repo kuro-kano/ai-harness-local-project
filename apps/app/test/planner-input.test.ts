@@ -32,7 +32,7 @@ const MODELS = [
 const input = (patch: Partial<PlannerInput> = {}): PlannerInput => ({
   agents: AGENTS,
   models: MODELS,
-  limits: { taskBudgetUsd: 5, maxConcurrentSessions: 3, maxWorkers: 0 },
+  limits: { taskBudgetUsd: 5, maxConcurrentSessions: 3, maxWorkers: 5 },
   workspace: { files: ['src/index.ts', 'README.md', 'src/lib/a.ts'], truncated: false },
   request: 'เพิ่ม README\nwith install steps',
   ...patch,
@@ -116,7 +116,7 @@ Use these ids for model. Local models (ollama:) run on this machine at no cost, 
 - Task budget: $5.00 for all sessions of the plan together.
 - Sessions running at once: at most 3.
 - Sessions that can edit files (Write, Edit, NotebookEdit or Bash): at most 1 at a time in the workspace.
-- Orchestration is not available yet: use mode "single" with no workers.
+- Workers per plan: at most 5.
 
 # Workspace files
 
@@ -219,9 +219,9 @@ with install steps
     expect(buildPlannerInput(input({ agents: [] }))).toContain('No agent can start a session now.\n\n# Models');
   });
 
-  it('allows workers once a phase does', () => {
-    expect(buildPlannerInput(input({ limits: { taskBudgetUsd: 12.5, maxConcurrentSessions: 2, maxWorkers: 5 } }))).toContain(
-      '- Task budget: $12.50 for all sessions of the plan together.\n- Sessions running at once: at most 2.\n- Sessions that can edit files (Write, Edit, NotebookEdit or Bash): at most 1 at a time in the workspace.\n- Workers per plan: at most 5.',
+  it('writes the limits it is given', () => {
+    expect(buildPlannerInput(input({ limits: { taskBudgetUsd: 12.5, maxConcurrentSessions: 2, maxWorkers: 8 } }))).toContain(
+      '- Task budget: $12.50 for all sessions of the plan together.\n- Sessions running at once: at most 2.\n- Sessions that can edit files (Write, Edit, NotebookEdit or Bash): at most 1 at a time in the workspace.\n- Workers per plan: at most 8.',
     );
   });
 });

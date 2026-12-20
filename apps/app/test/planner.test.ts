@@ -2,11 +2,11 @@ import { asc, eq } from 'drizzle-orm';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
 import { planJsonSchema } from '@harness/shared';
-import type { Plan, TaskDetail, WsEvent } from '@harness/shared';
+import type { Plan, PlanWorker, TaskDetail, WsEvent } from '@harness/shared';
 import { events, planLimits, plannerTurns, plans, sessions, tasks, usage, workspaces } from '../src/db/schema.ts';
 import { newId, sha256Hex } from '../src/ids.ts';
 import { RETRY_MESSAGE_START } from '../src/planner/input.ts';
-import { ANTHROPIC_API_URL_FOR_TEST, ANTHROPIC_MODELS_URL_FOR_TEST, browser, connectRunner, fakeFetch, login, recordBroadcasts, startHarness, waitUntil } from './helpers.ts';
+import { ANTHROPIC_API_URL_FOR_TEST, ANTHROPIC_MODELS_URL_FOR_TEST, IDLE, browser, connectRunner, fakeFetch, login, recordBroadcasts, startHarness, tell, waitUntil } from './helpers.ts';
 import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
 
 /** The Planner through the public API and PlannerService, with a fake runner that plays the SDK's messages. */
@@ -103,6 +103,9 @@ const PLAN: Plan = {
   questions: [],
   assumptions: [],
 };
+/** Coder, then the reviewer that gets its report. Main is an orchestrator, which cannot write, so nothing waits for its turn to end. */
+const worker = (key: string, patch: Partial<PlanWorker> = {}): PlanWorker => ({ key, agent: 'coder', model: 'claude-sonnet-5-5', effort: 'high', budget_usd: 0.5, brief: 'Fix it.', depends_on: [], run: 'auto', ...patch });
+const TEAM: Plan = { ...PLAN, mode: 'orchestrated', main: { ...PLAN.main, agent: 'orchestrator' }, workers: [worker('w1'), worker('w2', { agent: 'reviewer', brief: 'Review the fix.', depends_on: ['w1'] })] };
 const INIT = { type: 'system', subtype: 'init', session_id: 'sdk-p1', tools: ['StructuredOutput'] };
 const answer = (plan: unknown) => ({ type: 'result', subtype: 'success', is_error: false, terminal_reason: 'completed', result: '', structured_output: plan });
 const NO_PLAN = { type: 'result', subtype: 'success', is_error: false, terminal_reason: 'completed', result: 'Here is my plan: …' };
@@ -186,7 +189,7 @@ describe('a new task with the Planner', () => {
       maxTurns: 3,
       cwd: `/workspaces/${name}`,
       mcpServers: {},
-      outputFormat: { type: 'json_schema', schema: planJsonSchema() },
+      outputFormat: { type: 'json_schema', schema: planJsonSchema(5) },
     });
     expect(starts()[0]!.systemPrompt).toEqual(h.ctx.plannerPrompt);
     expect(starts()[0]!.resume).toBeUndefined();
@@ -306,6 +309,38 @@ describe('a draft', () => {
     await settled(taskId);
     expect(task(taskId)).toMatchObject({ plannerStatus: 'failed', plannerErrorJson: { code: 'no_plan', reason: 'invalid_twice', resetsAt: null } });
     expect((await detail(taskId)).planner).toMatchObject({ state: 'failed', lastDraft: { outcome: 'failed', error: { code: 'no_plan', reason: 'invalid_twice' } } });
+    expect(versions(taskId)).toEqual([]);
+  });
+
+  it('takes the limit on workers from Settings: in the first message, in the schema and in the checks', async () => {
+    await boot();
+    await h.ctx.settings.update({ 'workers.max_per_plan': 1 });
+    const taskId = await createTask();
+    expect(messages()[0]).toContain('- Workers per plan: at most 1.');
+    expect(starts()[0]!.outputFormat).toEqual({ type: 'json_schema', schema: planJsonSchema(1) });
+    await play(taskId, INIT, answer(TEAM));
+    await waitUntil(() => messages().length === 2);
+    expect(messages()[1]).toContain('- 2 workers exceed the maximum of 1');
+    const fewer: Plan = { ...TEAM, workers: [worker('w1')] };
+    await play(taskId, INIT, answer(fewer));
+    await settled(taskId);
+    expect(versions(taskId)).toMatchObject([{ version: 1, status: 'proposed', json: fewer }]);
+  });
+
+  it.each([
+    ['a worker', { ...TEAM, workers: [{ ...worker('w1'), auto_accept: true }] }],
+    ['a worker, in another spelling', { ...TEAM, workers: [{ ...worker('w1'), autoAccept: true }] }],
+    ['main', { ...TEAM, main: { ...TEAM.main, auto_accept: true } }],
+    ['the plan', { ...TEAM, auto_accept: ['main', 'w1'] }],
+  ])('refuses an answer that turns on auto-accept for %s, and stores nothing of it', async (_where, plan) => {
+    await boot();
+    const taskId = await createTask();
+    await play(taskId, INIT, answer(plan));
+    await waitUntil(() => messages().length === 2);
+    expect(messages()[1]).toMatch(/auto_?accept/iu);
+    await play(taskId, INIT, answer(plan));
+    await settled(taskId);
+    expect(task(taskId)).toMatchObject({ plannerStatus: 'failed', plannerErrorJson: { code: 'no_plan', reason: 'invalid_twice' } });
     expect(versions(taskId)).toEqual([]);
   });
 
@@ -769,8 +804,7 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     await boot();
     h.ctx.models.addOllamaModels(['qwen3:4b']);
     const { taskId, v1 } = await ready();
-    const worker = (key: string, model: string) => ({ key, agent: 'writer', model, effort: 'low' as const, budget_usd: 0.5, brief: 'Write.', depends_on: [], run: 'auto' as const });
-    const edited: Plan = { ...PLAN, mode: 'orchestrated', workers: [worker('w1', 'claude-haiku-5-5'), worker('w2', 'ollama:qwen3:4b')] };
+    const edited: Plan = { ...PLAN, mode: 'orchestrated', workers: [worker('w1', { model: 'claude-haiku-5-5' }), worker('w2', { model: 'ollama:qwen3:4b' })] };
     // In the plan's order, once each.
     expect((await saveEdits(v1, edited, ['w1', 'main', 'w1'])).body.autoAccept).toEqual(['main', 'w1']);
     expect(await saveEdits(v1, { ...edited, title: 'x' }, ['main', 'w2'])).toMatchObject({ status: 409, code: 'auto_accept_unavailable' });
@@ -785,6 +819,52 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     const { sessionId } = (await post(`/plans/${v1}/approve`)).body as { sessionId: string };
     expect(starts().find((c) => c.sessionId === sessionId)).toMatchObject({ model: 'ollama:qwen3:4b', permissionMode: 'acceptEdits' });
     expect(mainRows(taskId)).toMatchObject([{ provider: 'ollama', autoAccept: false }]);
+  });
+
+  describe('a plan with workers', () => {
+    const spawn = (main: string, key: string) => runner.peer.request('harness.call', { id: main, toolUseId: newId(), tool: 'spawn_worker', args: { key } });
+    const keyed = (taskId: string, key: string) => mainRows(taskId).find((s) => s.key === key)!;
+    async function team(): Promise<{ taskId: string; v1: string }> {
+      const taskId = await createTask();
+      await play(taskId, INIT, answer(TEAM));
+      await settled(taskId);
+      return { taskId, v1: versions(taskId)[0]!.id };
+    }
+
+    it('waits with every switch off; Confirm starts main alone, which knows its workers and can start them', async () => {
+      await boot();
+      const { taskId, v1 } = await team();
+      expect((await detail(taskId)).plans).toMatchObject([{ plan: TEAM, autoAccept: [], warnings: [] }]);
+      const { status, body } = await post(`/plans/${v1}/approve`);
+      expect(status).toBe(200);
+      expect(mainRows(taskId).map((s) => [s.key, s.agent, s.autoAccept])).toEqual([['main', 'orchestrator', false]]);
+      const protocol = JSON.stringify(starts().find((c) => c.sessionId === body.sessionId)!.systemPrompt);
+      expect(protocol).toContain('- w1: coder (claude-sonnet-5-5): Fix it.\\n- w2: reviewer (claude-sonnet-5-5): Review the fix.');
+      expect(await spawn(body.sessionId, 'w1')).toEqual({ content: 'started' });
+      expect((await spawn(body.sessionId, 'w2')).content).toMatch(/^queued: it waits for the report of w1/);
+      expect(mainRows(taskId).map((s) => [s.key, s.agent, s.autoAccept])).toEqual([['main', 'orchestrator', false], ['w1', 'coder', false], ['w2', 'reviewer', false]]);
+    });
+
+    it.each([
+      [['main'], { main: 'auto', w1: 'acceptEdits', w2: 'dontAsk' }],
+      [['w1'], { main: 'default', w1: 'auto', w2: 'dontAsk' }],
+      [['w2'], { main: 'default', w1: 'acceptEdits', w2: 'auto' }],
+    ])('only %j on: each session starts in the mode of its own row', async (on, modes) => {
+      await boot();
+      const { taskId, v1 } = await team();
+      expect((await saveEdits(v1, null, on)).body.autoAccept).toEqual(on);
+      const { sessionId: main } = (await post(`/plans/${v1}/approve`)).body as { sessionId: string };
+      await spawn(main, 'w1');
+      await spawn(main, 'w2');
+      const modeOf = (id: string) => starts().find((c) => c.sessionId === id)?.permissionMode;
+      await waitUntil(() => modeOf(keyed(taskId, 'w1').id) !== undefined);
+      // w2 waits for the report of w1.
+      await runner.peer.request('harness.call', { id: keyed(taskId, 'w1').id, toolUseId: newId(), tool: 'submit_report', args: { status: 'done', summary: 'npm test: 12 passed.', artifacts: [], open_issues: [] } });
+      tell(runner, keyed(taskId, 'w1').id, [{ ...INIT, session_id: 'sdk-w1' }, { type: 'result', subtype: 'success', is_error: false, terminal_reason: 'completed', result: 'Done.' }, IDLE]);
+      await waitUntil(() => modeOf(keyed(taskId, 'w2').id) !== undefined);
+      expect(Object.fromEntries(mainRows(taskId).map((s) => [s.key, modeOf(s.id)]))).toEqual(modes);
+      expect(mainRows(taskId).filter((s) => s.autoAccept).map((s) => s.key)).toEqual(on);
+    });
   });
 
   it('Confirm approves the edits saved before it; an edit that comes after it finds the plan approved', async () => {

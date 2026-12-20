@@ -7,8 +7,9 @@ import { AgentRole, Effort } from './enums.ts';
  *
  * Structured outputs require every field and `additionalProperties: false` on every
  * object, so the schema is strict and has no optional fields. Length and count limits
- * (title ≤ 60 characters, budgets, worker count) are not JSON Schema constraints here:
- * they live in validatePlan, which the harness runs after parsing (DESIGN.md "Plan").
+ * (title ≤ 60 characters, budgets, worker count) are not part of it: they live in
+ * validatePlan, which the harness runs after parsing (DESIGN.md "Plan"). Only planJsonSchema
+ * also has the worker count.
  */
 export const PlanMain = z.strictObject({
   agent: z.string(),
@@ -19,8 +20,11 @@ export const PlanMain = z.strictObject({
 });
 export type PlanMain = z.infer<typeof PlanMain>;
 
+/** A worker's key stands in the tags around its reports, in messages and in the Plan card. */
+export const WorkerKey = z.string().regex(/^[A-Za-z0-9_-]+$/, 'letters, digits, "-" and "_"');
+
 export const PlanWorker = z.strictObject({
-  key: z.string(),
+  key: WorkerKey,
   agent: z.string(),
   model: z.string(),
   effort: Effort,
@@ -67,30 +71,25 @@ export const Plan = z.strictObject({
 export type Plan = z.infer<typeof Plan>;
 
 /**
- * What the Planner answers with until Phase 3: a plan without workers (DESIGN.md "Plan"). The
- * limit is `maxItems: 0` in the JSON schema, and Claude Code refuses an answer with a worker by
- * itself (measured with SDK 0.3.337), so the rule does not wait for validatePlan.
+ * The JSON schema the Planner answers with, for at most `maxWorkers` workers (`workers.max_per_plan`).
+ * Claude Code refuses an answer with more by itself, and one with a key that WorkerKey does not allow
+ * (measured with SDK 0.3.337), so the Planner corrects it within the same draft. It checks answers with
+ * draft-07 and refuses to start with Zod's draft 2020-12 `$schema`, so the schema is made for draft-07
+ * and sent without `$schema`.
  */
-export const SinglePlan = Plan.extend({ workers: z.array(PlanWorker).max(0) });
-
-/**
- * The JSON schema the Planner answers with. Claude Code checks answers with draft-07 and refuses to
- * start with Zod's draft 2020-12 `$schema`, so it is made for draft-07 and sent without `$schema`.
- */
-export function planJsonSchema(schema: typeof Plan | typeof SinglePlan = SinglePlan): Record<string, unknown> {
+export function planJsonSchema(maxWorkers: number): Record<string, unknown> {
+  const schema = Plan.extend({ workers: z.array(PlanWorker).max(maxWorkers) });
   const { $schema: _draft, ...rest } = z.toJSONSchema(schema, { target: 'draft-7' });
   return rest;
 }
 
 export const PLAN_TITLE_MAX = 60;
 
-/** Workers a plan may have until Phase 3, where `workers.max_per_plan` takes over. */
-export const PLANNER_MAX_WORKERS = 0;
-
 /** What validatePlan checks a plan against. The Task view gets it too, to check inline edits. */
 export const PlanValidationContext = z.object({
   agents: z.array(z.object({ name: z.string(), role: AgentRole })),
   modelIds: z.array(z.string()),
+  /** `workers.max_per_plan`. */
   maxWorkers: z.number().int().nonnegative(),
   taskBudgetCapUsd: z.number(),
 });

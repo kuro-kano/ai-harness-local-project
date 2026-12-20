@@ -45,7 +45,7 @@ async function ends(id: string, reason: 'exited' | 'idle_timeout') {
 }
 
 const WORKER: PlanWorker = { key: 'w1', agent: 'coder', model: 'claude-sonnet-5-5', effort: 'low', budget_usd: 0.5, brief: 'Write the fix.', depends_on: [], run: 'auto' };
-/** The main session of a task, in its first turn. It cannot write, so its workers need not wait for it (turns.test.ts is about those that do). Confirm takes no workers before P3 step 6, so the plan gets them afterwards. */
+/** The main session of a task, in its first turn. It cannot write, so its workers need not wait for it (turns.test.ts is about those that do). It skips the Planner, so the plan gets its workers afterwards, also ones that Confirm would refuse. */
 async function startTask(workers: Partial<PlanWorker>[] = [{}], { autoAccept = [], agent = 'orchestrator' }: { autoAccept?: string[]; agent?: string } = {}) {
   const workspaceId = newId();
   h.ctx.db.insert(workspaces).values({ id: workspaceId, name: 'demo' }).run();
