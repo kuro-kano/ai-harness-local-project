@@ -173,7 +173,7 @@ export class Orchestrator {
         const lines = agents.map((a) => `- ${a.name}: ${a.description}`);
         return act(refused(`${why} Call spawn_worker again with a brief and one of these agents:\n${lines.join('\n') || '(none)'}`));
       }
-      return act(refused(`Workers outside the approved plan cannot be started yet. Do the work of ${key} yourself.`));
+      return act(refused(`Workers outside the approved plan cannot be started yet. Do the work of ${key} yourself only if you have the tools it needs. Otherwise tell the user what is needed.`));
     }
     if (planned.run === 'manual') return act(refused(`The plan says that the user starts ${key}, which is not possible yet. Go on without it, and say so in your answer.`));
 

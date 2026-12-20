@@ -8,6 +8,7 @@ import { fromMainText, fromWorkersText, harnessText, planPromptText } from '@/li
 import { SavedOutputsContext, savedSizes } from '@/lib/saved-output.ts';
 import type { SavedOutputs } from '@/lib/saved-output.ts';
 import { isShownAsTodo } from '@/lib/todos.ts';
+import { toolLabel } from '@/lib/tools.ts';
 import type { PartialBlock, ToolItem, TranscriptItem } from '@/lib/transcript.ts';
 import { transcripts } from '@/stores/transcripts.ts';
 import type { OpenTranscript } from '@/stores/transcripts.ts';
@@ -186,7 +187,7 @@ function Writing({ block, name }: { block: PartialBlock; name: string }) {
       </Said>
     );
   }
-  if (block.type === 'tool_use') return <p className="m-0 pl-[18px] text-small text-muted">กำลังเตรียม {block.toolName}…</p>;
+  if (block.type === 'tool_use') return <p className="m-0 pl-[18px] text-small text-muted">กำลังเตรียม {toolLabel(block.toolName ?? '')}…</p>;
   if (block.type === 'thinking') {
     // No text yet, or a model that sends none.
     if (!text.trim()) return <p className="m-0 pl-[18px] text-small text-muted">กำลังคิด…</p>;

@@ -4,7 +4,7 @@ import { OTHER_SESSIONS_REFUSAL, UNCHECKED_REFUSAL, outsideRefusal } from '@harn
 import type { SessionEventDto } from '@harness/shared';
 import { currentActivity } from '@/lib/activity.ts';
 import { isShownAsTodo, todoList } from '@/lib/todos.ts';
-import { changeOf, changedFiles, outcomeText, toolArg, toolDescription, toolIcon } from '@/lib/tools.ts';
+import { changeOf, changedFiles, outcomeText, toolArg, toolDescription, toolIcon, toolLabel } from '@/lib/tools.ts';
 import { EMPTY_TRANSCRIPT, applyDelta, applyEvents } from '@/lib/transcript.ts';
 import type { ToolItem, Transcript } from '@/lib/transcript.ts';
 import { assistant, calls, created, event, textBlock, thinkingBlock, toolBlock, toolResult, updated } from './events.ts';
@@ -204,6 +204,25 @@ describe('tool rows and changed files', () => {
     expect(toolArg('Bash', { command: 'npm test', description: 'x' })).toBe('npm test');
     expect(toolArg('Grep', { pattern: 'TODO', path: '/w/src' }, '/w')).toBe('TODO ใน src');
     expect(toolArg('mcp__x__y', {})).toBe('');
+  });
+
+  it.each([
+    ['list_workers', {}, 'ดูรายชื่อ worker'],
+    ['spawn_worker', { brief: 'Do it.', agent: 'writer', key: 'w1' }, 'สร้าง worker w1 (writer)'],
+    ['spawn_worker', { brief: 'Do it.', key: 'w1' }, 'สร้าง worker w1'],
+    ['message_worker', { text: 'Go on.', key: 'w1' }, 'ส่งข้อความถึง w1'],
+    ['report_progress', { text: 'half' }, 'ความคืบหน้า half'],
+    ['submit_report', { summary: 'Fixed.', status: 'done' }, 'ส่ง report done'],
+    ['ask_parent', { question: 'Which?' }, 'ถาม main Which?'],
+  ])('names a harness tool by what it does (%s)', (tool, input, row) => {
+    const name = `mcp__harness__${tool}`;
+    expect(`${toolLabel(name)} ${toolArg(name, input)}`.trim()).toBe(row);
+    // Also in the line that says what the session does now.
+    expect(currentActivity(build(event(1, 'assistant', assistant('m1', toolBlock('a', name, input)))), 's')).toBe(row);
+  });
+
+  it('leaves the tools of other servers and those of Claude Code their names', () => {
+    for (const name of ['Bash', 'mcp__files__spawn_worker', 'spawn_worker', 'mcp__harness__other']) expect(toolLabel(name)).toBe(name);
   });
 
   it("takes a call's own description from the tools that have one", () => {

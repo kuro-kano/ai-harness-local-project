@@ -224,7 +224,10 @@ describe('spawn_worker', () => {
     expect(list.content).toMatch(/^new is not in the approved plan\. Call spawn_worker again with a brief and one of these agents:\n- coder: /);
     expect(list.content).not.toContain('- orchestrator:');
     expect((await use(main, 'spawn_worker', { key: 'new', agent: 'orchestrator', brief: 'x' })).content).toContain('There is no worker agent orchestrator.');
-    expect((await use(main, 'spawn_worker', { key: 'new', agent: 'coder', brief: 'x' })).content).toContain('cannot be started yet');
+    // An orchestrator has no tools to write with, so it is not told to do the work in any case.
+    expect((await use(main, 'spawn_worker', { key: 'new', agent: 'coder', brief: 'x' })).content).toBe(
+      'Workers outside the approved plan cannot be started yet. Do the work of new yourself only if you have the tools it needs. Otherwise tell the user what is needed.',
+    );
     expect((await use(main, 'spawn_worker', { key: 'w1' })).content).toContain('The plan says that the user starts w1');
     expect((await use(main, 'spawn_worker', { key: 'main' })).isError).toBe(true);
     expect((await use(main, 'list_workers')).content).toBe('Workers of this task:\n- w1: coder, not started (the user starts it).');

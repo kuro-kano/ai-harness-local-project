@@ -1,14 +1,37 @@
 import { FilePen, Globe, Plug, Search, Terminal, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { OTHER_SESSIONS_REFUSAL, OUTSIDE_REFUSAL, UNCHECKED_REFUSAL, harnessRefusal } from '@harness/shared';
+import { HarnessToolName, OTHER_SESSIONS_REFUSAL, OUTSIDE_REFUSAL, UNCHECKED_REFUSAL, harnessRefusal, harnessToolId } from '@harness/shared';
 import { isTodoTool } from './todos.ts';
 import type { ToolItem, TranscriptItem } from './transcript.ts';
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
+const HARNESS_LABELS: Record<HarnessToolName, string> = {
+  spawn_worker: 'สร้าง worker',
+  message_worker: 'ส่งข้อความถึง',
+  list_workers: 'ดูรายชื่อ worker',
+  report_progress: 'ความคืบหน้า',
+  submit_report: 'ส่ง report',
+  ask_parent: 'ถาม main',
+};
+const HARNESS_TOOL = new Map<string, HarnessToolName>(HarnessToolName.options.map((tool) => [harnessToolId(tool), tool]));
+
+/** What a tool is called in the UI: the harness's own ones by what they do, any other by its name. */
+export function toolLabel(name: string): string {
+  const own = HARNESS_TOOL.get(name);
+  return own ? HARNESS_LABELS[own] : name;
+}
+
 /** What a call is about, in one line: the command, the file, the pattern. */
 export function toolArg(name: string, input: Record<string, unknown>, cwd = ''): string {
-  switch (name) {
+  switch (HARNESS_TOOL.get(name) ?? name) {
+    case 'spawn_worker':
+      // Only a worker outside the plan has its agent in the call.
+      return [str(input.key), input.agent ? `(${str(input.agent)})` : ''].filter(Boolean).join(' ');
+    case 'message_worker':
+      return str(input.key);
+    case 'submit_report':
+      return str(input.status);
     case 'Read':
     case 'Write':
     case 'Edit':

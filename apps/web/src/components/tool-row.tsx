@@ -1,7 +1,7 @@
 import { ChevronRight } from 'lucide-react';
 import { createElement, memo, useContext, useId, useState } from 'react';
 import { SavedOutputsContext, savedOutputOf, savedPaths, withSavedLabels } from '@/lib/saved-output.ts';
-import { changeOf, outcomeText, refusalOf, toolArg, toolDescription, toolIcon } from '@/lib/tools.ts';
+import { changeOf, outcomeText, refusalOf, toolArg, toolDescription, toolIcon, toolLabel } from '@/lib/tools.ts';
 import type { ToolItem } from '@/lib/transcript.ts';
 import { cn } from '@/lib/utils.ts';
 import { ChangeView } from './change-view.tsx';
@@ -44,8 +44,8 @@ export const ToolRow = memo(function ToolRow({ item, waiting, working, cwd }: { 
           {/* A fixed width, so that the targets of all rows line up. */}
           <span className="flex w-24 flex-none items-center gap-1.5 font-medium text-accent transition-colors group-hover:text-tool-active group-focus-visible:text-tool-active group-aria-expanded:text-tool-active sm:w-34">
             {createElement(toolIcon(item.name), { 'aria-hidden': true, className: 'size-3.5 flex-none' })}
-            <span className="min-w-0 truncate" title={item.name}>
-              {item.name}
+            <span className="min-w-0 truncate" title={toolLabel(item.name)}>
+              {toolLabel(item.name)}
             </span>
           </span>
           {description ? (

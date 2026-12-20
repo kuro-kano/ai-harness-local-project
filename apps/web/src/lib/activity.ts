@@ -1,6 +1,6 @@
 import { withSavedLabels } from './saved-output.ts';
 import { isTodoTool, todoList } from './todos.ts';
-import { toolArg, toolDescription } from './tools.ts';
+import { toolArg, toolDescription, toolLabel } from './tools.ts';
 import type { Transcript } from './transcript.ts';
 
 /**
@@ -16,5 +16,5 @@ function activity({ items, turnFrom, info }: Activity): string {
   if (doing) return doing.activeText || doing.text;
   const call = items.slice(turnFrom).findLast((item) => item.kind === 'tool' && !isTodoTool(item.name));
   if (call?.kind !== 'tool') return '';
-  return toolDescription(call.name, call.input) || `${call.name} ${toolArg(call.name, call.input, info?.cwd)}`.trim();
+  return toolDescription(call.name, call.input) || `${toolLabel(call.name)} ${toolArg(call.name, call.input, info?.cwd)}`.trim();
 }
