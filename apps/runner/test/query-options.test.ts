@@ -19,8 +19,8 @@ const RUNNER_ENV = {
   CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1',
 };
 const GATEWAY = { ANTHROPIC_BASE_URL: 'http://app:3001', ANTHROPIC_AUTH_TOKEN: 'hst_1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' };
-/** In every session: a folder of its own (the test config is for session s1), no memory, and the event that says when a turn is over. */
-const ALWAYS = { CLAUDE_CONFIG_DIR: '/sessions/s1', CLAUDE_CODE_TMPDIR: '/sessions/s1/tmp', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' };
+/** In every session: a folder of its own (the test config is for session s1), no memory, the event that says when a turn is over, and no background commands. */
+const ALWAYS = { CLAUDE_CONFIG_DIR: '/sessions/s1', CLAUDE_CODE_TMPDIR: '/sessions/s1/tmp', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' };
 const build = (overrides: Partial<SessionConfig>) =>
   buildQueryOptions(sessionConfig(overrides), { env: RUNNER_ENV, executable: '/bin/claude', sessionsDir: '/sessions', oauthToken: 'plan-token' });
 
@@ -139,7 +139,7 @@ describe('buildQueryOptions', () => {
   });
 
   it('config.env cannot move a session to another folder, turn memory on or the state events off', () => {
-    expect(build({ env: { CLAUDE_CONFIG_DIR: '/sessions/other', CLAUDE_CODE_TMPDIR: '/tmp', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '0' } }).env).toMatchObject(ALWAYS);
+    expect(build({ env: { CLAUDE_CONFIG_DIR: '/sessions/other', CLAUDE_CODE_TMPDIR: '/tmp', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '0', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0' } }).env).toMatchObject(ALWAYS);
   });
 
   it.each(['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'])("gateway: refuses to start without app's %s", (name) => {

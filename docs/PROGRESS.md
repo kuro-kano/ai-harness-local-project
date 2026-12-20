@@ -125,14 +125,16 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
   - [x] The refusal of a worker outside the plan no longer tells an orchestrator to do work that it has no tools for
   - [x] Harness tools have a Thai label and their key argument in the transcript, in "what it does now" and in "กำลังเตรียม …"
 - [ ] Step 5. The queue
-  - [ ] First: decisions 1 and 2 of "Now" into DESIGN.md; no background commands (the variable, its contract test, the two contract tests that use one, the note for P5)
+  - [x] First: decisions 1 to 3 of 2026-12-20 into DESIGN.md; no background commands (the variable, its contract test, the two contract tests that use one, the note for P5); a line in both protocols that no process stays behind
+  - [x] Measured, with a contract test: whether the ids of messages tell which turn an `idle` belongs to. Not reliably, so step 5 stopped there
+  - [ ] **Waiting for the user**: what the lock uses for "the turn is really over" ("Now")
   - [ ] The report summaries of `depends_on` in a brief, each in its own `<worker_report key="…" status="…">` as main gets them (decided by the user on 2026-12-20; the line about it is in the worker protocol already). The brief itself has no flag
   - [ ] `sessions/queue.ts`, a pure function tested as a table: `depends_on` (the reports' summaries at the end of the brief), slots, write lock, the 5-hour limit (`holdNewWorkers()`), Ollama down, runner away
   - [ ] A writing turn goes lock, snapshot, message, in this order. A restore takes the lock too. Tests: the order, and that a waiting turn's snapshot holds what the turn before it wrote
   - [ ] Nothing holds a lock or a slot forever (gaps 4 and 10): both are worked out from the statuses in the database and from what the runner says is in a turn, for which `runner.hello` and what follows it are extended. Checked after every change, and every 30 seconds while something waits
     - [ ] Tests with the fake runner: each case of gap 10, and Stop while Claude Code is still finishing
   - [ ] Stop task clears the queue; queued sessions survive a restart; a limited session goes back through the queue
-  - [ ] Known limit, in DESIGN.md: decision 1 stops Claude Code's own background commands. A process that a Bash command starts with `&` may still write after its turn, without the lock (not measured)
+  - [x] Known limit, in DESIGN.md: a process that a Bash command starts with `&` goes on writing after its command, its turn and its session, without the lock (measured, with a contract test)
   - [ ] Measured: memory of several open sessions in the runner (limit 4 GB)
 - [ ] Step 6. Plans with workers
   - [ ] `PLANNER_MAX_WORKERS` and `SinglePlan` go: the schema (`maxItems`), the Planner's input and `validatePlan()` use `workers.max_per_plan`; worker keys have only letters, digits, `-` and `_`
@@ -141,7 +143,7 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
   - [ ] The Planner's instructions (`apps/app/assets/prompts/planner.md` and the same block in DESIGN.md): a reviewer that runs after a coder lists it in `depends_on`, because that is how it gets the test results. Only the real token shows whether the Planner follows it
   - [ ] New task lists the worker agents too (`plannerAgents()` in `pages/new-task.tsx`)
 - [ ] Step 7. Workers outside the plan
-  - [ ] A `spawn_worker` that would start nothing is refused at once, without a card, in plan mode too (decision 2 of "Now"). Test
+  - [ ] A `spawn_worker` that would start nothing is refused at once, without a card, in plan mode too (decided by the user on 2026-12-20, DESIGN.md "Harness tools"). Test
   - [ ] `plan_delta` in `PendingApproval` and `ApprovalDecision`; a card in `card-tray.tsx`, also for "รอฉันกด"; the answer reaches main as a message
   - [ ] It always waits for the user, also with auto-accept on; it survives a restart, and Stop closes it
   - [ ] One card, not two (decided by the user on 2026-12-20, DESIGN.md "Harness tools"): in plan mode the runner asks for `spawn_worker` first. When that call gets a plan delta card anyway, app answers the `permission.request` with allow itself and opens no approval card. Test in app, for a key outside the plan and for a manual worker; the runner's half has its contract test
@@ -166,18 +168,16 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan (version 4, approved), steps 0 to 4, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and three commits after step 2: `gitFiles()`, the notice to the sessions after a restore, and the list of points on the restore page. The user's browser checks of step 2 and of the notice passed on 2026-12-19, and the one of the list of points on 2026-12-20. The one of step 4 passed on 2026-12-20, and the three small things it found are fixed.
-- In progress: nothing.
-- Next: step 5, the queue. Not started. It begins with the two decisions below going into DESIGN.md.
-- Decisions not in DESIGN.md (the user, 2026-12-20):
-  1. Background commands, for step 5. Every `query()` the runner starts (main, workers, Planner, Ollama sessions) gets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. Reason: a turn that Claude Code starts by itself when a background command ends would run without snapshot or write lock, and a background process would not outlive the session anyway (the runner closes idle sessions, a worker ends after its report). An agent that needs a server starts it, checks it and stops it inside one foreground Bash command. A contract test against the real CLI shows that a background command cannot be started with the variable set. If the CLI behaves differently (the variable is ignored, or Bash still runs in the background), stop and tell the user. Also add to "Notes for later phases": revisit in P5 with the PreToolUse hook (take the lock and the snapshot before the first write of any turn, including turns the CLI starts) if a real need for long-running servers shows up.
-  2. `spawn_worker` is checked before the card, for step 7. A call that would start nothing (no agent given, an unknown agent, or any other input error) is refused at once with an error that says why, with no card, in plan mode too. A card appears only for a call that would start a worker if approved.
-- Read for step 5, nothing built or measured:
-  - The variable belongs in `sessionEnv()` of `apps/runner/src/query-options.ts`, which `limits.ts` goes through too. `apps/runner/test/query-options.test.ts` has the fixed variables in `ALWAYS`. Two places in `contract.test.ts` start background commands and read their `.output` file (`otherSession()`, and "the files a session works with still open"), so they have to change.
-  - In DESIGN.md decision 1 touches the env table, row 39 of the SDK table ("ยังไม่ได้ตัดสินใจ (P3 step 5)") and "Worker, คิว และ write lock"; decision 2 touches "Harness tools".
-  - The SDK's types say that a `result` and the first reply of a turn name the messages the turn took (`user_message_uuids`), when each message was sent with a `uuid`, and that `interrupt()` returns the ones that still wait (`still_queued`). That could tell which turn an `idle` belongs to. Not measured.
+- Done: the plan (version 4, approved), steps 0 to 4, two fixes before step 2, three commits after step 2, the small fix before step 5, and the first part of step 5: decisions 1 to 3 of 2026-12-20 are in DESIGN.md, and there are no background commands any more. The user's browser checks of step 2, of the notice, of the list of points and of step 4 passed. The one of the small fix is still to come, together with step 5.
+- In progress: step 5. It stopped on 2026-12-20 at a question for the user, as agreed: the ids of messages do not tell reliably which turn an `idle` belongs to. Nothing of the queue or the lock is built.
+- Waiting for the user: what the write lock uses to know that a turn is over. Measured (DESIGN.md "ความต่างของ SDK" row 40, the log below):
+  - `user_message_uuids` of a `result` leaves out a worker's report (`isSynthetic`) that joined the turn during a tool call. At that `idle` it looks like a report that still waits, so a lock that goes by the names would never be given back, or would be given away too early.
+  - Way A (recommended): the `command_lifecycle` events. Each message gets an id, and a turn is over at an `idle` when every message sent has `completed` or `cancelled`. Right at all 409 idles measured. The SDK has no type for this event; the version is pinned, and the contract test fails when it changes. If an event were missing, the lock would be held until the process ends, not given away.
+  - Way B: only the documented names. The runner then holds a report back until the turn is over, so that it always starts a turn of its own, and those are named. Main hears of a report later, at the end of its turn and not after its tool call, which changes DESIGN.md "รัน" point 6.
+- Next: the answer goes into DESIGN.md, then the rest of step 5.
 - Open:
-  - For step 5: `idle` can belong to the turn before. A message sent right after a `result` is followed by the `idle` of the old turn and then by `running`. The lock must not be given away on that `idle`.
+  - For step 5: `idle` can belong to the turn before. A message sent right after a `result` is followed by the `idle` of the old turn and then by `running`. The lock must not be given away on that `idle`. See "Waiting for the user" above.
+  - A Bash command that takes longer than its timeout is stopped now. Before, Claude Code moved it to the background and it went on. An agent with a long `npm test` has to give the command a longer timeout.
   - No worker can start in the real app yet. A plan with workers cannot be confirmed before step 6, and `spawn_worker` refuses keys outside the plan before step 7. That is also why step 4 without the write lock does no harm: two sessions of one task never write at the same time.
   - A message from main that crosses with the worker's report (main sends it while the worker is writing the report): the worker reads it and may hand in a second report, which main gets. When the worker ends that turn without one, nobody reminds it, because the newest row between the two is the report.
   - The images on this machine: this file said that they are from 2026-12-19 23:05, after 2fea72f, without the list of points, but the user's check of that list passed later. Not verified, so look before relying on it. App and runner have to be built together: the answer of `snapshot.list` (`next`, `differs`), `harness.call`, `SessionConfig.harness` and `synthetic` of `session.send` are new. Migration 0007 adds two columns and 0008 a table when the new app starts.
@@ -243,6 +243,7 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - P4, local jobs: write their usage with `usage.kind = local_job` (migration 0003). The Planner's numbers count only `planner` rows, so a local job that names a task is not charged to the Planner.
 - P4: the "average planner cost" hint in New task, from the Usage data.
 - P5, `PreToolUse` hook: it allows only `/workspaces` and the session's own `/sessions/<session id>` (DESIGN.md, P5 prompt).
+- P5, `PreToolUse` hook, background commands (decided by the user on 2026-12-20): revisit when a real need for long-running servers shows up. The hook would take the lock and the snapshot before the first write of any turn, also of one that Claude Code starts by itself. The fix for a process that a Bash command starts with `&` belongs here too: it goes on writing after its turn and its session.
 - P5, fork: the transcript has to be copied into the new session's folder first.
 - P5, Bash isolation: the SDK's `sandbox` option was checked in the runner image and works there without forcing permission mode `default`. The measurements and open points are in DESIGN.md (P5 prompt, commit 1d58c39). Show the user the choices before building it.
 
@@ -447,3 +448,14 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - Seen in a real browser (Chromium, light at 1360 px, light and dark at 420 px), with the real app and a played Claude: the labels fit, only "ดูรายชื่อ worker" is cut by 12 px in the narrow window, and its tooltip has all of it. No console error, nothing wider than the window. The script is `checks/out/tool-labels-look.ts` (git ignores that folder).
 - Tests: typecheck and lint pass; 1,296 tests pass in 67 files.
 - Broken once, each made a test fail: the refusal's text, the label, the agent in the row of `spawn_worker`, the label in "what it does now". `tool-row.tsx` and the "กำลังเตรียม …" line have no test of their own: the row was seen in the browser only.
+
+### Step 5, first part: no background commands, and what Claude Code says about the end of a turn (2026-12-20)
+- Files: `apps/runner/src/query-options.ts`, `apps/app/src/sessions/protocol.ts`, the tests `contract` and `query-options` of the runner and `protocol` of app, `docs/DESIGN.md` ("คำสั่งพื้นหลัง", "Harness tools", the env table, both protocols, SDK table rows 16, 39 and 40, the known limits), this file.
+- How it was measured: the real CLI (SDK 0.3.337) with the runner's options and a fake API, no other host asked for. The script is `checks/out/queue-measure.ts` (git ignores that folder): `node --conditions=@harness/source <script> [scenario]`.
+- Background commands, with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`: Bash has no `run_in_background`, and a call with it is refused ("An unexpected parameter `run_in_background` was provided"). A command over its timeout is stopped ("Command timed out"). Without the variable (control) both go on in the background, and Claude Code starts a turn by itself when the first one ends.
+- A process started with `&` goes on after its command, after `idle` and after the session is closed: plain, with its output redirected, with `nohup` and with `setsid`. It starts no turn. Stop while its command still runs ends a plain one too.
+- Ids of messages: ordinary messages are always named by the `result` of the turn that took them, also when they joined it, and so is a report that started its own turn. A report that joined a turn during a call is not. `still_queued` was right at a stop with two messages in line.
+- 400 rounds of two messages, the second one at a random moment around the end of the turn (409 idles after both were sent, 9 of them before another turn). By the names 40 idles were judged wrong, all of them a report that had joined during a call. By `command_lifecycle` none was.
+- The protocol line reaches new sessions only: an older one keeps its system prompt.
+- Broken once, each made a test fail: the variable, and the line in the worker's protocol.
+- Tests: typecheck and lint pass; 1,303 tests pass in 67 files, the whole contract test among them. `checks/dod.mjs` and `checks/ui.mjs` were not run (step 9 runs them). No image built, no Docker used.

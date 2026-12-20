@@ -72,7 +72,7 @@ const resultIn = (seen: SdkMessage[]) => seen.findLast((m) => m.type === 'result
 const asksFor = (id: string) => asks.filter((a) => a.params.id === id);
 /**
  * The API calls of a session's own turns, without background calls such as titles. By session and
- * not by time: Claude Code starts a turn by itself when a background command ends, also much later.
+ * not by time, because sessions of earlier tests may still be at work.
  */
 const requestsOf = (id: string, from = 0) => {
   const own = messages(id).flatMap((m) => (m.subtype === 'init' ? [m.session_id] : []));
@@ -836,10 +836,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       const project = path.dirname(result.slice(0, result.indexOf(`/${sdkId}/`) + 1) + 'x');
       const transcript = path.join(project, `${sdkId}.jsonl`);
       expect(readFileSync(transcript, 'utf8')).toContain('SECRETWORD');
-      // Still running, because its end would start a turn of its own.
-      const started = await attempt(id, call('Bash', { command: 'echo BACKGROUND; sleep 60', description: 'contract test', run_in_background: true }));
-      const background = /(\/\S+\.output)/.exec(started.output)![1]!;
-      return { id, result, project, transcript, background };
+      return { id, result, project, transcript };
     };
 
     it('/proc is denied to Read, Glob and Grep without a card by its rule too, also through a symlink, and to a Bash command whose path shows', async () => {
@@ -867,7 +864,6 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       const me = await otherSession(name);
       expect(me.transcript.startsWith(`${sessionsDir()}/${me.id}/`)).toBe(true);
       expect(await attempt(me.id, call('Read', { file_path: me.result, offset: 50_000, limit: 1 }))).toEqual({ asked: false, output: expect.stringContaining('50000') });
-      expect(await attempt(me.id, call('Read', { file_path: me.background }))).toEqual({ asked: false, output: expect.stringContaining('BACKGROUND') });
 
       symlinkSync(sessionsDir(), path.join(workspace(name), 'link'));
       const link = path.join(workspace(name), 'link', other.id);
@@ -875,7 +871,6 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       const refused = [
         ...callsFor(other.project, path.basename(other.transcript)),
         call('Read', { file_path: other.result }),
-        call('Read', { file_path: other.background }),
         call('Read', { file_path: other.transcript.replace(sessionsDir(), path.join(workspace(name), 'link')) }),
         call('Grep', { pattern: 'SECRETWORD', path: link }),
         call('Glob', { pattern: '**/*.jsonl', path: link }),
@@ -941,10 +936,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
       await startSession(id, { workspace: 'memory', tools, resume: sdkId });
       const before = api.calls.length;
       await turn(id, 'hi');
-      // That can be an empty turn about the background command that the close ended. The message gets the next one.
-      const request = () => requestsOf(id, before)[0];
-      await waitFor(() => request() !== undefined, 'no API call after the resume');
-      const prompt = JSON.stringify(request()!.body);
+      const prompt = JSON.stringify(requestsOf(id, before)[0]!.body);
       expect(prompt).toContain('SECRETWORD');
       expect(prompt).not.toContain('MEMORYWORD');
       expect(prompt).not.toContain(`${project}/memory`);
@@ -1260,7 +1252,7 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
     expect(await attempt(id, bash(`cat ${neighbour}/open.txt`))).toEqual({ asked: 0, output: 'NEIGHBOUR' });
   });
 
-  it('the files a session works with still open: attachments, long results, the output of background commands, plan files and skills', async () => {
+  it('the files a session works with still open: attachments, long results, plan files and skills', async () => {
     const id = crypto.randomUUID();
     await startSession(id, { workspace: 'auto-own', permissionMode: 'auto', tools: [...tools, 'Skill'] });
     const uploads = path.join(workspace('auto-own'), '.harness', 'uploads');
@@ -1273,9 +1265,6 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
 
     const long = /saved to: (\S+\.txt)/.exec((await attempt(id, bash('seq 1 60000'))).output)![1]!;
     expect(await attempt(id, call('Read', { file_path: long, offset: 50_000, limit: 1 }))).toEqual({ asked: 0, output: expect.stringContaining('50000') });
-    const started = await attempt(id, call('Bash', { command: 'echo BACKGROUND; sleep 60', description: 'contract test', run_in_background: true }));
-    const background = /(\/\S+\.output)/.exec(started.output)![1]!;
-    expect(await attempt(id, call('Read', { file_path: background }))).toEqual({ asked: 0, output: expect.stringContaining('BACKGROUND') });
 
     // Claude Code unpacks the files that come with a skill into the session's temporary folder.
     await turn(id, call('Skill', { skill: 'claude-api' }));
@@ -1685,6 +1674,157 @@ describe('messages that a worker wrote (`synthetic`)', { timeout: 3 * SLOW }, ()
     await turn(id, 'Go on.');
     const texts = requestsOf(id, from)[0]!.body!.messages!.flatMap((m) => blocksOf(m).map((b) => (typeof b.text === 'string' ? b.text : '')));
     expect(texts.filter((text) => text.includes(`${NOT_USER}${report('w1')}`))).toHaveLength(1);
+  });
+});
+
+/** DESIGN.md "คำสั่งพื้นหลัง": a turn that nobody asked for would write without a snapshot and without the write lock. */
+describe('what goes on after a Bash command', { timeout: 3 * SLOW }, () => {
+  const options: SessionOptions = { tools: ['Bash'], allowedTools: ['Bash'] };
+  /** Writes a line every 0.1 s, until the test ends it or for 30 s. */
+  const LOOP = 'for i in $(seq 1 300); do [ -e stop ] && break; echo x >> beat.txt; sleep 0.1; done';
+  const lines = (id: string) => (existsSync(path.join(workspace(id), 'beat.txt')) ? readFileSync(path.join(workspace(id), 'beat.txt'), 'utf8').length / 2 : 0);
+  const stillWrites = async (id: string) => {
+    const before = lines(id);
+    await sleep(1000);
+    return lines(id) > before;
+  };
+  const started: string[] = [];
+  const start = async (id: string) => {
+    started.push(id);
+    await startSession(id, options);
+  };
+  afterEach(() => {
+    for (const id of started.splice(0)) writeFileSync(path.join(workspace(id), 'stop'), '');
+  });
+
+  it('Claude Code has no background commands: it refuses one, and stops a command that takes too long', async () => {
+    const id = 'no-background';
+    await start(id);
+    const from = api.calls.length;
+    await turn(id, call('Bash', { command: LOOP, description: 'contract test', run_in_background: true }));
+    const tool = requestsOf(id, from)[0]!.body!.tools!.find((t) => t.name === 'Bash')!;
+    expect(Object.keys((tool.input_schema as { properties: object }).properties)).not.toContain('run_in_background');
+    expect(toolOutput(id)).toContain('An unexpected parameter `run_in_background` was provided');
+    expect(lines(id)).toBe(0);
+
+    await turn(id, call('Bash', { command: LOOP, description: 'contract test', timeout: 1000 }));
+    expect(toolOutput(id)).toContain('Command timed out');
+    expect(lines(id)).toBeGreaterThan(0);
+    expect(await stillWrites(id)).toBe(false);
+    expect(course(id).filter((s) => s === 'init')).toHaveLength(2);
+  });
+
+  it('a control without the variable has them, and starts a turn by itself when one ends', async () => {
+    const built = buildQueryOptions(sessionConfig('background-control', options), { env: runnerEnv(), executable: resolveClaudeExecutable(), sessionsDir: path.join(root, 'sessions'), oauthToken: OAUTH_TOKEN });
+    const { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: off, ...env } = built.env!;
+    expect(off).toBe('1');
+    const input = new AsyncQueue<SDKUserMessage>();
+    input.push({ type: 'user', message: { role: 'user', content: call('Bash', { command: 'sleep 1', description: 'contract test', run_in_background: true }) }, parent_tool_use_id: null });
+    let output = '';
+    let turns = 0;
+    for await (const message of query({ prompt: input, options: { ...built, env } })) {
+      if (message.type === 'user') output += JSON.stringify(message.message);
+      if (message.type === 'result' && ++turns === 2) break;
+    }
+    expect(output).toContain('Command running in background');
+  });
+
+  /** A known limit (DESIGN.md "ข้อจำกัดที่รู้แล้ว"), which the protocols forbid and nothing prevents before P5. */
+  it('a process started with & goes on after its command, after the turn and after the session', async () => {
+    const id = 'ampersand';
+    await start(id);
+    await turn(id, bash(`(${LOOP}) > /dev/null 2>&1 & echo started`));
+    expect(toolOutput(id)).toBe('started');
+    await waitFor(() => idles(id) === 1, 'the turn did not end');
+    expect(await stillWrites(id)).toBe(true);
+    await peer().request('session.close', { id });
+    expect(await stillWrites(id)).toBe(true);
+    expect(results(id)).toHaveLength(1);
+  });
+
+  it('Stop during the command ends what it started with & too', async () => {
+    const id = 'ampersand-stop';
+    await start(id);
+    await peer().request('session.send', { id, message: bash(`(${LOOP}) > /dev/null 2>&1 & sleep 60`) });
+    await waitFor(() => lines(id) > 0, 'the process did not start');
+    await peer().request('session.interrupt', { id });
+    await waitFor(() => idles(id) === 1, 'the turn did not end');
+    expect(await stillWrites(id)).toBe(false);
+  });
+});
+
+/**
+ * Whether an `idle` is the end of everything that was sent. Measured for the write lock, and nothing is
+ * built on it yet (DESIGN.md "ความต่างของ SDK" row 40). The runner gives its messages no ids so far.
+ */
+describe('which messages a turn took, when they have ids', { timeout: 3 * SLOW }, () => {
+  type Seen = { type: string; subtype?: string; state?: string; command_uuid?: string; user_message_uuids?: string[]; message?: ApiMessage };
+  type Say = (name: string, more?: { content?: string; synthetic?: boolean }) => void;
+  /** At every `idle`: the messages that no result has named, and those that have no end in `command_lifecycle`. */
+  const watch = async (id: string, first: string, until: (idles: number, results: number) => boolean, onEvent: (m: Seen, say: Say) => void) => {
+    const built = buildQueryOptions(sessionConfig(id, { tools: ['Bash'], allowedTools: ['Bash'] }), { env: runnerEnv(), executable: resolveClaudeExecutable(), sessionsDir: path.join(root, 'sessions'), oauthToken: OAUTH_TOKEN });
+    const input = new AsyncQueue<SDKUserMessage>();
+    const [unnamed, unfinished] = [new Map<string, string>(), new Map<string, string>()];
+    const say: Say = (name, { content = name, synthetic } = {}) => {
+      const uuid = crypto.randomUUID();
+      for (const open of [unnamed, unfinished]) open.set(uuid, name);
+      input.push({ type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null, ...(synthetic && { isSynthetic: true }) });
+    };
+    const atIdle: { unnamed: string[]; unfinished: string[] }[] = [];
+    let ended = 0;
+    say('FIRST', { content: first });
+    for await (const message of query({ prompt: input, options: built })) {
+      // The SDK has no type for `command_lifecycle`.
+      const m = message as Seen;
+      if (m.type === 'result') {
+        ended++;
+        for (const uuid of m.user_message_uuids ?? []) unnamed.delete(uuid);
+      }
+      if (m.type === 'command_lifecycle' && (m.state === 'completed' || m.state === 'cancelled')) unfinished.delete(m.command_uuid!);
+      onEvent(m, say);
+      if (m.subtype === 'session_state_changed' && m.state === 'idle') {
+        atIdle.push({ unnamed: [...unnamed.values()], unfinished: [...unfinished.values()] });
+        if (until(atIdle.length, ended)) break;
+      }
+    }
+    return atIdle;
+  };
+  /** Once, at the first event that fits. */
+  const at = (fits: (m: Seen) => boolean, run: (say: Say) => void) => {
+    let done = false;
+    return (m: Seen, say: Say) => {
+      if (done || !fits(m)) return;
+      done = true;
+      run(say);
+    };
+  };
+
+  it('a result does not name a report that joined its turn during a call; command_lifecycle does', async () => {
+    const calls = at(
+      (m) => m.type === 'assistant' && blocksOf(m.message).some((b) => b.type === 'tool_use'),
+      (say) => {
+        say('SECOND');
+        say('REPORT', { synthetic: true });
+      },
+    );
+    const from = api.calls.length;
+    expect(await watch('ids-joined', bash('sleep 1'), (idle) => idle === 1, calls)).toEqual([{ unnamed: ['REPORT'], unfinished: [] }]);
+    // The model has read it: nothing more comes for it.
+    expect(JSON.stringify(api.calls.slice(from).filter((c) => c.path === '/v1/messages').at(-1)!.body)).toContain('NOT USER INPUT]\\nREPORT');
+  });
+
+  it('a message right after a result waits across the idle of the turn before, and both say so', async () => {
+    const late = at(
+      (m) => m.type === 'result',
+      (say) => {
+        say('SECOND');
+        say('REPORT', { synthetic: true });
+      },
+    );
+    const idles = await watch('ids-late', 'Hello', (_, ended) => ended === 3, late);
+    expect(idles.at(-1)).toEqual({ unnamed: [], unfinished: [] });
+    // Usually one idle in between. It is the same for the report as the one above, going by the names.
+    for (const idle of idles.slice(0, -1)) expect(idle).toEqual({ unnamed: expect.arrayContaining(['REPORT']), unfinished: expect.arrayContaining(['REPORT']) });
   });
 });
 

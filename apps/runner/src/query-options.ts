@@ -38,8 +38,7 @@ export function sessionEnv(config: Pick<SessionConfig, 'sessionId' | 'auth' | 'e
     ...runner.env,
     ...config.env,
     // Claude Code lets an agent read everything it keeps for the workspace, without asking. In
-    // folders shared by all sessions that would include the transcripts of the others and, in the
-    // temporary one, the output of their background commands.
+    // folders shared by all sessions that would include the transcripts of the others.
     CLAUDE_CONFIG_DIR: folder,
     CLAUDE_CODE_TMPDIR: path.join(folder, 'tmp'),
     // Nothing carries over between sessions.
@@ -47,6 +46,9 @@ export function sessionEnv(config: Pick<SessionConfig, 'sessionId' | 'auth' | 'e
     // `system/session_state_changed`: its `idle` says that no message is left in line, which a `result`
     // does not (DESIGN.md "ความต่างของ SDK" row 38).
     CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
+    // Claude Code starts a turn by itself when a background command ends. That turn would write without a
+    // snapshot and without the write lock (DESIGN.md "คำสั่งพื้นหลัง").
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
   };
   if (config.auth === 'gateway') {
     // From app's config only: a value of the runner's own must not stand in for a missing one.
