@@ -215,8 +215,8 @@ export const appApi = {
     /** Claude Code is done with every message that the session was sent. Comes after the events of the turn. */
     'session.turnOver': { params: SessionRef },
     /**
-     * Claude Code does not work any more, or was interrupted, and has not said how the turn ended. The
-     * turn still counts as running: only session.turnOver or session.ended ends it.
+     * Claude Code has been idle for a while and has not said how a message ended. The turn still counts as
+     * running: only session.turnOver or session.ended ends it.
      */
     'session.turnUnclear': { params: SessionRef },
     'session.ended': { params: SessionEndedParams },

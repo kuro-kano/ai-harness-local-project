@@ -414,7 +414,9 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - **จบ turn จริง** (ตัดสินใจ 2026-12-20 ทำใน P3 step 5) คือ `session_state_changed: idle` ที่มาเมื่อทุกข้อความที่ส่งถึง session นั้นมี `command_lifecycle` เป็น `completed` หรือ `cancelled` แล้ว runner ใส่ `uuid` ให้ทุกข้อความ นับเอง และบอก app ด้วย `session.turnOver` ไม่ใช้ `result` และไม่ใช้ `idle` อย่างเดียว เพราะ `idle` เป็นของ turn ก่อนได้เมื่อข้อความใหม่มาชนกับท้าย turn ("ความต่างของ SDK" ข้อ 38 และ 40)
   - report ยังถึง main ระหว่าง turn เหมือนใน "รัน" ข้อ 6
   - `command_lifecycle` ไม่อยู่ในเอกสารและไม่มี type ใน SDK จึงใช้ได้เพราะ pin version ของ SDK ไว้ (0.3.337) และมี contract test ที่ไม่ผ่านเมื่อ event นี้เปลี่ยน
-- **ข้อความที่ไม่มีวันได้ `completed` หรือ `cancelled`**: lock ไม่ค้างรอเงียบๆ และไม่ถูกปล่อยด้วยเวลา เวลามีไว้แจ้งอย่างเดียว เมื่อ Claude Code ไม่ได้ทำงานอยู่แต่ยังมีข้อความที่ไม่มีตอนจบ (หรือรับ interrupt แล้วแต่ turn ไม่จบ) เกิน 30 วินาที runner เขียน log และบอก app ด้วย `session.turnUnclear` session เป็น `error` (`turn_unclear`) ไฟแดง พร้อมปุ่ม Stop
+- **ข้อความที่ไม่มีวันได้ `completed` หรือ `cancelled`**: lock ไม่ค้างรอเงียบๆ และไม่ถูกปล่อยด้วยเวลา เวลามีไว้แจ้งอย่างเดียว เมื่อ Claude Code `idle` ต่อเนื่องครบ 30 วินาทีโดยยังมีข้อความที่ไม่มีตอนจบ runner เขียน log และบอก app ด้วย `session.turnUnclear` session เป็น `error` (`turn_unclear`) ไฟแดง พร้อมปุ่ม Stop
+  - **ไม่แจ้งระหว่างที่ Claude Code ทำงานอยู่** ไม่ว่านานแค่ไหน (ตัดสินใจ 2026-12-20): turn ที่ยาวกว่า 30 วินาที, compact หรือตอนที่ทุกข้อความมีตอนจบแล้วแต่ `idle` ยังไม่มา เวลานับจาก `idle` ล่าสุด หรือจากข้อความที่ส่งให้ Claude Code ที่ `idle` อยู่แล้วแต่มันไม่เริ่ม
+  - ผลที่ตามมา: ถ้า Claude Code รับ interrupt แล้วแต่ไม่เคยบอก `idle` เลย จะไม่มี error และ lock ยังถูกถือไว้ (ยังไม่เคยเกิดในการวัด)
   - **Stop ปล่อย lock** โดยปิด process ของ session นั้น แล้ว user กด Resume ต่อได้ ก่อนกด Stop app ไม่ส่งอะไรถึง session นี้ ไม่ปิดเอง (รวม idle timeout และหลังต่อ runner ใหม่) และไม่ให้ใครใน workspace นั้นเขียน
   - ถ้าตอนจบมาถึงทีหลัง session กลับเป็นปกติเองและ lock ว่าง
 - **lock, snapshot, ข้อความ ตามลำดับนี้** (ทำแล้วใน P3 step 5): turn ที่เขียนได้ได้ lock ก่อน แล้วจึงเก็บ snapshot แล้วจึงส่งข้อความ snapshot ของ turn ที่รอจึงมีสิ่งที่ turn ก่อนหน้าเขียนไว้ครบ ข้อความที่เข้า turn ที่รันอยู่ไม่ต้องขอ lock ใหม่และไม่มี snapshot ใหม่
@@ -1003,7 +1005,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 - **`session.send`** ถึง session ที่ปิดแล้วตอบ error `SESSION_NOT_LIVE` แล้ว app จะ resume ให้
 - **`liveSessionIds`** ใน `runner.hello` รวม session ที่จบระหว่างที่ต่อ app ไม่ได้ เพราะผลลัพธ์และ `session.ended` ยังรออยู่ใน buffer ถ้าไม่รวม app จะตั้งเป็น `interrupted` ก่อนได้อ่านผลลัพธ์
 - **turn ที่ยังไม่จบ** (ทำแล้วใน P3 step 5): runner ใส่ `uuid` ให้ทุกข้อความและนับ `command_lifecycle` เอง event นี้ไม่ส่งต่อให้ app (ดู "Write lock")
-  - `session.turnOver` มาหลัง event สุดท้ายของ turn ส่วน `session.turnUnclear` เมื่อไม่มีตอนจบใน 30 วินาที idle timeout เริ่มนับเมื่อ turn จบจริงเท่านั้น
+  - `session.turnOver` มาหลัง event สุดท้ายของ turn ส่วน `session.turnUnclear` เมื่อ Claude Code `idle` ครบ 30 วินาทีโดยยังไม่มีตอนจบ idle timeout เริ่มนับเมื่อ turn จบจริงเท่านั้น
   - `runner.turns` มาครั้งเดียวต่อการเชื่อมต่อ หลัง `runner.hello` และหลังทุกอย่างใน buffer จึงเป็นความจริงล่าสุด ไม่อยู่ใน buffer เอง
   - runner ตอบ `session.send` ก่อนรายงานอะไรเกี่ยวกับข้อความนั้นเสมอ `session.turnOver` ที่มาก่อนคำตอบจึงเป็นของ turn ก่อน app อ่าน WebSocket ทีละข้อความต่อ tick (`allowSynchronousEvents: false`) เพื่อไม่ให้ลำดับนี้หาย
   - app ไม่ใช้ทั้งสามอย่างกับ Planner ซึ่งไม่ต้องมี lock และ slot

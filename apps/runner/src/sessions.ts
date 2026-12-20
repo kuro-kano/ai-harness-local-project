@@ -25,7 +25,7 @@ export type SessionServiceDeps = {
   log: Logger;
   /** How long Claude Code may take to exit after its input closed. */
   exitGraceMs?: number;
-  /** How long Claude Code may take to say that a turn is over, once it should be. */
+  /** How long Claude Code may be idle without saying how a message ended. */
   endDueMs?: number;
 };
 
@@ -163,9 +163,7 @@ export class SessionService {
   }
 
   async interrupt(id: string): Promise<void> {
-    const session = this.#live(id);
-    await session.query.interrupt();
-    session.turn.interrupted();
+    await this.#live(id).query.interrupt();
   }
 
   /**

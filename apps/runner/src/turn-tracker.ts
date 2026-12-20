@@ -4,11 +4,11 @@ import type { SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 export type TurnListener = {
   /** Claude Code is done with everything it was sent. */
   over(): void;
-  /** It does not work any more, or was interrupted, and has not said how the turn ended. */
+  /** It has been idle for a while with messages that have no end. */
   unclear(unfinished: number): void;
 };
 
-/** How long an end may take that is due now. Claude Code needs a few milliseconds. */
+/** How long Claude Code may be idle with a message that has no end. It needs a few milliseconds. */
 const END_DUE_MS = 30_000;
 
 /** What Claude Code says about one message. Only the tracker needs it. */
@@ -20,7 +20,9 @@ type MessageId = NonNullable<SDKUserMessage['uuid']>;
  * Whether a session is in a turn (DESIGN.md "Write lock"): over at an `idle` once every message that it
  * was sent is `completed` or `cancelled`. An `idle` alone can belong to the turn before. The SDK has no
  * type for `command_lifecycle`, so a contract test fails when it changes ("ความต่างของ SDK" row 40).
- * When an end is missing, a timer says so. It never ends the turn.
+ * When Claude Code stays idle and an end is still missing, a timer says so. It never ends the turn, and it
+ * never runs while Claude Code works, however long that takes: a long turn, a compaction, or an interrupt
+ * that has not stopped it yet.
  */
 export class TurnTracker {
   readonly #listener: TurnListener;
@@ -53,7 +55,7 @@ export class TurnTracker {
     this.#unfinished.add(id);
     this.#inTurn = true;
     // An idle Claude Code starts on it at once. One that is starting may take its time.
-    if (this.#working === false) this.#expectEnd();
+    this.#settle();
     return id;
   }
 
@@ -63,21 +65,16 @@ export class TurnTracker {
     if (isLifecycle(message)) {
       if (id !== undefined && (state === 'completed' || state === 'cancelled')) {
         this.#unfinished.delete(id);
-        // `idle` comes next, unless another message is in line.
-        this.#settle(this.#unfinished.size === 0);
+        // With another one missing, the time goes on from the `idle`.
+        if (this.#unfinished.size === 0) this.#settle();
       } else if (state === 'started') this.#goesOn();
     } else if (type === 'system' && subtype === 'session_state_changed') {
       this.#working = state !== 'idle';
       if (this.#working) {
         this.#inTurn = true;
         this.#goesOn();
-      } else this.#settle(true);
+      } else this.#settle();
     }
-  }
-
-  /** Claude Code has answered an interrupt, so the turn ends now, or the next message in line starts. */
-  interrupted(): void {
-    if (this.#inTurn) this.#expectEnd();
   }
 
   /** The process is gone, and the turn with it. */
@@ -86,12 +83,12 @@ export class TurnTracker {
     this.#inTurn = this.#unclear = false;
   }
 
-  #settle(endIsDue: boolean): void {
-    if (this.#working === false && this.#unfinished.size === 0) {
-      const was = this.#inTurn;
-      this.end();
-      if (was) this.#listener.over();
-    } else if (endIsDue) this.#expectEnd();
+  #settle(): void {
+    if (this.#working !== false) return;
+    if (this.#unfinished.size > 0) return this.#expectEnd();
+    const was = this.#inTurn;
+    this.end();
+    if (was) this.#listener.over();
   }
 
   #goesOn(): void {

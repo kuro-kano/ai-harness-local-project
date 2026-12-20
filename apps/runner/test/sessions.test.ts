@@ -264,11 +264,11 @@ describe('the end of a turn', () => {
   type Fake = { fake: FakeQuery; sessions: SessionService };
   it.each<[string, (s: Fake) => void | Promise<void>]>([
     ['a message has no end', ({ fake }) => [sessionState('running'), RESULT, sessionState('idle')].forEach(fake.emit)],
-    ['no `idle` comes', ({ fake }) => [sessionState('running'), RESULT, lifecycle(fake.ids[0]!, 'completed')].forEach(fake.emit)],
-    ['an interrupt ends nothing', async ({ fake, sessions }) => {
+    ['a message has no end after an interrupt', async ({ fake, sessions }) => {
       fake.emit(sessionState('running'));
       await flush();
       await sessions.interrupt('s1');
+      fake.emit(sessionState('idle'));
     }],
     ['an idle Claude Code does not start on a message', async ({ fake, sessions }) => {
       [sessionState('running'), lifecycle(fake.ids[0]!, 'completed'), sessionState('idle')].forEach(fake.emit);
@@ -318,20 +318,70 @@ describe('the end of a turn', () => {
     expect(sessions.turns).toEqual({ inTurn: [], unclear: [] });
   });
 
-  it('nothing is said about a Claude Code that is at work, or that is still starting', async () => {
-    const { sessions, queries, notes, start } = setup({ endDueMs: 1000 });
+  it('nothing is said about a Claude Code that is at work, or that is still starting, however long it takes', async () => {
+    // The real 30 seconds.
+    const { sessions, queries, notes, start } = setup();
     await start();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const fake = queries[0]!;
+    const anHourAfter = async (...list: Record<string, unknown>[]) => {
+      list.forEach(fake.emit);
+      await flush();
+      vi.advanceTimersByTime(3_600_000);
+      await flush();
+      expect([told(notes), sessions.turns]).toEqual([[], { inTurn: ['s1'], unclear: [] }]);
+    };
     sessions.send('s1', 'one');
     await flush();
-    vi.advanceTimersByTime(60_000);
+    const [one] = fake.ids as [string];
+    await anHourAfter();
+    await anHourAfter(lifecycle(one, 'queued'), sessionState('running'), lifecycle(one, 'started'));
+    // It compacts the conversation in the middle of the turn.
+    await anHourAfter({ type: 'system', subtype: 'status', status: 'compacting' });
+    await anHourAfter({ type: 'system', subtype: 'compact_boundary' });
+    // A message that joined the turn has its end long before the turn has.
+    sessions.send('s1', 'two');
+    await flush();
+    await anHourAfter(lifecycle(fake.ids[1]!, 'started'), lifecycle(fake.ids[1]!, 'completed'));
+    // Nothing is in line any more, and it still works: it compacts behind the result.
+    await anHourAfter(RESULT, lifecycle(one, 'completed'), { type: 'system', subtype: 'status', status: 'compacting' });
     await sessions.interrupt('s1');
-    // The interrupt came too early to reach the turn.
-    [sessionState('running'), lifecycle(queries[0]!.ids[0]!, 'started')].forEach(queries[0]!.emit);
+    await anHourAfter();
+    fake.emit(sessionState('idle'));
+    await flush();
+    expect([told(notes), sessions.turns.inTurn]).toEqual([['session.turnOver'], []]);
+  });
+
+  it('a message to an idle Claude Code has those seconds to start, and then as long as it takes', async () => {
+    // The real 30 seconds here too.
+    const { sessions, queries, notes, start } = setup();
+    await start();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const fake = queries[0]!;
+    sessions.send('s1', 'one');
+    await flush();
+    finish(fake);
+    await flush();
+    notes.length = 0;
+    sessions.send('s1', 'two');
+    await flush();
+    vi.advanceTimersByTime(29_999);
+    fake.emit(sessionState('running'));
     await flush();
     vi.advanceTimersByTime(3_600_000);
     await flush();
     expect(told(notes)).toEqual([]);
+    // From the moment it is idle, not from when it was sent. The end of another message changes nothing.
+    sessions.send('s1', 'three');
+    fake.emit(sessionState('idle'));
+    await flush();
+    vi.advanceTimersByTime(29_999);
+    fake.emit(lifecycle(fake.ids[1]!, 'completed'));
+    await flush();
+    expect(told(notes)).toEqual([]);
+    vi.advanceTimersByTime(1);
+    await flush();
+    expect(told(notes)).toEqual(['session.turnUnclear']);
   });
 });
 
