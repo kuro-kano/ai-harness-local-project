@@ -164,6 +164,8 @@ export type FakeRunnerOptions = {
     compare?: (workspace: string, id: string) => SnapshotChanges;
     restore?: (workspace: string, id: string, paths: string[]) => Partial<RestoreResult> | Promise<Partial<RestoreResult>>;
   };
+  /** What each session took last, as the runner remembers it over a lost connection: give the next fake runner the same map. */
+  taken?: Map<string, string[]>;
   /** Runs before session.* requests are answered; throw to refuse one. */
   onSession?: (method: SessionCall['method'], id: string) => void | Promise<void>;
 };
@@ -249,10 +251,16 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
         };
         peer.handle('session.start', async ({ config }) => {
           const ok = await take({ method: 'session.start', id: config.sessionId, config });
+          if (config.resume === undefined) options.taken?.delete(config.sessionId);
           runner.live.add(config.sessionId);
           return ok;
         });
-        peer.handle('session.send', ({ id, message, synthetic }) => take({ method: 'session.send', id, message, ...(synthetic && { synthetic }) }));
+        peer.handle('session.send', ({ id, message, synthetic, ids = [] }) => {
+          const taken = options.taken?.get(id) ?? [];
+          if (ids.length > 0 && ids.every((one) => taken.includes(one))) return { ok: true, again: { inTurn: options.turns?.inTurn?.includes(id) ?? false } } as const;
+          options.taken?.set(id, ids);
+          return take({ method: 'session.send', id, message, ...(synthetic && { synthetic }) });
+        });
         peer.handle('session.interrupt', ({ id }) => take({ method: 'session.interrupt', id }));
         peer.handle('session.setPermissionMode', async ({ id, mode }) => {
           await take({ method: 'session.setPermissionMode', id, mode });

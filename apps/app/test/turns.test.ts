@@ -1,3 +1,6 @@
+import { cpSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -5,7 +8,7 @@ import { RPC_ERROR, RpcError } from '@harness/shared';
 import type { PlanWorker } from '@harness/shared';
 import { events, plans, sessions, workspaces } from '../src/db/schema.ts';
 import { newId } from '../src/ids.ts';
-import { IDLE, addReader, browser, connectRunner, login, startHarness, tell, waitUntil } from './helpers.ts';
+import { IDLE, addReader, browser, connectRunner, login, recordBroadcasts, startHarness, tell, waitUntil } from './helpers.ts';
 import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
 
 /**
@@ -33,6 +36,14 @@ async function restartApp(options: FakeRunnerOptions) {
   const { root } = h;
   await h.close();
   await boot(options, root);
+  await settle();
+}
+/** App is gone in the middle of what it does, and starts again on what it had stored until then. */
+async function killApp(options: FakeRunnerOptions) {
+  const copy = mkdtempSync(path.join(tmpdir(), 'harness-killed-'));
+  cpSync(h.root, copy, { recursive: true });
+  await h.dispose();
+  await boot(options, copy);
   await settle();
 }
 /** Only the connection was lost, or the runner was started again. */
@@ -290,6 +301,132 @@ describe.each([
     await report(w1, 'Fixed.');
     await play(w1, SUCCESS, IDLE);
     expect(methods(main)).toEqual(['session.send', 'session.send']);
+  });
+});
+
+describe.each([
+  ['the connection drops', reconnect],
+  ['app restarts', restartApp],
+  ['app is killed', killApp],
+])('when %s before the runner has answered that it took a message', (_how, restart) => {
+  const NEXT = '1766150000009';
+  it.each([
+    ['it had, and the turn runs', { knows: true, inTurn: true }, { status: 'running', sent: [], snapshot: '1766150000000' }],
+    ['it had, and the turn is over', { knows: true, inTurn: false }, { status: 'idle', sent: [], snapshot: '1766150000000' }],
+    ['it had not', { knows: false, inTurn: false }, { status: 'running', sent: ['and the docs'], snapshot: NEXT }],
+  ])('%s: the message goes out once', async (_, { knows, inTurn }, expected) => {
+    let answers = true;
+    const taken = new Map<string, string[]>();
+    await boot({ taken, onSession: () => (answers ? undefined : new Promise(() => {})) });
+    const { main } = await startTask();
+    await turn(main);
+    answers = false;
+    const said = post(`/sessions/${main}/messages`, { text: 'and the docs' });
+    await waitUntil(() => sent(main).length === 2);
+    if (!knows) taken.clear();
+    await restart({ taken, liveSessionIds: [main], turns: { inTurn: inTurn ? [main] : [] }, onSnapshot: () => NEXT });
+    await said;
+    expect([status(main), sent(main)]).toEqual([expected.status, expected.sent]);
+    // Once in the transcript too, with the point that its turn began with.
+    expect(messages(main)).toEqual([{ origin: 'user', text: 'Fix the bug', snapshot: '1766150000000' }, { origin: 'user', text: 'and the docs', snapshot: expected.snapshot }]);
+    if (expected.status === 'running') await turn(main);
+    // Nothing holds the lock.
+    const { main: other } = await startTask();
+    expect(statuses(main, other)).toEqual(['idle', 'running']);
+  });
+});
+
+describe('a message that nobody knows whether the runner took', () => {
+  /** The runner takes the message that `when` names, and the connection drops before it can say so. */
+  const dropping = (when: (id: string, nth: number) => boolean, options: FakeRunnerOptions = {}): FakeRunnerOptions => ({
+    ...options,
+    onSession: (method, id) => {
+      if (method !== 'session.send' || !when(id, sent(id).length)) return;
+      runner.socket.terminate();
+      return new Promise(() => {});
+    },
+  });
+
+  it('waits in the queue, where the user sees it, and Stop keeps it there', async () => {
+    let main = '';
+    const taken = new Map<string, string[]>();
+    await boot(dropping((id, nth) => id === main && nth === 2, { taken }));
+    ({ main } = await startTask());
+    await turn(main);
+    const seen = recordBroadcasts(h);
+    expect((await post(`/sessions/${main}/messages`, { text: 'and the docs' })).status).toBe(200);
+    expect(status(main)).toBe('queued');
+    expect(seen).toContainEqual(expect.objectContaining({ type: 'session.event', eventType: 'harness.message', payload: expect.objectContaining({ text: 'and the docs', unsent: true }) }));
+    expect((await post(`/sessions/${main}/interrupt`)).status).toBe(200);
+    await reconnect({ taken, liveSessionIds: [main], turns: { inTurn: [main] } });
+    expect([status(main), methods(main)]).toEqual(['interrupted', ['session.close']]);
+    // The closed process had it, and Resume goes on from its transcript.
+    await post(`/sessions/${main}/resume`);
+    expect(sent(main)).toEqual(['The session was interrupted. Continue where you left off.']);
+    expect(messages(main).filter((m) => (m as { text: string }).text === 'and the docs')).toEqual([{ origin: 'user', text: 'and the docs', snapshot: '1766150000000' }]);
+  });
+
+  it('goes out again when the session never began: then the process that had it left nothing behind', async () => {
+    let first = '';
+    const taken = new Map<string, string[]>();
+    await boot(dropping((id, nth) => (first ||= id) === id && nth === 1, { taken }));
+    const workspaceId = newId();
+    h.ctx.db.insert(workspaces).values({ id: workspaceId, name: 'demo' }).run();
+    const res = await post('/tasks', { request: 'Fix the bug', workspaceId, skipPlanner: true, agent: 'coder' });
+    const { sessionId: main } = res.body as { sessionId: string };
+    expect(status(main)).toBe('queued');
+    await reconnect({ taken });
+    expect([status(main), methods(main), sent(main)]).toEqual(['running', ['session.start', 'session.send'], ['Fix the bug']]);
+  });
+
+  it.each([true, false])('joins the turn that runs, and that goes on (the runner had taken it: %s)', async (knows) => {
+    let main = '';
+    const taken = new Map<string, string[]>();
+    await boot(dropping((id, nth) => id === main && nth === 2, { taken }));
+    ({ main } = await startTask());
+    expect((await post(`/sessions/${main}/messages`, { text: 'and the docs' })).status).toBe(200);
+    expect([status(main), messages(main).at(-1)]).toEqual(['running', { origin: 'user', text: 'and the docs', unsent: true }]);
+    if (!knows) taken.clear();
+    await reconnect({ taken, liveSessionIds: [main], turns: { inTurn: [main] } });
+    expect([status(main), sent(main), runner.snapshots]).toEqual(['running', knows ? [] : ['and the docs'], []]);
+    expect(messages(main).at(-1)).toEqual({ origin: 'user', text: 'and the docs' });
+    await play(main, SUCCESS, IDLE);
+    expect(status(main)).toBe('idle');
+  });
+
+  it('begins a turn when the one that it was to join is over meanwhile, also before a worker is asked for its report', async () => {
+    let [main, w1] = ['', ''];
+    await boot(dropping((id, nth) => id === w1 && nth === 2));
+    ({ main } = await startTask([{}], 'orchestrator'));
+    ({ id: w1 } = await spawn(main));
+    await play(w1, init(w1));
+    void use(main, 'message_worker', { key: 'w1', text: 'In src/a.ts.' }).catch(() => {});
+    await waitUntil(() => h.ctx.runner.hello === null);
+    /** What the runner had kept for app comes before it says who is in a turn. */
+    const back = async (id: string, options: FakeRunnerOptions, inTurn: string[]) => {
+      runner = await connectRunner(h, { ...options, liveSessionIds: [main, w1], turns: null });
+      await play(id, SUCCESS, IDLE);
+      runner.peer.notify('runner.turns', { inTurn, unclear: [] });
+      await settle();
+    };
+    await back(w1, dropping((id, nth) => id === main && nth === 1), [main]);
+    expect([status(w1), sent(w1)]).toEqual(['running', ['In src/a.ts.']]);
+
+    await post(`/sessions/${main}/messages`, { text: 'and the docs' });
+    await back(main, {}, [w1]);
+    expect([status(main), sent(main)]).toEqual(['running', ['and the docs']]);
+  });
+
+  it('a runner that had it but did not answer in time: the next message is not taken for the same one', async () => {
+    let slow = false;
+    await boot({ taken: new Map(), onSession: (method) => (slow && method === 'session.send' ? Promise.reject(new RpcError(RPC_ERROR.TIMEOUT, 'no answer')) : undefined) });
+    const { main } = await startTask();
+    await turn(main);
+    slow = true;
+    expect((await post(`/sessions/${main}/messages`, { text: 'and the docs' })).status).toBe(502);
+    slow = false;
+    expect((await post(`/sessions/${main}/messages`, { text: 'and the tests' })).status).toBe(200);
+    expect([sent(main).at(-1), messages(main).length]).toEqual(['and the tests', 2]);
   });
 });
 
@@ -621,20 +758,22 @@ describe('depends_on', () => {
     expect(sent(w3)).toEqual([`Compare.\n\n${reportBlock('w1', 'blocked', 'No access.')}\n\n${reportBlock('w2', 'done', 'Read it.')}`]);
   });
 
-  it('a spawn_worker that crosses with the blocked report starts nothing: main has not been told yet', async () => {
-    let away = false;
-    await boot({ onSession: (method) => (away && method === 'session.send' ? Promise.reject(new RpcError(RPC_ERROR.NOT_CONNECTED, 'gone')) : undefined) });
-    const { main } = await startTask(TWO, 'orchestrator');
+  it.each([['report', 2], ['notice about it', 3]])('a spawn_worker that crosses with the blocked report starts nothing: the %s is still on its way to main', async (_, nth) => {
+    let arrives = () => {};
+    const underway = new Promise<void>((resolve) => (arrives = resolve));
+    let main = '';
+    await boot({ onSession: (method, id) => (method === 'session.send' && id === main && sent(main).length === nth ? underway : undefined) });
+    ({ main } = await startTask(TWO, 'orchestrator'));
     const { id: w1 } = await spawn(main);
     const { id: w2 } = await spawn(main, 'w2');
     await play(w1, init(w1));
-    away = true;
     await report(w1, 'No access.', 'blocked');
     await play(w1, SUCCESS, IDLE);
-    expect(sent(main).length).toBeGreaterThan(1);
+    expect(sent(main)).toHaveLength(nth);
     expect((await spawn(main, 'w2')).content).toBe(`w2 is in the queue already. coder, queued: ${heldBy('w1', 'w2')} Use message_worker to give it more work.`);
     expect(status(w2)).toBe('queued');
-    away = false;
+    arrives();
+    await settle();
     // Now it has, and no message says it again.
     expect((await spawn(main, 'w2')).content).toBe('started');
     expect(status(w2)).toBe('running');

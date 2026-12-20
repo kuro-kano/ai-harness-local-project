@@ -96,6 +96,33 @@ describe('SessionService', () => {
     expect(queries).toHaveLength(1);
   });
 
+  it('does not pass on again what it took last, also after the process has ended, unless the session starts from the beginning', async () => {
+    const { sessions, queries, start } = setup();
+    await start();
+    expect(sessions.send('s1', 'one, two', false, ['1', '2'])).toEqual({});
+    // App may have put the same two together as one, or send them one by one.
+    expect([sessions.send('s1', 'one', false, ['1']), sessions.send('s1', 'two', false, ['2'])]).toEqual([{ again: { inTurn: true } }, { again: { inTurn: true } }]);
+    expect(sessions.send('s1', 'two, three', false, ['2', '3'])).toEqual({});
+    await flush();
+    finish(queries[0]!);
+    await flush();
+    expect(sessions.send('s1', 'three', false, ['3'])).toEqual({ again: { inTurn: false } });
+    // Without ids it is always a new one.
+    expect([sessions.send('s1', 'x'), sessions.send('s1', 'x')]).toEqual([{}, {}]);
+    expect(sessions.send('s1', 'four', true, ['4'])).toEqual({});
+    await until(() => queries[0]!.received.length === 5);
+    expect(queries[0]!.received).toEqual(['one, two', 'two, three', 'x', 'x', 'four']);
+
+    await sessions.close('s1');
+    await start({ resume: 'sdk-1' });
+    expect(sessions.send('s1', 'four', true, ['4'])).toEqual({ again: { inTurn: false } });
+    await start({ sessionId: 's2' });
+    expect(sessions.send('s2', 'four', false, ['4'])).toEqual({});
+    await sessions.close('s1');
+    await start();
+    expect(sessions.send('s1', 'four', false, ['4'])).toEqual({});
+  });
+
   it('refuses a cwd that is not a real folder directly under the workspaces root, and starts no process', async () => {
     const { queries, start } = setup();
     mkdirSync(path.join(root, 'demo', 'sub'));

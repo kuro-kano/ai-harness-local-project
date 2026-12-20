@@ -36,7 +36,7 @@ export type OrchestratorDeps = {
   db: Db;
   agents: Pick<AgentsService, 'forSession' | 'ready'>;
   approvals: Pick<ApprovalsService, 'pendingForSession'>;
-  events: Pick<SessionEventsService, 'last' | 'lastText'>;
+  events: Pick<SessionEventsService, 'last' | 'lastText' | 'unsent'>;
   mailbox: MailboxService;
   status: Pick<SessionStatusService, 'set'>;
   /** Returns once the session is stored. It begins to work in the background, now or when it is its turn. */
@@ -179,7 +179,8 @@ export class Orchestrator {
     };
     const waits = this.#worker(main.taskId, key);
     const blocked = waits && this.#heldBy(waits);
-    if (blocked && mailbox.heldSince(main.id, key, blocked)?.told) {
+    // Not while a message that may say so is still on its way.
+    if (blocked && mailbox.heldSince(main.id, key, blocked)?.told && this.#deps.events.unsent(main.id).length === 0) {
       const briefs = mailbox.briefs(waits.id);
       const text = brief ?? briefs.at(-1)!.body.text;
       // The newer brief stands for main's word that the report is not needed (`#missing`), and takes the place of the older one.
@@ -318,9 +319,9 @@ export class Orchestrator {
 
   /**
    * What waits for a session: what others say to it as one message, then what app says about workers that
-   * are held, which is not to be taken for words of a worker. `taken` is for when the runner has it.
+   * are held, which is not to be taken for words of a worker. `rows` are what is in it.
    */
-  mailFor(sessionId: string): { message: HarnessMessageEvent; taken: () => void }[] {
+  mailFor(sessionId: string): { message: HarnessMessageEvent; rows: MailRow[] }[] {
     const { mailbox } = this.#deps;
     const waiting = mailbox.waiting(sessionId);
     const rows = waiting.filter((row) => row.type !== 'held');
@@ -333,8 +334,8 @@ export class Orchestrator {
     const message = mailMessage(rows, (id) => this.#row(id)?.key ?? 'worker', reports);
     const held = this.#heldMail(waiting);
     return [
-      ...(message ? [{ message, taken: () => mailbox.delivered(rows) }] : []),
-      ...(held.length > 0 ? [{ message: { origin: 'harness' as const, text: heldNotice(held) }, taken: () => mailbox.delivered(held.map(({ row }) => row)) }] : []),
+      ...(message ? [{ message, rows }] : []),
+      ...(held.length > 0 ? [{ message: { origin: 'harness' as const, text: heldNotice(held) }, rows: held.map(({ row }) => row) }] : []),
     ];
   }
 
@@ -404,7 +405,7 @@ export class Orchestrator {
       deliver(worker.parentId!);
     };
     if (worker.status === 'error') return report(blockedReport(SessionError.safeParse(events.last(sessionId, HARNESS_EVENT.error)?.payload).data ?? null));
-    if (mailbox.waiting(sessionId).length > 0) return deliver(sessionId);
+    if (mailbox.waiting(sessionId).length > 0 || events.unsent(sessionId).length > 0) return deliver(sessionId);
     if (!mailbox.reminded(sessionId, last)) {
       mailbox.add({ taskId: worker.taskId, from: null, to: sessionId, type: 'instruction', body: { text: REPORT_REMINDER } });
       return deliver(sessionId);

@@ -54,6 +54,11 @@ const STDERR_TAIL = 2000;
 export class SessionService {
   readonly #deps: SessionServiceDeps;
   readonly #sessions = new Map<string, LiveSession>();
+  /**
+   * The `ids` of the last message that each session took, also after its process has ended. App sends a
+   * session one message at a time, so only the last one can be one that app does not know about.
+   */
+  readonly #taken = new Map<string, readonly string[]>();
 
   constructor(deps: SessionServiceDeps) {
     this.#deps = deps;
@@ -80,6 +85,8 @@ export class SessionService {
       await previous.done;
     }
 
+    // It starts from the beginning, so nothing of what it took before is left.
+    if (config.resume === undefined) this.#taken.delete(id);
     const input = new AsyncQueue<SDKUserMessage>();
     const ended = new AbortController();
     const harness = config.harness && harnessTools(config.harness, (call, signal) => channel.harnessCall({ id, ...call }, AbortSignal.any([signal, ended.signal])));
@@ -155,11 +162,18 @@ export class SessionService {
     log.info({ session: id, auth: config.auth, model: config.model, resumed: config.resume !== undefined }, 'session started');
   }
 
-  /** `synthetic`: Claude Code tells the model that the text does not come from the user. */
-  send(id: string, text: string, synthetic = false): void {
+  /**
+   * `synthetic`: Claude Code tells the model that the text does not come from the user. `again`: the
+   * session has taken a message with these `ids` already, so it does not get this one.
+   */
+  send(id: string, text: string, synthetic = false, ids: readonly string[] = []): { again?: { inTurn: boolean } } {
     const session = this.#live(id);
+    const taken = this.#taken.get(id) ?? [];
+    if (ids.length > 0 && ids.every((one) => taken.includes(one))) return { again: { inTurn: session.turn.inTurn } };
+    this.#taken.set(id, ids);
     clearTimeout(session.idleTimer);
     session.input.push({ type: 'user', uuid: session.turn.sent(), message: { role: 'user', content: text }, parent_tool_use_id: null, ...(synthetic && { isSynthetic: true }) });
+    return {};
   }
 
   async interrupt(id: string): Promise<void> {

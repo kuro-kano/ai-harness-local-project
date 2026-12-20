@@ -32,8 +32,8 @@ export type TurnsDeps = {
 
 /** One message, or several, on their way to a session. */
 export type Sending = {
-  /** The runner has taken one, so a turn runs, whatever was said before. */
-  sent: () => void;
+  /** The runner has taken one, so a turn runs, whatever was said before. `over`: it had taken it earlier, and that turn is over. */
+  sent: (over?: boolean) => void;
   /** Nothing more is on its way. True when the runner has said that the turn is over since. */
   done: () => boolean;
 };
@@ -119,9 +119,9 @@ export class Turns {
     let running = joins;
     this.#sending.set(sessionId, state);
     return {
-      sent: () => {
+      sent: (over = false) => {
         running = true;
-        state.over = false;
+        state.over = over;
       },
       done: () => {
         this.#sending.delete(sessionId);

@@ -57,7 +57,7 @@ import { BUDGET_RAISED_MESSAGE, requireAddable } from '../services/budget.ts';
 import type { BudgetService } from '../services/budget.ts';
 import type { EventsHub } from '../services/events-hub.ts';
 import type { HealthService } from '../services/health.ts';
-import type { MailboxService } from '../services/mailbox.ts';
+import type { MailboxService, MailRow } from '../services/mailbox.ts';
 import type { McpService } from '../services/mcp.ts';
 import type { ModelsService } from '../services/models.ts';
 import type { PermissionRulesService } from '../services/permission-rules.ts';
@@ -125,10 +125,12 @@ type NewSession = {
   begins?: (session: Row, hold: Hold | null) => void;
 };
 
-/** A message to send. `synthetic`: a worker wrote it. `taken` runs once the runner has it. */
-type Outgoing = { event: StoredEvent; synthetic: boolean; taken?: () => void };
-/** One `session.send`. `sent` is for when the runner has taken it. */
-type Part = { text: string; synthetic?: true; sent: () => void };
+/** A message to send. `synthetic`: a worker wrote it. `taken` runs once the runner has it. `again`: it had it before. */
+type Outgoing = { event: StoredEvent; synthetic: boolean; taken: (again: boolean) => void };
+/** One `session.send`. `ids` tell the runner what is in it, and `sent` is for when the runner has taken it. */
+type Part = { text: string; ids: string[]; synthetic?: true; sent: (again: boolean) => void };
+/** The connection was lost before the runner answered, so it may have the message. */
+class Unanswered extends Error {}
 /** How a turn begins: the snapshot it can go back to, or why there is none. A session that cannot write has neither. */
 type Point = { snapshot: string | null; missing: HarnessSnapshotFailedEvent | null };
 const NO_POINT: Point = { snapshot: null, missing: null };
@@ -605,6 +607,8 @@ export class SessionManager implements SessionTraffic {
       if (this.#turns.has(row.id)) this.#goesOn(row);
       // App missed the end of their turn.
       else if (this.#live.has(row.id)) this.#settle(row);
+      // On its way when the connection was lost (`#deliver`).
+      if (row.status !== 'error' && this.#deps.events.unsent(row.id).length > 0) this.#deliverWaiting(row.id);
     }
     for (const id of unclear) this.turnUnclear(id);
     this.#orchestrator.hello();
@@ -731,6 +735,8 @@ export class SessionManager implements SessionTraffic {
   #afterTurn(id: string): void {
     const row = this.#deps.db.select().from(sessions).where(eq(sessions.id, id)).get();
     if (row) this.#settle(row);
+    // It was to join this turn when the connection was lost (`#deliver`).
+    if (this.#deps.events.unsent(id).length > 0) this.#deliverWaiting(id);
     this.#orchestrator.turnOver(id);
     this.#turns.check();
   }
@@ -953,19 +959,27 @@ export class SessionManager implements SessionTraffic {
   /**
    * Sends everything that waits for a session, and opens it first when it is closed or was opened under
    * another auth mode. Until it is open nothing changes, so a failure leaves it as it was. A turn that
-   * begins here has the lock already: then come the snapshot and the messages, in this order.
+   * begins here has the lock already: then come the snapshot and the messages, in this order. When the
+   * connection is lost before the runner has answered, what was on its way waits in the queue: it goes out
+   * again as the same message, and the runner knows whether it has it.
    */
   async #deliver(id: string, message: HarnessMessage | null, { joins, beforeSend = () => {} }: { joins: boolean; beforeSend?: () => void }): Promise<void> {
     const sending = this.#turns.sending(id, joins);
+    let lost = false;
     try {
       await this.#send(id, message, { joins, beforeSend, sent: sending.sent });
+    } catch (error) {
+      if (!(error instanceof Unanswered)) throw error;
+      lost = true;
     } finally {
       if (sending.done()) this.#afterTurn(id);
     }
+    // After `done`, which looks at the queue: it must not begin again before the runner is back.
+    if (lost && !this.#turns.has(id)) this.#deps.status.set(id, 'queued');
   }
 
-  async #send(id: string, message: HarnessMessage | null, { joins, beforeSend, sent: taken }: { joins: boolean; beforeSend: () => void; sent: () => void }): Promise<void> {
-    const { approvals, calls, events, status } = this.#deps;
+  async #send(id: string, message: HarnessMessage | null, { joins, beforeSend, sent: taken }: { joins: boolean; beforeSend: () => void; sent: (over: boolean) => void }): Promise<void> {
+    const { approvals, calls, db, events, mailbox, status } = this.#deps;
     this.#requireRunner();
     const row = this.#row(id);
     const mail = this.#orchestrator.mailFor(id);
@@ -975,20 +989,26 @@ export class SessionManager implements SessionTraffic {
       if (this.#inTurn(row) && !joins) status.set(id, 'idle');
       return;
     }
-    const unsent = new Set<StoredEvent>();
-    const outgoing = (said: HarnessMessage, delivered?: () => void): Outgoing => {
-      const event = events.store(id, HARNESS_EVENT.message, said);
-      unsent.add(event);
-      const taken = () => {
-        delivered?.();
-        unsent.delete(event);
-        events.announce(event);
+    /** Not in the transcript before, and not yet taken by the runner. With the mail that is in it. */
+    const added = new Map<StoredEvent, readonly MailRow[]>();
+    const add = (said: HarnessMessage, rows: readonly MailRow[] = []): StoredEvent =>
+      db.transaction(() => {
+        mailbox.delivered(rows);
+        const event = events.store(id, HARNESS_EVENT.message, { ...said, unsent: true } satisfies HarnessMessage);
+        added.set(event, rows);
+        return event;
+      });
+    const out = [...waited, ...mail.map((one) => add(one.message, one.rows)), ...(message !== null ? [add(message)] : [])].map((event): Outgoing => {
+      const { payload } = event;
+      const taken = (again: boolean) => {
+        // What it went out with the first time still holds.
+        event.payload = sentOnce(again ? payload : event.payload);
+        events.amend(id, event.seq, event.payload);
+        // The user has seen the others already.
+        if (added.delete(event)) events.announce(event);
       };
-      return { event, synthetic: said.origin === 'worker', taken };
-    };
-    // The user has seen these already.
-    const fromQueue = waited.map((event): Outgoing => ({ event, synthetic: false, taken: () => events.amend(id, event.seq, sentOnce(event.payload)) }));
-    const out = [...fromQueue, ...mail.map((one) => outgoing(one.message, one.taken)), ...(message !== null ? [outgoing(message)] : [])];
+      return { event, synthetic: (payload as HarnessMessage).origin === 'worker', taken };
+    });
     try {
       const live = this.#live.get(id);
       const opens = !live || this.#mustReopen(row, live);
@@ -1005,15 +1025,15 @@ export class SessionManager implements SessionTraffic {
       try {
         const { snapshot, missing } = turnBegins ? await this.#snapshot(id) : NO_POINT;
         for (const part of await this.#compose(id, out, begun, snapshot)) {
-          await this.#push(id, part).catch(async (error: unknown) => {
+          const over = await this.#push(id, part).catch(async (error: unknown) => {
             if (!isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE)) throw error;
             // It closed a moment ago (idle timeout).
             this.#live.delete(id);
             await this.#open(id);
             working();
-            await this.#push(id, part);
+            return this.#push(id, part);
           });
-          taken();
+          taken(over);
           sent = true;
         }
         if (missing) events.add(id, HARNESS_EVENT.snapshotFailed, missing);
@@ -1023,7 +1043,14 @@ export class SessionManager implements SessionTraffic {
         throw error;
       }
     } catch (error) {
-      for (const event of unsent) events.remove(event);
+      for (const [event, rows] of added) {
+        if (error instanceof Unanswered) events.announce(event);
+        else
+          db.transaction(() => {
+            events.remove(event);
+            mailbox.waitAgain(rows);
+          });
+      }
       throw toHttpError(error);
     }
   }
@@ -1046,31 +1073,38 @@ export class SessionManager implements SessionTraffic {
       events.amend(id, event.seq, event.payload);
       return message.text;
     });
+    // Not `seq`: the next message gets that of one that was taken back.
+    const ids = out.map(({ event }) => String(event.id));
     if (!begun || out.length === 0) {
-      const sent = () => {
+      const sent = (again: boolean) => {
         told();
-        for (const { taken } of out) taken?.();
+        for (const { taken } of out) taken(again);
       };
-      return [{ text: withNotice(this.#userMessages(id), notice), sent }];
+      return [{ text: withNotice(this.#userMessages(id), notice), ids, sent }];
     }
 
     const apart = notice !== null && out[0]!.synthetic;
     const parts = out.map(
       ({ synthetic, taken }, i): Part => ({
         text: i === 0 && !apart ? withNotice(texts[0]!, notice) : texts[i]!,
+        ids: [ids[i]!],
         ...(synthetic && { synthetic }),
-        sent: () => {
+        sent: (again) => {
           if (i === 0) told();
-          taken?.();
+          taken(again);
         },
       }),
     );
-    return apart ? [{ text: noticeText(notice), sent: told }, ...parts] : parts;
+    return apart ? [{ text: noticeText(notice), ids: [`notice-${ids[0]!}`], sent: told }, ...parts] : parts;
   }
 
-  async #push(id: string, { text, synthetic, sent }: Part): Promise<void> {
-    await this.#deps.runner.request('session.send', { id, message: text, ...(synthetic && { synthetic }) });
-    sent();
+  /** Answers whether the turn of the message is over, which is so only when the runner had it from before. */
+  async #push(id: string, { text, ids, synthetic, sent }: Part): Promise<boolean> {
+    const { again } = await this.#deps.runner.request('session.send', { id, message: text, ids, ...(synthetic && { synthetic }) }).catch((error: unknown) => {
+      throw isRpcError(error, RPC_ERROR.NOT_CONNECTED) ? new Unanswered(messageOf(error)) : error;
+    });
+    sent(again !== undefined);
+    return again?.inTurn === false;
   }
 
   /**

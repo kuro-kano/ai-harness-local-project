@@ -1,10 +1,18 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RPC_ERROR } from '@harness/shared';
 import type { RunnerHello } from '@harness/shared';
+import { AppChannel } from '../src/app-channel.ts';
 import type { ExecFn } from '../src/claude-cli.ts';
 import { RunnerConnection } from '../src/connection.ts';
 import { registerHandlers } from '../src/handlers.ts';
+import type { HandlerDeps } from '../src/handlers.ts';
+import { SessionService } from '../src/sessions.ts';
 import { SECRET, fakeApp, until } from './fake-app.ts';
+import { fakeQuery, sessionConfig } from './fake-query.ts';
 
 const log = pino({ level: 'silent' });
 
@@ -17,7 +25,7 @@ afterEach(async () => {
   cleanup = [];
 });
 
-async function setup(options: Parameters<typeof fakeApp>[0] & { exec?: ExecFn; idleTimeoutMs?: number } = {}) {
+async function setup(options: Parameters<typeof fakeApp>[0] & { exec?: ExecFn; idleTimeoutMs?: number; sessions?: HandlerDeps['sessions'] } = {}) {
   const app = await fakeApp(options);
   const exec =
     options.exec ?? vi.fn<ExecFn>(async () => ({ stdout: '{"loggedIn":true,"authMethod":"oauth_token"}', stderr: '', exitCode: 0 }));
@@ -35,7 +43,7 @@ async function setup(options: Parameters<typeof fakeApp>[0] & { exec?: ExecFn; i
         claudeExecutable: () => '/fake/claude',
         env: {},
         checkLimits: vi.fn(),
-        sessions: { start: vi.fn(), send: vi.fn(), interrupt: vi.fn(), close: vi.fn(), setPermissionMode: vi.fn() },
+        sessions: options.sessions ?? { start: vi.fn(), send: vi.fn(), interrupt: vi.fn(), close: vi.fn(), setPermissionMode: vi.fn() },
         snapshots: { take: vi.fn(), list: vi.fn(), compare: vi.fn(), restore: vi.fn() },
       }),
   });
@@ -64,6 +72,39 @@ describe('RunnerConnection', () => {
     app.conns[0]!.socket.terminate();
     await until(() => app.conns.length === 2 && app.conns[1]!.hellos.length === 1);
     expect(connection.connectCount).toBe(2);
+  });
+
+  it('a message that it took right before the socket dropped reaches Claude Code once, and app hears that it was taken', async () => {
+    const workspacesDir = mkdtempSync(path.join(tmpdir(), 'harness-connection-'));
+    mkdirSync(path.join(workspacesDir, 'demo'));
+    cleanup.push(async () => rmSync(workspacesDir, { recursive: true, force: true }));
+    const { query, queries } = fakeQuery();
+    const service = new SessionService({ query, channel: new AppChannel({ log }), workspacesDir, sessionsDir: '/sessions', claudeExecutable: () => '/fake/claude', env: {}, log });
+    let drop = true;
+    const { app, connection } = await setup({
+      sessions: {
+        start: (config) => service.start(config),
+        send: (...message) => {
+          const answer = service.send(...message);
+          if (drop) app.conns[0]!.socket.terminate();
+          drop = false;
+          return answer;
+        },
+        interrupt: vi.fn(),
+        close: vi.fn(),
+        setPermissionMode: vi.fn(),
+      },
+    });
+    connection.start();
+    await until(() => app.conns[0]?.hellos.length === 1);
+    await app.conns[0]!.peer.request('session.start', { config: sessionConfig({ cwd: path.join(workspacesDir, 'demo') }) });
+    const message = { id: 's1', message: 'one', ids: ['7'] };
+    await expect(app.conns[0]!.peer.request('session.send', message)).rejects.toMatchObject({ code: RPC_ERROR.NOT_CONNECTED });
+    await until(() => app.conns[1]?.hellos.length === 1);
+    expect(await app.conns[1]!.peer.request('session.send', message)).toEqual({ ok: true, again: { inTurn: true } });
+    expect(await app.conns[1]!.peer.request('session.send', { id: 's1', message: 'two', ids: ['8'] })).toEqual({ ok: true });
+    await until(() => queries[0]!.received.length === 2);
+    expect(queries[0]!.received).toEqual(['one', 'two']);
   });
 
   it('keeps retrying while app refuses the secret, then connects', async () => {

@@ -87,8 +87,13 @@ export const runnerApi = {
     /**
      * `synthetic`: a worker wrote the text, or app wrote it in a worker's name. Claude Code then tells
      * the model that it does not come from the user (DESIGN.md "ความต่างของ SDK" row 37).
+     * `ids` name what is in the text. When the connection drops before the answer, app sends it again with
+     * the same ids. If the runner took it the first time, it does not pass it on again, and `again` says so.
      */
-    'session.send': { params: z.strictObject({ id: z.string().min(1), message: z.string(), synthetic: z.literal(true).optional() }), result: Ok },
+    'session.send': {
+      params: z.strictObject({ id: z.string().min(1), message: z.string(), synthetic: z.literal(true).optional(), ids: z.array(z.string().min(1)).optional() }),
+      result: Ok.extend({ again: z.strictObject({ inTurn: z.boolean() }).optional() }),
+    },
     'session.interrupt': { params: SessionRef, result: Ok },
     'session.close': { params: SessionRef, result: Ok },
     /** Also during a turn. The result is the mode now in effect, null when Claude Code does not name one. */

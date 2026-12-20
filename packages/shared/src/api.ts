@@ -353,7 +353,7 @@ const MessageBody = z.object({
   restored: RestoreNotice.optional(),
   /** The snapshot of the workspace that its turn began with. None for a message that joined a turn, or of a session that cannot write. */
   snapshot: SnapshotId.optional(),
-  /** The session has not been sent it yet: it waits in the queue, or for the next turn. */
+  /** As far as app knows, the session does not have it yet: it waits in the queue or for the next turn, or it is on its way. */
   unsent: z.literal(true).optional(),
 });
 /**

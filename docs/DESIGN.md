@@ -398,7 +398,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - **ข้อความที่มี flag ได้ turn ของตัวเองทุกข้อความ** ตามลำดับที่ส่ง เมื่อไม่ได้มาระหว่าง tool call (ข้อความปกติที่รออยู่ใช้ turn เดียวกัน) app จึงรวมทุก report และคำถามที่รออยู่เป็น**ข้อความเดียว** block ละอัน
 - report ที่รออยู่ในคิวของ CLI ตอน user กด Stop ไม่หาย: หลัง resume อยู่ในบทสนทนา app จึงไม่ต้องส่งซ้ำ
 
-**Mailbox** (`services/mailbox.ts`, `sessions/orchestrator.ts` ทำแล้วใน P3 step 4): ทุกอย่างที่ main กับ worker พูดกันเป็นแถวใน `mailbox` ก่อนส่ง และนับว่าส่งแล้วเมื่อ runner รับข้อความแล้วเท่านั้น
+**Mailbox** (`services/mailbox.ts`, `sessions/orchestrator.ts` ทำแล้วใน P3 step 4): ทุกอย่างที่ main กับ worker พูดกันเป็นแถวใน `mailbox` ก่อนส่ง และนับว่าส่งแล้วเมื่ออยู่ใน transcript ของผู้รับ ซึ่งมันถูกส่งจากตรงนั้น (ดู "ข้อความหนึ่งไปถึง session ครั้งเดียว") ถ้าส่งไม่สำเร็จแน่ๆ แถวกลับมารอใน `mailbox`
 
 - ที่รออยู่ไปก่อนข้อความที่กำลังจะส่งเสมอ ไม่ว่าเป็นของ user, Resume หรือการ์ด budget ถ้าส่งไม่สำเร็จจะรอต่อ และ app ส่งเองเมื่อ runner ต่อเข้ามาใหม่ รวมหลัง app restart
 - mail ปลุก session ที่ `idle`, `done` (worker) หรือ `error` (worker เพราะข้อความจาก main คือการให้ลองใหม่) ไม่ปลุก session ที่ user หยุด, ที่อยู่ที่การ์ด budget, ที่ชน limit, ที่ไม่รู้ว่า turn จบหรือยัง (`turn_unclear`), main ที่ error และทุก session ของงานที่กด Done `message_worker` ถึง worker แบบนี้ตอบว่าข้อความรออยู่และเพราะอะไร แทน `delivered`
@@ -452,7 +452,16 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 
 - session ที่ `limited` กลับมาทำต่อผ่านคิวเหมือนข้อความอื่น
 - ถ้าเริ่มไม่สำเร็จ session เป็น `error` และ lock กับ slot ว่างทันที ถ้า runner หลุดไปพอดี session อยู่ในคิวต่อ
-- ถ้าการเชื่อมต่อหลุดระหว่างที่ runner รับข้อความแล้วแต่คำตอบยังไม่ถึง app ข้อความจากคิวถูกส่งซ้ำได้หนึ่งครั้ง เหมือน mail
+
+**ข้อความหนึ่งไปถึง session ครั้งเดียว** แม้การเชื่อมต่อหลุดหรือ app restart ระหว่างที่ runner รับข้อความแล้วแต่คำตอบยังไม่ถึง app (ตัดสินใจและทำแล้ว 2026-12-20 ก่อน P3 step 6):
+
+- ทุกข้อความอยู่ใน transcript เป็น `unsent` **ก่อน**ส่ง รวม mail (แถวใน `mailbox` นับว่าส่งแล้วใน transaction เดียวกัน) และ `session.send` มี `ids` คือ `id` ของ event ที่อยู่ในข้อความนั้น (ไม่ใช่ `seq` ซึ่งข้อความถัดไปได้เลขของข้อความที่ถูกเอาออก)
+- ถ้าไม่ได้คำตอบเพราะการเชื่อมต่อหลุด ข้อความยังเป็น `unsent` และ session อยู่ในคิว (ถ้าเข้า turn ที่รันอยู่ status เหมือนเดิม) ข้อความที่ user พิมพ์จึงไม่ได้ error แต่รออยู่ใน transcript พอ runner ต่อเข้ามาและบอกว่าใครอยู่กลาง turn แล้ว app ส่งข้อความเดิมด้วย `ids` เดิม
+- runner จำ `ids` ของข้อความล่าสุดที่แต่ละ session รับไว้ แม้ process ของ session ปิดไปแล้ว ถ้ารับไว้แล้วจะไม่ส่งต่อให้ Claude Code อีก และตอบ `again` พร้อมบอกว่า turn นั้นยังรันอยู่ไหม app จึงรู้ว่าข้อความถึงแล้ว และ lock ไม่ค้าง จำแค่ข้อความล่าสุดพอ เพราะ app ส่งให้ session ทีละข้อความ
+- event เก็บ snapshot ที่ turn เริ่มด้วยตอนส่งครั้งแรกไว้ ไม่ใช่ของตอนที่ส่งซ้ำ
+- session ที่เริ่มใหม่ตั้งแต่ต้น (ไม่มี `resume`) ลืมทุกอย่างที่เคยรับ เพราะไม่มีอะไรของบทสนทนาเหลือ
+- ระหว่างที่ข้อความถึง main ยังเป็น `unsent` main ยังไม่นับว่าได้ยินเรื่อง worker ที่ถูกพัก
+- **ยังไม่ครอบ**: runner ที่ต่ออยู่แต่ไม่ตอบเกิน 30 วินาที (ได้ error เหมือนเดิม และอาจรับข้อความนั้นทีหลัง), ข้อความของ Planner และการส่งข้อความแรกซ้ำด้วย Resume ก่อนที่ Claude Code จะเริ่ม turn แรก ถ้าการเชื่อมต่อหลุดตอนนั้นพอดี
 
 **main ที่ถูกหยุดหรือ error**: report รออยู่ใน mailbox แล้วไปถึง main พร้อมข้อความถัดไปหรือ Resume app ไม่ปลุก main ที่ user หยุดไว้
 
@@ -927,7 +936,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `plans` | id, task\_id, version, json, edited\_json (การแก้ในการ์ด เก็บระหว่างแก้ ดู "Plan card"), auto\_accept\_json (key ของ session ที่จะเริ่มแบบอนุมัติอัตโนมัติ ว่าง = ไม่มี), status (proposed/approved/superseded/cancelled), created\_at |
 | `sessions` | id, task\_id, parent\_id, role (main/worker), key, agent, provider (anthropic/ollama/mock: mock ใช้ใน test เท่านั้น), model, effort, status (queued/running/waiting/idle/limited/done/error/interrupted), sdk\_session\_id, budget\_usd, token\_hash (ของ Gateway ล้างเมื่อ process จบ ดู "อายุของ token"), config\_json (SessionConfig ตอนเริ่ม ไม่มี env และ token เก็บ MCP server แค่ชื่อ), auto\_accept (ดู "อนุมัติอัตโนมัติ" ค่าเริ่มต้นปิด), restores\_seen (แถวสุดท้ายของ `restores` ที่ session รู้แล้ว), created\_at |
 | `events` | id, session\_id, seq, type, payload\_json, created\_at (SDK message ที่ normalize แล้ว ไม่เก็บ delta และไม่เก็บ `system/thinking_tokens` ซึ่งเป็นตัวนับระหว่างคิดที่ไม่มีใครอ่าน แถวเก่ายังอยู่ ผลลัพธ์ของ tool ตัดที่ 32 KB `tool_use_result` ที่ใหญ่กว่านั้นไม่เก็บ ยกเว้นของการแก้ไฟล์ที่ตัดเนื้อหาทั้งไฟล์ออกแล้วเหลือ patch ไม่เกิน 32 KB) |
-| `mailbox` | id, task\_id, from\_session, to\_session, type (brief/instruction/report/question/answer/held/approval\_result), body\_json, created\_at, delivered\_at (ว่าง = runner ยังไม่ได้รับ) `from_session` ที่ว่างคือสิ่งที่ app พูดเอง: คำเตือนเรื่อง report และ `held` (worker ที่ถูกพัก) |
+| `mailbox` | id, task\_id, from\_session, to\_session, type (brief/instruction/report/question/answer/held/approval\_result), body\_json, created\_at, delivered\_at (ว่าง = ยังไม่อยู่ใน transcript ของผู้รับ) `from_session` ที่ว่างคือสิ่งที่ app พูดเอง: คำเตือนเรื่อง report และ `held` (worker ที่ถูกพัก) |
 | `harness_calls` | session\_id, tool\_use\_id (key ร่วมกัน), answer\_json (คำตอบของ harness tool เก็บใน transaction เดียวกับสิ่งที่ call ทำ ดู "Harness tools"), created\_at |
 | `restores` | id (เลขเพิ่มขึ้น), workspace\_id, session\_id และ turn (turn ที่ snapshot เก็บไว้ก่อน ว่าง = snapshot ที่การย้อนครั้งก่อนเก็บ หรือไม่รู้ turn), files\_json (path, เนื้อหาก่อนและหลัง), saved\_as (id ของจุดที่เก็บไว้ก่อนย้อน) และ restored\_to (เวลาของจุดที่ย้อนไป) ซึ่งว่างในแถวที่เก่ากว่า migration 0007, created\_at ดู "แจ้ง session หลังย้อนไฟล์" และ "รายการจุด" |
 | `approvals` | id, session\_id, kind (tool/question/plan\_delta/budget), request\_json, decision\_json, created\_at, decided\_at |
@@ -978,7 +987,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 
 | ทิศทาง | Method |
 | --- | --- |
-| app → runner | `session.start(config)`, `session.send(id, message, synthetic?)` (`synthetic`: worker เป็นคนเขียน ดู "report ไม่ใช่คำพูดของ user"), `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `snapshot.take(workspace, sessionId)`, `snapshot.list(workspace)` (แต่ละจุดมี `next`: ไฟล์แรกและจำนวนที่ถูกลบ ถูกแก้ และเพิ่มจนถึงจุดถัดไปหรือถึงตอนนี้ และ `differs`: จำนวนไฟล์ที่ต่างจากตอนนี้), `snapshot.compare(workspace, id)` และ `snapshot.restore(workspace, id, paths)` (ตอบด้วยว่า snapshot เป็นของ session ไหน และแต่ละไฟล์ก่อนกับหลัง ดู "ย้อนไฟล์ (undo)"), `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
+| app → runner | `session.start(config)`, `session.send(id, message, synthetic?, ids?)` (`synthetic`: worker เป็นคนเขียน ดู "report ไม่ใช่คำพูดของ user", `ids` กับคำตอบ `again`: ดู "ข้อความหนึ่งไปถึง session ครั้งเดียว"), `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `snapshot.take(workspace, sessionId)`, `snapshot.list(workspace)` (แต่ละจุดมี `next`: ไฟล์แรกและจำนวนที่ถูกลบ ถูกแก้ และเพิ่มจนถึงจุดถัดไปหรือถึงตอนนี้ และ `differs`: จำนวนไฟล์ที่ต่างจากตอนนี้), `snapshot.compare(workspace, id)` และ `snapshot.restore(workspace, id, paths)` (ตอบด้วยว่า snapshot เป็นของ session ไหน และแต่ละไฟล์ก่อนกับหลัง ดู "ย้อนไฟล์ (undo)"), `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
 | runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir, sessionsDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ, `runner.turns(inTurn, unclear)`, `session.turnOver(id)` และ `session.turnUnclear(id)` (ดู "turn ที่ยังไม่จบ") |
 | runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath, suppressAlwaysAllowRule, defaultToNo ให้การ์ด), `harness.call(id, toolUseId, tool, args)` จาก harness tools (ไม่มี timeout ส่งซ้ำด้วย `toolUseId` เดิมหลังต่อใหม่ ดู "Harness tools") |
 

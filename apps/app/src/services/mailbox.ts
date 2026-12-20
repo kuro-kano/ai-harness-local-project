@@ -14,8 +14,8 @@ export type MailRow = Mail & { id: string; from: string | null; to: string; crea
 type Between = { worker: string; main: string };
 
 /**
- * What main and its workers say to each other (DESIGN.md `mailbox`). A row is delivered once the
- * receiver's Claude Code has taken it, so what waits outlives a restart. The ids grow with time.
+ * What main and its workers say to each other (DESIGN.md `mailbox`). A row is delivered once it is in the
+ * receiver's transcript, from where it is sent, so what waits outlives a restart. The ids grow with time.
  */
 export class MailboxService {
   readonly #db: Db;
@@ -45,6 +45,11 @@ export class MailboxService {
 
   delivered(rows: readonly MailRow[]): void {
     this.#db.update(mailbox).set({ deliveredAt: Date.now() }).where(inArray(mailbox.id, rows.map((row) => row.id))).run();
+  }
+
+  /** They were on their way, and the receiver does not have them. */
+  waitAgain(rows: readonly MailRow[]): void {
+    this.#db.update(mailbox).set({ deliveredAt: null }).where(inArray(mailbox.id, rows.map((row) => row.id))).run();
   }
 
   /** Takes back what has not been sent and is not true any more. */

@@ -73,11 +73,11 @@ const messages = (id: string) =>
 const snapshotsOf = (id: string) => runner.snapshots.filter((s) => s.sessionId === id).length;
 const undelivered = () => h.ctx.db.select().from(mailbox).all().filter((m) => m.deliveredAt === null);
 
-/** Starts a worker of the plan and waits until it has its brief. Returns its session id. */
+/** Starts a worker of the plan and waits until it has its brief and app knows that. Returns its session id. */
 async function spawn(main: string, key = 'w1'): Promise<string> {
   expect(await use(main, 'spawn_worker', { key })).toEqual({ content: 'started' });
   const { id } = keyed(key)[0]!;
-  await waitUntil(() => sends(id).length === 1);
+  await waitUntil(() => sends(id).length === 1 && !messages(id).some((m) => 'unsent' in (m as object)));
   return id;
 }
 
@@ -322,27 +322,29 @@ describe('the same call twice', () => {
 });
 
 describe('the mailbox', () => {
-  it('keeps a report that could not be sent, also when app restarts, and sends it at the next hello', async () => {
-    let away = false;
-    await boot({ onSession: (method) => (away && method === 'session.send' ? Promise.reject(new RpcError(RPC_ERROR.NOT_CONNECTED, 'gone')) : undefined) });
+  it.each([true, false])('sends a report once when the connection drops before the runner has answered, also when app restarts (the runner had taken it: %s)', async (knows) => {
+    let drops = false;
+    const taken = new Map<string, string[]>();
+    const onSession = (method: string) => (drops && method === 'session.send' ? (runner.socket.terminate(), new Promise<void>(() => {})) : undefined);
+    await boot({ taken, onSession });
     const { main } = await startTask();
     const w1 = await spawn(main);
     await turn(main);
     await play(w1, INIT);
-    away = true;
-    expect(await use(w1, 'submit_report', REPORT)).toEqual({ content: 'delivered, stop now' });
-    await play(w1, SUCCESS, IDLE);
-    expect(undelivered()).toHaveLength(1);
-    expect([status(main), messages(main).length]).toEqual(['idle', 1]);
+    drops = true;
+    void use(w1, 'submit_report', REPORT).catch(() => {});
+    await waitUntil(() => status(main) === 'queued');
+    expect(messages(main).at(-1)).toMatchObject({ origin: 'worker', text: FIXED, unsent: true });
 
+    if (!knows) taken.clear();
     const { root } = h;
     await h.close();
-    await boot({}, root);
-    await waitUntil(() => sends(main).length === 1);
+    await boot({ taken }, root);
     await settle();
-    expect(sends(main)).toEqual([{ message: FIXED, synthetic: true }]);
+    expect(sends(main)).toEqual(knows ? [] : [{ message: FIXED, synthetic: true }]);
     expect(starts(main)).toMatchObject([{ resume: `sdk-${main}` }]);
-    expect(undelivered()).toEqual([]);
+    expect(messages(main).slice(1)).toEqual([expect.not.objectContaining({ unsent: true })]);
+    expect([status(main), undelivered()]).toEqual([knows ? 'idle' : 'running', []]);
   });
 
   it('holds reports for a main that the user stopped, and sends them as one message in front of Resume', async () => {
@@ -400,6 +402,28 @@ describe('the notice of a restore and a message of a worker', () => {
     await settle();
     expect(sends(main).slice(1)).toEqual([{ message: expect.stringMatching(NOTICE) }, { message: FIXED, synthetic: true }]);
     expect(messages(main).at(-1)).toMatchObject({ origin: 'worker', restored: { total: 1 } });
+    await turn(main);
+    await post(`/sessions/${main}/messages`, { text: 'thanks' });
+    expect(sends(main).at(-1)).toEqual({ message: 'thanks' });
+  });
+
+  it('are each sent once when the connection drops right after the notice', async () => {
+    let drops = false;
+    const taken = new Map<string, string[]>();
+    const onSession = (method: string) => (drops && method === 'session.send' ? (runner.socket.terminate(), new Promise<void>(() => {})) : undefined);
+    await boot({ taken, onSession, snapshots: { restore: () => ({ written, sessionId: null }) } });
+    const { main } = await startTask([{ agent: 'reader' }]);
+    const w1 = await spawn(main);
+    await turn(main);
+    await play(w1, INIT);
+    await restore();
+    drops = true;
+    void use(w1, 'submit_report', REPORT).catch(() => {});
+    await waitUntil(() => status(main) === 'queued');
+    expect(sends(main).slice(1)).toEqual([{ message: expect.stringMatching(NOTICE) }]);
+    runner = await connectRunner(h, { taken, liveSessionIds: [main, w1], turns: { inTurn: [main, w1] } });
+    await settle();
+    expect(sends(main)).toEqual([{ message: FIXED, synthetic: true }]);
     await turn(main);
     await post(`/sessions/${main}/messages`, { text: 'thanks' });
     expect(sends(main).at(-1)).toEqual({ message: 'thanks' });

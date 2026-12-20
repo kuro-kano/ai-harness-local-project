@@ -39,10 +39,7 @@ export function registerHandlers(peer: RunnerPeer, deps: HandlerDeps): void {
     await deps.sessions.start(config);
     return OK;
   });
-  peer.handle('session.send', ({ id, message, synthetic }) => {
-    deps.sessions.send(id, message, synthetic);
-    return OK;
-  });
+  peer.handle('session.send', ({ id, message, synthetic, ids }) => ({ ...OK, ...deps.sessions.send(id, message, synthetic, ids) }));
   peer.handle('session.interrupt', async ({ id }) => {
     await deps.sessions.interrupt(id);
     return OK;
