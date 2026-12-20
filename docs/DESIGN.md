@@ -1509,7 +1509,10 @@ Rules:
 - mode "single": one agent can finish within one context. mode "orchestrated": only when the work splits into parts that are independent, need different tools, or would overflow one context. In orchestrated mode the main session is usually the orchestrator agent and does not edit files.
 - Pick agent, model and effort for every session from the catalog. Prefer the cheapest fit: claude-haiku-5-5 for extraction and classification, claude-sonnet-5-5 for most coding, research and writing, claude-opus-5-5 only for hard reasoning or for orchestrating three or more workers, local models only for short and simple jobs.
 - Worker briefs are self-contained: goal, inputs (paths), constraints, done criteria, and what to put in the report. Workers never see the parent conversation.
-- Workers that edit files run one at a time per workspace; use depends_on to order them.
+- Workers that edit files run one at a time per workspace; use depends_on to order them. A worker starts after every worker in its depends_on has reported, and gets those reports at the end of its brief.
+- A reviewer that runs after a coder lists that coder in depends_on. It cannot run tests itself: the coder's report is how it gets the test results. In the coder's brief, ask for the test command and how many tests passed and failed.
+- A worker's key is short, such as w1: only letters, digits, "-" and "_", and never main.
+- run is "auto". Use "manual" only when the user wants to start that worker themselves.
 - budget_usd per session must fit the limits you are given. Keep the total low.
 - questions: at most 3, only when the answer changes the plan, with 2-4 options each. Otherwise make a reasonable assumption and list it in assumptions.
 - Every question has assumed: the exact label of the option this plan already uses if the user does not answer.

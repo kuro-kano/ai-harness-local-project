@@ -145,7 +145,7 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
   - [x] `PLANNER_MAX_WORKERS` and `SinglePlan` go: the schema (`maxItems`), the Planner's input and `validatePlan()` use `workers.max_per_plan`; worker keys have only letters, digits, `-` and `_`
   - [x] Confirm accepts workers, each with the auto-accept toggle of its row
     - [x] Tests: a Planner answer that tries to set it is refused; a fresh plan has every worker switch off; with only main on, the reviewer still starts in `dontAsk`; with only `w1` on, only `w1` starts in `auto`
-  - [ ] The Planner's instructions (`apps/app/assets/prompts/planner.md` and the same block in DESIGN.md): a reviewer that runs after a coder lists it in `depends_on`, because that is how it gets the test results. Only the real token shows whether the Planner follows it
+  - [x] The Planner's instructions (`apps/app/assets/prompts/planner.md` and the same block in DESIGN.md): a reviewer that runs after a coder lists it in `depends_on`, because that is how it gets the test results. Only the real token shows whether the Planner follows it
   - [ ] New task lists the worker agents too (`plannerAgents()` in `pages/new-task.tsx`)
 - [ ] Step 7. Workers outside the plan
   - [ ] A `spawn_worker` that would start nothing is refused at once, without a card, in plan mode too (decided by the user on 2026-12-20, DESIGN.md "Harness tools"). Test
@@ -174,7 +174,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 ## Now
 
 - Done: the plan (version 4, approved), steps 0 to 5, two fixes before step 2, three commits after step 2, the small fix before step 5, and the two commits before step 6 (held workers; the 30-second error and "a message never goes out twice", which are two commits in git). The user's browser checks of step 2, of the notice, of the list of points, of step 4, of the small fix and of step 5 passed (the last two on images built from 94f71b3).
-- In progress: step 6, in three commits. Done: the limit, the schema and Confirm. Left: the Planner's instructions, then New task's agent list and the web fixtures.
+- In progress: step 6, in three commits. Done: the limit, the schema and Confirm (bb0a06e); the Planner's instructions. Left: New task's agent list and the web fixtures.
 - Next: step 7, workers outside the plan, after the user says so.
 - Open:
   - New SDK version: the write lock goes by `command_lifecycle`, which nothing documents. When the contract tests "the end of a turn, which the write lock waits for" fail, do not take that version before this is solved.
@@ -515,3 +515,11 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - A setting changed during planning counts at once in the checks, and in the schema when the Planner's process opens again (DESIGN.md "Plan").
 - Broken on purpose, each caught by a test: the setting ignored in the checks, in the first message and in the schema; a worker that follows main's switch; any switch that turns on all workers; worker objects that take extra fields; keys of any form; no limit in the schema.
 - Files, changed: in `packages/shared`: `src/plan.ts`, `src/harness-tools.ts`, `test/plan.test.ts`. In `apps/app`: `src/harness.ts`, `src/planner/input.ts`, `src/planner/service.ts`, `src/services/tasks.ts`, the tests `planner-input`, `planner`, `tasks`, `workers`. In `apps/runner`: `test/contract.test.ts`. `docs/DESIGN.md`.
+
+### Step 6, second part: the Planner's instructions (2026-12-20)
+
+- `planner.md` and its copy in DESIGN.md say: a reviewer that runs after a coder lists it in `depends_on`, and the coder's brief asks for the test command and the counts. A worker starts after the reports that it depends on, and gets them at the end of its brief.
+- Two lines that the checklist did not name: the form of a worker's key, so that the first answer is right, and `run` is "auto" unless the user wants to start that worker. The prompt said nothing about `run` before, and before step 7 a worker set to "manual" cannot start at all.
+- The system prompt of the Planner is cached, so the next draft of every task writes its cache once more.
+- Broken on purpose, each caught by a test: one of the two copies changed alone (both ways), and the rule about the reviewer gone from both. Whether the Planner follows it shows only with the real token (step 9).
+- Files, changed: `apps/app/assets/prompts/planner.md`, `apps/app/test/planner-input.test.ts`, `docs/DESIGN.md`.
