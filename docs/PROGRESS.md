@@ -136,6 +136,11 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
   - [x] Stop task clears the queue; queued sessions survive a restart; a limited session goes back through the queue
   - [x] Known limit, in DESIGN.md: a process that a Bash command starts with `&` goes on writing after its command, its turn and its session, without the lock (measured, with a contract test)
   - [x] Measured: memory of several open sessions in the runner (limit 4 GB)
+- [ ] Before step 6: two small commits from the user's review of step 5 (2026-12-20)
+  - [x] Commit 1, held workers: only a `blocked` report holds the workers that depend on it, main always hears of it, and `spawn_worker(key)` again starts a held worker anyway. This rule and the two other choices (main first in the queue; workers on Ollama do not wait for the 5-hour limit) are in DESIGN.md as decided
+  - [ ] Commit 2, two parts:
+    - [ ] The 30-second error for a turn without an end only after Claude Code has been idle for 30 seconds with a message unfinished, never while it works. Written with its tests, NOT committed (see "Now")
+    - [ ] A message never goes out twice: the runner recognises one that it already took for a session, does not pass it on again, and app still learns that it was taken. Test: the connection drops right after the runner took a message. Not started. If it is more than a small change: leave it out and write down what it needs
 - [ ] Step 6. Plans with workers
   - [ ] `PLANNER_MAX_WORKERS` and `SinglePlan` go: the schema (`maxItems`), the Planner's input and `validatePlan()` use `workers.max_per_plan`; worker keys have only letters, digits, `-` and `_`
   - [ ] Confirm accepts workers, each with the auto-accept toggle of its row
@@ -168,9 +173,12 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 ## Now
 
-- Done: the plan (version 4, approved), steps 0 to 5, two fixes before step 2, three commits after step 2 and the small fix before step 5. The user's browser checks of step 2, of the notice, of the list of points and of step 4 passed. Those of the small fix and of step 5 are still to come.
-- In progress: nothing.
-- Next: step 6, plans with workers.
+- Done: the plan (version 4, approved), steps 0 to 5, two fixes before step 2, three commits after step 2, the small fix before step 5, and commit 1 before step 6 (held workers). The user's browser checks of step 2, of the notice, of the list of points, of step 4, of the small fix and of step 5 passed (the last two on images built from 94f71b3).
+- In progress: the first part of commit 2 (the 30-second error) is in the working tree, not committed. It was started by mistake after a context compaction, where CLAUDE.md says to stop after the step in progress. Files: `apps/runner/src/turn-tracker.ts`, `apps/runner/src/sessions.ts`, `apps/runner/test/sessions.test.ts`, `packages/shared/src/rpc/methods.ts`, and the paragraph "ข้อความที่ไม่มีวันได้ `completed` หรือ `cancelled`" in `docs/DESIGN.md`. The user has not reviewed it. Its test file passes (43 tests); the whole suite and the mutations have not been run on it.
+- Next: the rest of commit 2, then step 6, plans with workers.
+- Notes for commit 2:
+  - The 30 seconds: if Claude Code answers an interrupt but never says `idle`, no error comes and the lock stays taken. A second Stop is refused then (409 `session_not_running`), because the session is `interrupted`. Never seen in the measurements.
+  - Never twice: the id of a message is made in the runner today (`turn.sent()`), so app cannot name a message again. Mail is put together anew at each delivery (`mailFor()`), and before the first `init` everything goes out as one text (`#compose()`), so the same content can come back in another message. Best idea so far: `session.send` carries the ids of what it covers (mailbox rows, events of queued user messages), the runner remembers the last ones it took, also after a session closes, and says them in `runner.turns` after a reconnect. App marks them as sent before anything begins, and the runner skips a send whose ids it has all taken. No migration. Not covered: a message that the user typed directly and that got a 503 after the runner took it, unless it is kept as `unsent`.
 - Open:
   - New SDK version: the write lock goes by `command_lifecycle`, which nothing documents. When the contract tests "the end of a turn, which the write lock waits for" fail, do not take that version before this is solved.
   - Why a session waits is not in the UI yet, only "รอคิว" (step 8). Main is told by `spawn_worker` and `list_workers`. A message that waits stands in the transcript like any other; its event has `unsent`, which step 8 can show.
@@ -469,3 +477,15 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - Broken once: 53 changes, one at a time, in copies of the repo without `.env` and `agents/`. Four were missed at first. Three have a test now; the fourth changes nothing (the queue refuses to start anyone before `runner.turns` in two places). One more, the idle timer during a turn that Claude Code starts by itself, needed a better test.
 - Not seen in a browser yet. Images: not built, no Docker used. App and runner have to be built together.
 - Tests: typecheck and lint pass; 1,382 tests pass in 70 files, the whole contract test among them. `checks/dod.mjs` and `checks/ui.mjs` were not run (step 9 runs them).
+
+### Before step 6, commit 1: held workers (2026-12-20)
+- The user's review of the choices of step 5: main first, then the longest waiting (kept); workers on Ollama do not wait for the 5-hour limit, neither for the threshold nor for a rejected limit (kept); a `blocked` report holds the workers that depend on it (kept, with rules).
+- Files: `packages/shared/src/enums.ts` (mailbox type `held`). In `apps/app`: `src/db/schema.ts` (type only, no migration), `src/services/mailbox.ts`, `src/sessions/manager.ts`, `orchestrator.ts`, `protocol.ts`, `turns.ts`, the tests `queue`, `turns`, `workers`. In `apps/web`: `src/lib/message-text.ts`, `test/live.test.tsx`. `docs/DESIGN.md` ("report `blocked`", "คิว", "Mailbox" in the two tables, main's protocol), this file.
+- How it works: after every change the queue looks for workers that a `blocked` report holds. Main gets a row of type `held` in the mailbox, once for each such report, and it goes out as a message of its own ("Workers on hold: …"), without the flag, behind the report. The text is worked out when it is sent, so it never names a worker that has started or was stopped meanwhile; such a row is removed, so that main is told when the user puts that worker back. An answer of `spawn_worker` counts as told.
+- Starting anyway needs that main has been told: the first `spawn_worker` after the report, or one that crosses with it, gets the explanation and starts nothing. A brief in a refused call is not kept. It skips only `blocked` dependencies.
+- Limit: "told" means that the runner has the message. A `spawn_worker` that main had already written at that moment starts the worker.
+- Found while building, with a test: two reports while main was stopped listed the same worker twice.
+- The protocol line about `blocked` is new, and reaches new sessions only: an older one keeps its system prompt.
+- Broken once: 21 changes in copies of the repo without `.env` and `agents/`, and a control without a change. 20 were caught. The one that was missed (news that is not true any more counts as told) is caught since a test was changed for it.
+- Not to be seen in the real app before steps 6 and 7, because no worker can start there. No image built, no Docker used.
+- Tests: typecheck and lint pass; 1,392 tests pass in 70 files, the whole contract test among them, in a copy of exactly this commit's files. The one test changed after that run was run again with its file. `checks/dod.mjs` and `checks/ui.mjs` were not run (step 9 runs them).

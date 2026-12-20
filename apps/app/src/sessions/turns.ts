@@ -22,6 +22,8 @@ export type TurnsDeps = {
   ollamaAnswers: () => Promise<boolean>;
   /** Keys of the workers whose report a new worker still waits for. */
   waitsFor: (worker: Row) => string[];
+  /** It waits for such a report, now as before: main may have to know. */
+  waitsForReport: (sessionId: string) => void;
   /** It is the turn of a session that waited: it has the lock and a slot from now on. */
   begin: (sessionId: string) => void;
   /** How often to look again while something waits. */
@@ -171,6 +173,7 @@ export class Turns {
       this.#letIn(id);
       this.#deps.begin(id);
     }
+    for (const [id, hold] of next) if (hold === 'depends_on') this.#deps.waitsForReport(id);
     const holds = [...next.values()];
     if (holds.includes('ollama')) this.#askOllama();
     if (holds.some((hold) => hold !== null)) {

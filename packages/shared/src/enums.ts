@@ -41,7 +41,7 @@ export type PlannerStatus = z.infer<typeof PlannerStatus>;
 export const PlannerTurnRole = z.enum(['user', 'assistant']);
 export type PlannerTurnRole = z.infer<typeof PlannerTurnRole>;
 
-export const MailboxType = z.enum(['brief', 'instruction', 'report', 'question', 'answer', 'approval_result']);
+export const MailboxType = z.enum(['brief', 'instruction', 'report', 'question', 'answer', 'held', 'approval_result']);
 export type MailboxType = z.infer<typeof MailboxType>;
 
 export const ApprovalKind = z.enum(['tool', 'question', 'plan_delta', 'budget']);

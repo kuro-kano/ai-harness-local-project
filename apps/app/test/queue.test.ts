@@ -36,6 +36,8 @@ const CASES: Case[] = [
 
   ['the 5-hour window is nearly full: only new workers wait', [worker('a'), worker('b', { isNew: false }), main('m')], { holdNewWorkers: true }, { a: 'limit', b: null, m: null }],
   ['a worker on Ollama does not use that window', [worker('a', { local: true })], { holdNewWorkers: true }, { a: null }],
+  ['but it counts toward the slots', [worker('a', { local: true, since: 1 }), worker('b', { local: true, since: 2 })], { holdNewWorkers: true, slots: 1 }, { a: null, b: 'slot' }],
+  ['and it takes the write lock', [worker('a', { ...writes, local: true, since: 1 }), worker('b', { ...writes, local: true, since: 2 })], { holdNewWorkers: true }, { a: null, b: 'lock' }],
   ['Ollama is down: only workers on it wait', [worker('a', { local: true }), worker('b'), main('m', { local: true })], { ollamaAnswers: false }, { a: 'ollama', b: null, m: null }],
   ['its own last turn is not over', [main('m'), worker('a', { isNew: false })], { inTurn: new Set(['m', 'a']) }, { m: 'own_turn', a: 'own_turn' }],
 ];

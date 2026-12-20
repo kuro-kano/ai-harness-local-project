@@ -66,10 +66,12 @@ describe('live transcript', () => {
       event(3, 'harness.message', { text: 'And the tests.', origin: 'main', type: 'instruction' }),
       event(4, 'harness.message', { text: '<worker_report>', origin: 'worker', from: [{ type: 'report', key: 'w1', status: 'done' }, { type: 'question', key: 'w2' }] }),
       event(5, 'harness.message', { text: 'Your turn ended without a report. If the work is finished', origin: 'harness' }),
+      event(6, 'harness.message', { text: 'Workers on hold:\n- w2: w1 reported blocked, so w2 does not start.\n- w-3: w1 reported blocked, so w-3 does not start.', origin: 'harness' }),
     ]);
     expect(await transcript.findByText('Read the code.')).toBeInTheDocument();
     for (const who of ['brief จาก main', 'คำตอบจาก main', 'ข้อความจาก main', 'report จาก w1, คำถามจาก w2']) expect(transcript.getByText(who)).toBeInTheDocument();
     expect(transcript.getByText(/เตือนให้ส่ง report$/)).toBeInTheDocument();
+    expect(transcript.getByText(/w2, w-3 ยังไม่เริ่ม เพราะ worker ที่มันรออยู่ส่ง report blocked$/)).toBeInTheDocument();
     expect(transcript.queryByText('คุณ')).not.toBeInTheDocument();
   });
 

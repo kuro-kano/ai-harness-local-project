@@ -163,7 +163,7 @@ export const mailbox = sqliteTable(
     fromSession: text('from_session').references(() => sessions.id),
     toSession: text('to_session').references(() => sessions.id),
     type: text('type', {
-      enum: ['brief', 'instruction', 'report', 'question', 'answer', 'approval_result'],
+      enum: ['brief', 'instruction', 'report', 'question', 'answer', 'held', 'approval_result'],
     }).notNull(),
     bodyJson: text('body_json', { mode: 'json' }).$type<unknown>().notNull(),
     createdAt: integer('created_at').notNull().default(now),

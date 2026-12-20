@@ -81,6 +81,9 @@ async function spawn(main: string, key = 'w1', args: object = {}) {
   return { id: h.ctx.db.select().from(sessions).where(eq(sessions.key, key)).get()!.id, content };
 }
 const report = (id: string, summary: string, as = 'done') => use(id, 'submit_report', { status: as, summary, artifacts: [], open_issues: [] });
+/** What main hears about a worker that waits for one that reported blocked, in an answer and in a message. */
+const heldBy = (key: string, worker: string) =>
+  `${key} reported blocked, so ${worker} does not start. Make ${key} try again with message_worker: ${worker} starts by itself after a report that is done or partial. Or call spawn_worker for ${worker} again to start it anyway, with a new brief if you pass one.`;
 const reportBlock = (key: string, as: string, text: string) => `<worker_report key="${key}" status="${as}">\n${text}\n</worker_report>`;
 const list = async (main: string) => (await use(main, 'list_workers')).content.split('\n').slice(1);
 
@@ -89,6 +92,7 @@ const status = (id: string) => row(id).status;
 const statuses = (...ids: string[]) => ids.map(status);
 const sent = (id: string) => runner.calls.flatMap((c) => (c.method === 'session.send' && c.id === id ? [c.message] : []));
 const methods = (id: string) => runner.calls.filter((c) => c.id === id).map((c) => c.method);
+const toSession = (id: string) => runner.calls.flatMap((c) => (c.method === 'session.send' && c.id === id ? [{ message: c.message, synthetic: c.synthetic ?? false }] : []));
 const messages = (id: string) =>
   h.ctx.db.select().from(events).where(eq(events.sessionId, id)).orderBy(events.seq).all().filter((e) => e.type === 'harness.message').map((e) => e.payloadJson);
 const lastError = async (taskId: string, id: string) => {
@@ -505,32 +509,182 @@ describe('depends_on', () => {
     expect(sent(w2)[0]).toContain('<worker_report key="w1" status="partial">');
   });
 
-  it('a blocked report starts nobody, until the worker reports again', async () => {
+  it('a blocked report starts nobody. App tells main who waits, right behind it and in its own voice, once', async () => {
+    await boot();
+    const { main } = await startTask([...TWO, { key: 'w3', depends_on: ['w1'] }, { key: 'w4' }], 'orchestrator');
+    const { id: w1 } = await spawn(main);
+    const [{ id: w2 }, { id: w3 }] = [await spawn(main, 'w2'), await spawn(main, 'w3')];
+    await spawn(main, 'w4');
+    await play(w1, init(w1));
+    await report(w1, 'No access.', 'blocked');
+    await play(w1, SUCCESS);
+    const notice = `Workers on hold:\n- w2: ${heldBy('w1', 'w2')}\n- w3: ${heldBy('w1', 'w3')}`;
+    expect(toSession(main).slice(1)).toEqual([
+      { message: reportBlock('w1', 'blocked', 'No access.'), synthetic: true },
+      { message: notice, synthetic: false },
+    ]);
+    expect(messages(main).slice(1)).toMatchObject([{ origin: 'worker' }, { origin: 'harness', text: notice }]);
+    expect(await list(main)).toContain(`- w2: coder, queued: ${heldBy('w1', 'w2')}`);
+    await play(w1, IDLE);
+    await someChecks();
+    expect([...statuses(w2, w3), sent(w2).length, sent(w3).length, sent(main).length]).toEqual(['queued', 'queued', 0, 0, 3]);
+  });
+
+  it.each(['done', 'partial'])('a retry that ends in %s starts the held worker by itself, with the newest report in its brief', async (as) => {
     await boot();
     const { main } = await startTask(TWO, 'orchestrator');
     const { id: w1 } = await spawn(main);
     const { id: w2 } = await spawn(main, 'w2');
+    const tries = async (text: string, how: string) => {
+      await play(w1, init(w1));
+      await report(w1, text, how);
+      await play(w1, SUCCESS, IDLE);
+    };
+    await tries('No access.', 'blocked');
+    await use(main, 'message_worker', { key: 'w1', text: 'Now you have.' });
+    await settle();
+    expect(status(w2)).toBe('queued');
+    // Blocked once more: main hears of that again.
+    await tries('Still no access.', 'blocked');
+    expect(sent(main).filter((text) => text.startsWith('Workers on hold:'))).toHaveLength(2);
+    await use(main, 'message_worker', { key: 'w1', text: 'And now?' });
+    await settle();
+    await tries('Fixed it.', as);
+    expect([status(w2), sent(w2)]).toEqual(['running', [`Write the tests.\n\n${reportBlock('w1', as, 'Fixed it.')}`]]);
+    expect(sent(main).filter((text) => text.startsWith('Workers on hold:'))).toHaveLength(2);
+  });
+
+  it('a second spawn_worker starts it in spite of a blocked report, with the newer brief if there is one', async () => {
+    await boot();
+    const { main } = await startTask([...TWO, { key: 'w3', brief: 'Write the docs.', depends_on: ['w1'] }], 'orchestrator');
+    const { id: w1 } = await spawn(main);
+    const [{ id: w2 }, { id: w3 }] = [await spawn(main, 'w2'), await spawn(main, 'w3')];
     await play(w1, init(w1));
     await report(w1, 'No access.', 'blocked');
     await play(w1, SUCCESS, IDLE);
-    expect(await list(main)).toContain('- w2: coder, queued: w1 reported blocked. Help it with message_worker, or call spawn_worker for w2 again to start it anyway.');
-    await use(main, 'message_worker', { key: 'w1', text: 'Now you have.' });
+    const blocked = reportBlock('w1', 'blocked', 'No access.');
+    expect((await spawn(main, 'w2', { brief: 'Write the tests without w1.' })).content).toBe('started');
+    expect([status(w2), sent(w2)]).toEqual(['running', [`Write the tests without w1.\n\n${blocked}`]]);
+    await spawn(main, 'w3');
+    await play(w2, IDLE);
+    expect(sent(w3)).toEqual([`Write the docs.\n\n${blocked}`]);
+  });
+
+  it('a second spawn_worker before any report skips nothing, also not once the report is blocked', async () => {
+    await boot();
+    const { main } = await startTask(TWO, 'orchestrator');
+    const { id: w1 } = await spawn(main);
+    const { id: w2 } = await spawn(main, 'w2');
+    for (const args of [{}, { brief: 'Start now.' }]) expect((await spawn(main, 'w2', args)).content).toMatch(/^w2 is in the queue already\. .*it waits for the report of w1\./);
+    await play(w1, init(w1));
+    await report(w1, 'No access.', 'blocked');
+    await play(w1, SUCCESS, IDLE);
+    await someChecks();
+    expect([status(w2), sent(w2).length]).toEqual(['queued', 0]);
+    // What the refused call said is not in the brief.
+    await spawn(main, 'w2');
+    expect(sent(w2)).toEqual([`Write the tests.\n\n${reportBlock('w1', 'blocked', 'No access.')}`]);
+  });
+
+  it('the first spawn_worker after a blocked report gets the explanation and starts nothing, and the next one starts it', async () => {
+    await boot();
+    const { main } = await startTask(TWO, 'orchestrator');
+    const { id: w1 } = await spawn(main);
+    await play(w1, init(w1));
+    await report(w1, 'No access.', 'blocked');
+    await play(w1, SUCCESS, IDLE);
+    const { id: w2, content } = await spawn(main, 'w2');
+    expect(content).toBe(`queued: ${heldBy('w1', 'w2')}`);
+    await someChecks();
+    expect([status(w2), methods(w2).length]).toEqual(['queued', 0]);
+    // The answer has said it, so no message does.
+    expect(sent(main)).toHaveLength(2);
+    expect((await spawn(main, 'w2')).content).toBe('started');
+    expect(status(w2)).toBe('running');
+  });
+
+  it('starting it anyway skips only the blocked report: it waits for one that has not come', async () => {
+    await boot();
+    const { main } = await startTask([{}, { key: 'w2', agent: 'reader' }, { key: 'w3', agent: 'reader', brief: 'Compare.', depends_on: ['w1', 'w2'] }], 'orchestrator');
+    const { id: w1 } = await spawn(main);
+    const { id: w2 } = await spawn(main, 'w2');
+    const { id: w3 } = await spawn(main, 'w3');
+    await play(w1, init(w1));
+    await report(w1, 'No access.', 'blocked');
+    await play(w1, SUCCESS, IDLE);
+    expect(sent(main).at(-1)).toBe(`Workers on hold:\n- w3: ${heldBy('w1', 'w3')} Either way it also waits for the report of w2.`);
+    expect((await spawn(main, 'w3')).content).toBe('queued: it waits for the report of w2.');
+    expect(status(w3)).toBe('queued');
+    await play(w2, init(w2));
+    await report(w2, 'Read it.');
+    await play(w2, SUCCESS, IDLE);
+    expect(sent(w3)).toEqual([`Compare.\n\n${reportBlock('w1', 'blocked', 'No access.')}\n\n${reportBlock('w2', 'done', 'Read it.')}`]);
+  });
+
+  it('a spawn_worker that crosses with the blocked report starts nothing: main has not been told yet', async () => {
+    let away = false;
+    await boot({ onSession: (method) => (away && method === 'session.send' ? Promise.reject(new RpcError(RPC_ERROR.NOT_CONNECTED, 'gone')) : undefined) });
+    const { main } = await startTask(TWO, 'orchestrator');
+    const { id: w1 } = await spawn(main);
+    const { id: w2 } = await spawn(main, 'w2');
+    await play(w1, init(w1));
+    away = true;
+    await report(w1, 'No access.', 'blocked');
+    await play(w1, SUCCESS, IDLE);
+    expect(sent(main).length).toBeGreaterThan(1);
+    expect((await spawn(main, 'w2')).content).toBe(`w2 is in the queue already. coder, queued: ${heldBy('w1', 'w2')} Use message_worker to give it more work.`);
+    expect(status(w2)).toBe('queued');
+    away = false;
+    // Now it has, and no message says it again.
+    expect((await spawn(main, 'w2')).content).toBe('started');
+    expect(status(w2)).toBe('running');
+    const before = sent(main).length;
+    await turn(main);
+    await post(`/sessions/${main}/messages`, { text: 'go on' });
+    expect(sent(main).slice(before).some((text) => text.startsWith('Workers on hold:'))).toBe(false);
+  });
+
+  it('main hears what is true when it can hear: not of a worker that has started meanwhile, but of one that the user put back', async () => {
+    await boot();
+    const { main } = await startTask([...TWO, { key: 'w3', depends_on: ['w1'] }], 'orchestrator');
+    const { id: w1 } = await spawn(main);
+    const [{ id: w2 }, { id: w3 }] = [await spawn(main, 'w2'), await spawn(main, 'w3')];
+    await post(`/sessions/${main}/interrupt`);
+    await play(main, IDLE);
+    await play(w1, init(w1));
+    await report(w1, 'No access.', 'blocked');
+    await play(w1, SUCCESS, IDLE);
+    await post(`/sessions/${w1}/messages`, { text: 'try again' });
+    await play(w1, init(w1));
+    await report(w1, 'Still no access.', 'blocked');
+    await play(w1, SUCCESS, IDLE);
+    // The news about w3 waits for main too, and is not true any more when main can hear it.
+    await post(`/sessions/${w3}/interrupt`);
+    expect(sent(main)).toHaveLength(1);
+    await post(`/sessions/${main}/resume`);
+    // Once, although there were two such reports.
+    expect(sent(main)[2]).toBe(`Workers on hold:\n- w2: ${heldBy('w1', 'w2')}`);
+    await post(`/sessions/${w3}/resume`);
     await settle();
+    expect(status(w3)).toBe('queued');
+    expect(sent(main).at(-1)).toBe(`Workers on hold:\n- w3: ${heldBy('w1', 'w3')}`);
+
+    await turn(main);
+    await post(`/sessions/${main}/interrupt`);
+    await post(`/sessions/${w1}/messages`, { text: 'and again' });
+    await post(`/sessions/${main}/messages`, { text: 'wait' });
+    await post(`/sessions/${main}/interrupt`);
+    await play(main, IDLE);
+    await play(w1, init(w1));
+    await report(w1, 'No luck.', 'blocked');
+    await play(w1, SUCCESS, IDLE);
+    await post(`/sessions/${w1}/messages`, { text: 'once more' });
     await play(w1, init(w1));
     await report(w1, 'Fixed it.');
     await play(w1, SUCCESS, IDLE);
-    expect(sent(w2)).toEqual([`Write the tests.\n\n${reportBlock('w1', 'done', 'Fixed it.')}`]);
-  });
-
-  it('a second spawn_worker starts it in spite of a blocked report, with the newer brief', async () => {
-    await boot();
-    const { main } = await startTask(TWO, 'orchestrator');
-    const { id: w1 } = await spawn(main);
-    const { id: w2 } = await spawn(main, 'w2');
-    await play(w1, init(w1));
-    await report(w1, 'No access.', 'blocked');
-    await play(w1, SUCCESS, IDLE);
-    expect((await spawn(main, 'w2', { brief: 'Write the tests without w1.' })).content).toBe('started');
-    expect([status(w2), sent(w2)]).toEqual(['running', [`Write the tests without w1.\n\n${reportBlock('w1', 'blocked', 'No access.')}`]]);
+    expect(status(w2)).toBe('running');
+    const before = sent(main).length;
+    await post(`/sessions/${main}/resume`);
+    expect(sent(main).slice(before)).toEqual([`${reportBlock('w1', 'blocked', 'No luck.')}\n\n${reportBlock('w1', 'done', 'Fixed it.')}`, expect.stringMatching(/^The session was interrupted/)]);
   });
 });

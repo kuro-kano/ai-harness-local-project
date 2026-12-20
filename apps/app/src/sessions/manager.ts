@@ -203,6 +203,7 @@ export class SessionManager implements SessionTraffic {
       ...deps,
       ollamaAnswers: async () => (await deps.health.checkOllama()).state !== 'error',
       waitsFor: (worker) => this.#orchestrator.waitsFor(worker),
+      waitsForReport: (id) => this.#orchestrator.tellIfHeld(id),
       begin: (id) => void this.#begin(id),
       checkMs: deps.queueCheckMs,
     });
@@ -916,6 +917,8 @@ export class SessionManager implements SessionTraffic {
   #failedOutsideTurn(id: string, code: SessionErrorCode, message: string): void {
     this.#fail(id, code, message);
     this.#orchestrator.turnOver(id);
+    // Another worker may wait for the report that this gives.
+    this.#turns.check();
   }
 
   // --- the runner -----------------------------------------------------------
@@ -967,7 +970,7 @@ export class SessionManager implements SessionTraffic {
     const row = this.#row(id);
     const mail = this.#orchestrator.mailFor(id);
     const waited = events.unsent(id);
-    if (!mail && message === null && waited.length === 0 && row.sdkSessionId !== null) {
+    if (mail.length === 0 && message === null && waited.length === 0 && row.sdkSessionId !== null) {
       // What it waited for has gone out already.
       if (this.#inTurn(row) && !joins) status.set(id, 'idle');
       return;
@@ -985,7 +988,7 @@ export class SessionManager implements SessionTraffic {
     };
     // The user has seen these already.
     const fromQueue = waited.map((event): Outgoing => ({ event, synthetic: false, taken: () => events.amend(id, event.seq, sentOnce(event.payload)) }));
-    const out = [...fromQueue, ...(mail ? [outgoing(mail.message, mail.taken)] : []), ...(message !== null ? [outgoing(message)] : [])];
+    const out = [...fromQueue, ...mail.map((one) => outgoing(one.message, one.taken)), ...(message !== null ? [outgoing(message)] : [])];
     try {
       const live = this.#live.get(id);
       const opens = !live || this.#mustReopen(row, live);
@@ -1079,7 +1082,7 @@ export class SessionManager implements SessionTraffic {
       const row = this.#row(id);
       // One in the queue gets it when it begins.
       if (!this.#deps.runner.hello || row.status === 'queued' || this.#orchestrator.holdsMail(row)) return;
-      if (!this.#orchestrator.mailFor(id) && this.#deps.events.unsent(id).length === 0) return;
+      if (this.#orchestrator.mailFor(id).length === 0 && this.#deps.events.unsent(id).length === 0) return;
       await this.#say(id, null);
     }).catch((error: unknown) => {
       if (isOffline(error)) return;

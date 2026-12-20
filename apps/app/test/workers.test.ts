@@ -483,6 +483,18 @@ describe('a worker that ends without a report', () => {
     expect(sends(w1).at(-1)).toEqual({ message: REPORT_REMINDER });
   });
 
+  it('holds the worker that depends on it, and main hears that at once', async () => {
+    await boot({ onSession: (method, id) => (method === 'session.start' && row(id).key === 'w1' ? Promise.reject(new Error('no process')) : undefined) });
+    const { main } = await startTask([{}, { key: 'w2', depends_on: ['w1'] }]);
+    expect((await use(main, 'spawn_worker', { key: 'w2' })).content).toContain('w1 has not been started');
+    await use(main, 'spawn_worker', { key: 'w1' });
+    await settle();
+    expect(sends(main).slice(1)).toEqual([
+      { message: expect.stringMatching(/^<worker_report key="w1" status="blocked">/), synthetic: true },
+      { message: expect.stringMatching(/^Workers on hold:\n- w2: w1 reported blocked, so w2 does not start\./) },
+    ]);
+  });
+
   it('tells main how it went when the user made it go on after an error', async () => {
     await boot();
     const { main } = await startTask();

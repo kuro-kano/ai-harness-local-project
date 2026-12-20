@@ -9,6 +9,7 @@ export function harnessText(text: string): string {
   if (text.endsWith('was waiting for approval and did not run.')) return 'ให้ทำต่อจากที่ค้างไว้ คำสั่งที่รออนุมัติไม่ได้รัน';
   if (text.startsWith('The session was interrupted')) return 'ให้ทำต่อจากที่ค้างไว้';
   if (text.startsWith('Your turn ended without a report.')) return 'เตือนให้ส่ง report';
+  if (text.startsWith('Workers on hold:')) return `${[...text.matchAll(/^- ([\w-]+):/gmu)].map(([, key]) => key).join(', ')} ยังไม่เริ่ม เพราะ worker ที่มันรออยู่ส่ง report blocked`;
   return text;
 }
 

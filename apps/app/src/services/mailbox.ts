@@ -6,8 +6,9 @@ import { newId } from '../ids.ts';
 
 /** `by` the harness: the worker did not hand in one itself. */
 export type WorkerReport = Report & { by: 'worker' | 'harness' };
-export type Mail = { type: FromMain | 'question'; body: { text: string } } | { type: 'report'; body: WorkerReport };
-/** `from` is null for what app says in its own voice: the reminder of a missing report. */
+/** `held` tells main that the worker with that key waits for one that reported blocked. Its text is made when it is sent. */
+export type Mail = { type: FromMain | 'question'; body: { text: string } } | { type: 'report'; body: WorkerReport } | { type: 'held'; body: { worker: string } };
+/** `from` is null for what app says in its own voice: the reminder of a missing report, and `held`. */
 export type MailRow = Mail & { id: string; from: string | null; to: string; createdAt: number };
 
 type Between = { worker: string; main: string };
@@ -46,7 +47,19 @@ export class MailboxService {
     this.#db.update(mailbox).set({ deliveredAt: Date.now() }).where(inArray(mailbox.id, rows.map((row) => row.id))).run();
   }
 
-  /** The newest that went between a worker and main, either way. App's own reminders do not count. */
+  /** Takes back what has not been sent and is not true any more. */
+  remove(rows: readonly MailRow[]): void {
+    this.#db.delete(mailbox).where(inArray(mailbox.id, rows.map((row) => row.id))).run();
+  }
+
+  /** What main has been told about a held worker since that report, or will be. Its answers of spawn_worker count too. */
+  heldSince(main: string, worker: string, report: MailRow): { told: boolean } | null {
+    const rows = this.#db.select().from(mailbox).where(and(eq(mailbox.toSession, main), eq(mailbox.type, 'held'), gt(mailbox.id, report.id))).all();
+    const about = rows.filter((row) => (row.bodyJson as { worker: string }).worker === worker);
+    return about.length > 0 ? { told: about.some((row) => row.deliveredAt !== null) } : null;
+  }
+
+  /** The newest that went between a worker and main, either way. App's own words do not count. */
   last({ worker, main }: Between): MailRow | null {
     const row = this.#db
       .select()
