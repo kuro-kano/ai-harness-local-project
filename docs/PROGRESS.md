@@ -125,13 +125,14 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
   - [x] The refusal of a worker outside the plan no longer tells an orchestrator to do work that it has no tools for
   - [x] Harness tools have a Thai label and their key argument in the transcript, in "what it does now" and in "กำลังเตรียม …"
 - [ ] Step 5. The queue
+  - [ ] First: decisions 1 and 2 of "Now" into DESIGN.md; no background commands (the variable, its contract test, the two contract tests that use one, the note for P5)
   - [ ] The report summaries of `depends_on` in a brief, each in its own `<worker_report key="…" status="…">` as main gets them (decided by the user on 2026-12-20; the line about it is in the worker protocol already). The brief itself has no flag
   - [ ] `sessions/queue.ts`, a pure function tested as a table: `depends_on` (the reports' summaries at the end of the brief), slots, write lock, the 5-hour limit (`holdNewWorkers()`), Ollama down, runner away
   - [ ] A writing turn goes lock, snapshot, message, in this order. A restore takes the lock too. Tests: the order, and that a waiting turn's snapshot holds what the turn before it wrote
   - [ ] Nothing holds a lock or a slot forever (gaps 4 and 10): both are worked out from the statuses in the database and from what the runner says is in a turn, for which `runner.hello` and what follows it are extended. Checked after every change, and every 30 seconds while something waits
     - [ ] Tests with the fake runner: each case of gap 10, and Stop while Claude Code is still finishing
   - [ ] Stop task clears the queue; queued sessions survive a restart; a limited session goes back through the queue
-  - [ ] Known limit, in DESIGN.md: a command that an agent leaves running in the background can still write after its turn, without the lock
+  - [ ] Known limit, in DESIGN.md: decision 1 stops Claude Code's own background commands. A process that a Bash command starts with `&` may still write after its turn, without the lock (not measured)
   - [ ] Measured: memory of several open sessions in the runner (limit 4 GB)
 - [ ] Step 6. Plans with workers
   - [ ] `PLANNER_MAX_WORKERS` and `SinglePlan` go: the schema (`maxItems`), the Planner's input and `validatePlan()` use `workers.max_per_plan`; worker keys have only letters, digits, `-` and `_`
@@ -140,6 +141,7 @@ Told to the user, nothing to build: every seeded worker agent has `Write` or `Ba
   - [ ] The Planner's instructions (`apps/app/assets/prompts/planner.md` and the same block in DESIGN.md): a reviewer that runs after a coder lists it in `depends_on`, because that is how it gets the test results. Only the real token shows whether the Planner follows it
   - [ ] New task lists the worker agents too (`plannerAgents()` in `pages/new-task.tsx`)
 - [ ] Step 7. Workers outside the plan
+  - [ ] A `spawn_worker` that would start nothing is refused at once, without a card, in plan mode too (decision 2 of "Now"). Test
   - [ ] `plan_delta` in `PendingApproval` and `ApprovalDecision`; a card in `card-tray.tsx`, also for "รอฉันกด"; the answer reaches main as a message
   - [ ] It always waits for the user, also with auto-accept on; it survives a restart, and Stop closes it
   - [ ] One card, not two (decided by the user on 2026-12-20, DESIGN.md "Harness tools"): in plan mode the runner asks for `spawn_worker` first. When that call gets a plan delta card anyway, app answers the `permission.request` with allow itself and opens no approval card. Test in app, for a key outside the plan and for a manual worker; the runner's half has its contract test
@@ -166,11 +168,15 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 
 - Done: the plan (version 4, approved), steps 0 to 4, two fixes before step 2 (the fake app pings, the reviewer has no rule for `git diff`), and three commits after step 2: `gitFiles()`, the notice to the sessions after a restore, and the list of points on the restore page. The user's browser checks of step 2 and of the notice passed on 2026-12-19, and the one of the list of points on 2026-12-20. The one of step 4 passed on 2026-12-20, and the three small things it found are fixed.
 - In progress: nothing.
-- Next: step 5, the queue. One thing is not decided and comes first: background commands (below).
-- Decisions not in DESIGN.md: none.
+- Next: step 5, the queue. Not started. It begins with the two decisions below going into DESIGN.md.
+- Decisions not in DESIGN.md (the user, 2026-12-20):
+  1. Background commands, for step 5. Every `query()` the runner starts (main, workers, Planner, Ollama sessions) gets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. Reason: a turn that Claude Code starts by itself when a background command ends would run without snapshot or write lock, and a background process would not outlive the session anyway (the runner closes idle sessions, a worker ends after its report). An agent that needs a server starts it, checks it and stops it inside one foreground Bash command. A contract test against the real CLI shows that a background command cannot be started with the variable set. If the CLI behaves differently (the variable is ignored, or Bash still runs in the background), stop and tell the user. Also add to "Notes for later phases": revisit in P5 with the PreToolUse hook (take the lock and the snapshot before the first write of any turn, including turns the CLI starts) if a real need for long-running servers shows up.
+  2. `spawn_worker` is checked before the card, for step 7. A call that would start nothing (no agent given, an unknown agent, or any other input error) is refused at once with an error that says why, with no card, in plan mode too. A card appears only for a call that would start a worker if approved.
+- Read for step 5, nothing built or measured:
+  - The variable belongs in `sessionEnv()` of `apps/runner/src/query-options.ts`, which `limits.ts` goes through too. `apps/runner/test/query-options.test.ts` has the fixed variables in `ALWAYS`. Two places in `contract.test.ts` start background commands and read their `.output` file (`otherSession()`, and "the files a session works with still open"), so they have to change.
+  - In DESIGN.md decision 1 touches the env table, row 39 of the SDK table ("ยังไม่ได้ตัดสินใจ (P3 step 5)") and "Worker, คิว และ write lock"; decision 2 touches "Harness tools".
+  - The SDK's types say that a `result` and the first reply of a turn name the messages the turn took (`user_message_uuids`), when each message was sent with a `uuid`, and that `interrupt()` returns the ones that still wait (`still_queued`). That could tell which turn an `idle` belongs to. Not measured.
 - Open:
-  - For step 7, not decided: in plan mode a `spawn_worker` that starts nothing (a new key without an agent, which only gets the list of agents; a key of the plan with an agent, which is refused) still shows an approval card, because the runner cannot tell. App could answer those itself too.
-  - For step 5, not decided: Claude Code starts a turn by itself when a background command ends. It can write files in it, without a message from app, so without a snapshot (already so today, since step 2) and without the write lock. `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` stops it: Bash then has no `run_in_background`. The price is that no agent can leave a dev server running, and that the tools in the cached prefix change once.
   - For step 5: `idle` can belong to the turn before. A message sent right after a `result` is followed by the `idle` of the old turn and then by `running`. The lock must not be given away on that `idle`.
   - No worker can start in the real app yet. A plan with workers cannot be confirmed before step 6, and `spawn_worker` refuses keys outside the plan before step 7. That is also why step 4 without the write lock does no harm: two sessions of one task never write at the same time.
   - A message from main that crosses with the worker's report (main sends it while the worker is writing the report): the worker reads it and may hand in a second report, which main gets. When the worker ends that turn without one, nobody reminds it, because the newest row between the two is the report.
@@ -440,3 +446,4 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - The agent of `spawn_worker` is in the row only when it is in the call, so not for a worker of the plan. The approval card in plan mode still says "ขอใช้ mcp__harness__spawn_worker": the user asked for the transcript only.
 - Seen in a real browser (Chromium, light at 1360 px, light and dark at 420 px), with the real app and a played Claude: the labels fit, only "ดูรายชื่อ worker" is cut by 12 px in the narrow window, and its tooltip has all of it. No console error, nothing wider than the window. The script is `checks/out/tool-labels-look.ts` (git ignores that folder).
 - Tests: typecheck and lint pass; 1,296 tests pass in 67 files.
+- Broken once, each made a test fail: the refusal's text, the label, the agent in the row of `spawn_worker`, the label in "what it does now". `tool-row.tsx` and the "กำลังเตรียม …" line have no test of their own: the row was seen in the browser only.
