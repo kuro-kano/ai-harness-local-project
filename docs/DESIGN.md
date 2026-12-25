@@ -692,6 +692,77 @@ session หนึ่งมีการ์ด budget ที่รออยู่�
 
 task เป็น `idle` เมื่อไม่มี session ทำงานและไม่มีคิว คุยต่อใน main ได้ทุกเมื่อ หรือกด Done ทุก session เปิดดูย้อนหลัง คุยต่อ หรือ fork ได้ session ที่ว่างเกิน 10 นาทีจะถูกปิด input เพื่อคืน memory แล้ว resume ใหม่เมื่อมีข้อความ
 
+### เลือก model ได้อิสระ (P3 step 8a, ยังไม่ได้ทำ)
+
+ยังไม่ได้ทำ: step 8a ของ P3 สร้างตามส่วนนี้ เมื่อเสร็จ ส่วนนี้แทนข้อความเดิมทุกที่ที่พูดถึงการเลือก model (AGENT.md, "Plan", input ของ Planner, Plan card, "Defaults & configuration", `models.yaml` และ Planner system prompt) และ step นั้นแก้ข้อความเดิมให้ตรง จนกว่าจะถึงตอนนั้นข้อความเดิมยังบอกว่าโค้ดทำอะไรอยู่
+
+เป้าหมาย: ใช้ model ไหนก็ได้ที่ login ของ user มีให้ ในทุกที่ที่ใช้ model และ version ใหม่ไม่ต้องแก้โค้ด Opus 5.6, Sonnet 5.6 และ Fable 5.2 อยู่บนสุด
+
+**สิ่งที่ตรวจแล้ว** (2026-12-25 จาก [model config](https://code.claude.com/docs/en/model-config) และ SDK 0.3.358 กับ API ปลอมในเครื่อง ต้องวัดซ้ำกับ version ที่ติดตั้งจริง วันนี้ pin ไว้ที่ 0.3.337 คือ CLI 2.1.337):
+
+- Opus 5.6 และ Sonnet 5.6 ต้องใช้ Claude Code 2.1.354 ขึ้นไป คือ SDK 0.3.354 ขึ้นไป
+- `query.supportedModels()` ตอบโดยไม่ส่ง request ไปที่ model และบอกแค่ version ใหม่สุดของแต่ละตระกูล: opus (`claude-opus-5-6`), fable (`claude-fable-5-2`), sonnet (`claude-sonnet-5-6`), haiku (`claude-haiku-5-5`) และแถว `default` แต่ละแถวมี `resolvedModel`, `supportedEffortLevels` และ `supportsAutoMode` version เก่า เช่น `claude-opus-5-5` ไม่อยู่ในรายการ แต่ยังรันด้วย ID ได้
+- `query.setModel()` เปลี่ยน model ของ session ที่เปิดอยู่และคง effort ไว้ ถ้าให้ ID เต็มจะส่ง request เล็กหนึ่งครั้งเพื่อตรวจก่อน เอกสารบอกว่า ID ที่ไม่มีให้ถูกปฏิเสธตรงนั้น ส่วน session ที่เริ่มด้วย ID ผิดล้มตอน request แรกเท่านั้น
+- cache ของ prompt แยกตาม model หลังเปลี่ยน request ถัดไปอ่านทั้งบทสนทนาโดยไม่มี cache
+- Claude Code ย้าย session ไป model อื่นเองได้: request บน Opus 5.6 หรือ Fable 5.2 ที่ถูก flag ว่าเป็นเรื่อง cybersecurity ไปที่ Opus 4.8 SDK รายงานเป็น `system/model_refusal_fallback` และเมื่อ scope เป็น `session` model ใหม่อยู่ต่อ
+- Fable อยู่นอก limit ของ plan Pro บน Max และ Ultra รวมอยู่ถึง 50% ของ limit รายสัปดาห์ เกินจากนั้นใช้ paid credit และการรันแบบ non-interactive (`claude -p`) ถูกเก็บเงินโดยไม่ถาม
+- ราคา USD ต่อ 1M tokens (input / cache write 5m / cache write 1h / cache read / output): `claude-opus-5-6` 4 / 5 / 8 / 0.20 / 20, `claude-sonnet-5-6` 2 / 2.50 / 4 / 0.10 / 10, `claude-fable-5-2` 8 / 10 / 16 / 0.20 / 40 ทั้งสามมี context 1M และ max output 128K
+
+**ที่ตัดสินแล้ว** (user, 2026-12-25):
+
+1. **SDK ใหม่ก่อน** ใน commit ของมันเอง เอา version ใหม่สุดแล้วรัน contract test ทั้งไฟล์ ถ้า test "the end of a turn, which the write lock waits for" ไม่ผ่าน ให้กลับไป version เดิม หยุด แล้วแสดงให้ user ดูว่าอะไรเปลี่ยน tool ที่ใหม่ใน preset ถูก deny จนกว่า user จะตัดสิน
+2. **รายการ model เดียว** และไม่มี model ID ในโค้ดหรือใน prompt รายการมาจากสามทาง: สิ่งที่ Claude Code มีให้ login ของ user (`supportedModels()` อ่านตอน runner ต่อเข้ามาและจากปุ่มรีเฟรชใน Settings app เก็บคำตอบล่าสุดไว้), ID ที่ user เพิ่มเองใน Settings (ตรวจด้วย `setModel()` ก่อนบันทึก) และ model ของ Ollama ที่ติดตั้งไว้ `config/models.yaml` เก็บแค่ราคา, context และ max output ทุกที่ที่หาหรือตรวจ model ใช้รายการนี้: AGENT.md, แผน, input ของ Planner, call ช่วยงาน เช่น ตั้งชื่อ session, fallback ของ local job และ Gateway ในโหมด API key
+3. **ตระกูลหรือ version ที่แน่นอน**: model ที่เก็บไว้เป็นชื่อตระกูล (`opus`, `sonnet`, `haiku`, `fable` คือ version ใหม่สุดที่ SDK ที่ติดตั้งรู้จัก) หรือ ID เต็ม (`claude-opus-5-5` ไม่ขยับ) app แปลงชื่อตระกูลเป็น ID เต็มตอน session เริ่มและเก็บ ID นั้นไว้ใน session ดังนั้น resume หรือ SDK ใหม่ไม่เปลี่ยน model ของ session ที่มีอยู่ UI แสดง version เสมอ ค่าเริ่มต้นและ template ของ agent ใช้ชื่อตระกูล ส่วน setting ที่ user บันทึกไว้และ `agents/*` คงเดิมจนกว่า user จะเปลี่ยนเอง step 8a แค่บอกบรรทัดที่ควรเปลี่ยน
+4. **ที่ที่เลือก** ใช้ picker ตัวเดียวกันทุกที่: New task (model ของ Planner ข้าง effort ถ้าข้าม Planner คือ model และ effort ของ agent), ทุกแถวของ Plan card, การ์ดของ worker นอกแผน (step 7), หน้า Agents (เขียน `model:` ใน AGENT.md) และค่าเริ่มต้นใน Settings picker แสดง version และราคา เสนอเฉพาะ effort ที่ model นั้นรองรับ และบอกเหตุผลเมื่อเลือก model ไหนไม่ได้ Planner ต้องใช้ structured output picker ของ Planner จึงมีแต่ model ของ Claude
+5. **เปลี่ยนกลาง session** จากชื่อ model ที่หน้างานแสดงสำหรับ session ที่เลือก มีผลตั้งแต่ข้อความถัดไปของ user: `setModel()` ใน session ที่เปิดอยู่ หรือ option `model` ตอน resume app รอให้ `setModel()` จบก่อนส่งข้อความถัดไป เพราะ Claude Code กักข้อความไว้ระหว่างตรวจ และ write lock นับข้อความนั้น picker บอกว่า model ใหม่จะอ่านซ้ำกี่ token และ transcript ได้หนึ่งบรรทัดต่อการเปลี่ยนแต่ละครั้ง เปลี่ยนได้แค่ Claude ไป Claude สำหรับ Ollama picker บอกว่าต้องเริ่ม session ใหม่ คนเปลี่ยนได้มีแค่ user: main ไม่มี tool หรือ field สำหรับ model
+6. **model ที่ Planner เลือกเองได้** เป็นสวิตช์แยกต่อ model ใน Settings: เปิดสำหรับ opus, sonnet, haiku และ Ollama model สำหรับ worker ปิดสำหรับ fable และ ID ที่ user เพิ่ม input ของ Planner บอกเฉพาะตัวที่เปิด ด้วยชื่อตระกูลพร้อมราคา model ของ agent เองจาก AGENT.md ใช้กับ agent นั้นได้เสมอ และใน Plan card user ยังเลือก model ไหนก็ได้ กติกาใน `planner.md` ที่บอก `claude-haiku-5-5`, `claude-sonnet-5-5` และ `claude-opus-5-5` เปลี่ยนเป็นชื่อตระกูล version ใหม่จึงไม่เปลี่ยน prompt
+7. **ไม่ใช้ paid credit** ตามที่ตัดสินไว้ใน P1 Settings มีสวิตช์ "plan ของฉันรวม Fable" ปิดเป็นค่าเริ่มต้น ระหว่างที่ปิด ทุก picker แสดง Fable ว่าใช้ไม่ได้พร้อมเหตุผล และ server ปฏิเสธ เมื่อเปิด การหยุดเมื่อชน limit ของ plan ที่มีอยู่แล้ว (ดู "extra usage" ใน "Token management") ครอบคลุม Fable ด้วย ถ้า limit เป็นของ model ตระกูลเดียว การ์ด limit มีทางเลือกให้เปลี่ยน model ด้วย
+8. **ค่าใช้จ่ายตาม model ที่ตอบจริง**: คิดราคาทุก message ตาม `message.model` ของมันเอง เมื่อ Claude Code ย้าย session เอง app อัปเดต model ของ session และแสดงใน transcript และ `models.yaml` มีราคาของปลายทาง (Opus 4.8 สำหรับ Fable มี Opus 5 และ Fable 5.1 ด้วย ราคาจาก [pricing](https://platform.claude.com/docs/en/about-claude/pricing)) model ที่ไม่มีราคาไม่นับเป็น $0 เพราะ cap ของ budget จะไม่หยุดมัน: ใช้ราคาสูงสุดใน `models.yaml` และทำเครื่องหมายว่าเป็นค่าประมาณจนกว่า user จะใส่ราคาจริง
+9. **อนุมัติอัตโนมัติ**: ที่ที่อาศัย auto mode ของ Claude Code เสนอให้เฉพาะ model ที่มี `supportsAutoMode` การเปลี่ยนไป model ที่ไม่มีปิดอนุมัติอัตโนมัติและบอกเหตุผล
+
+**ที่โค้ดหรือ doc นี้ตัดสินไว้แล้ว และยังเป็นแบบเดิม** (อ่านจากโค้ดที่ f8b70a9):
+
+- Planner effort มีแค่ `xhigh` และ `high` ("Defaults & configuration", `PlannerEffort`) picker ของ Planner จึงเสนอสองค่านี้เท่าที่ model รองรับ
+- task เก็บ model ของ Planner ไว้ตอนสร้าง (`tasks.planner_model`) ทุก revise ใช้ค่าเดิม ค่านี้เป็น ID เต็มหลังแปลงตามข้อ 3
+- ราคาตาม `message.model` มีอยู่แล้ว (`findPricedModel()`: ID ตรงตัว แล้ว ID ที่ยาวที่สุดที่เป็น prefix แล้ว model ของ session) สิ่งที่ใหม่คือราคาของ model ที่ไม่รู้จัก ซึ่งวันนี้เก็บเป็น $0 พร้อม warn ใน log
+- extra usage: app interrupt หลัง message แรกที่ใช้ extra usage จึงใช้ paid credit ได้ไม่เกิน 1 message ต่อครั้ง ("Token management") ข้อ 7 ไม่ได้เปลี่ยนข้อนี้
+- auto mode กับ model ที่ไม่มี: Claude Code เริ่มเป็น `default` โดยไม่มี error และ app ปิดสวิตช์หลังเห็น mode ใน `init` ("ความต่างของ SDK" ข้อ 28) ข้อ 9 เพิ่มการตรวจก่อนเริ่ม
+- `config/models.yaml` ถูกเขียนจาก `apps/app/assets/models.yaml` เฉพาะเมื่อยังไม่มีไฟล์ ไฟล์ที่มีอยู่แล้วไม่ได้ราคาของ model ใหม่เอง
+- window ของ limit ที่ app รู้จักวันนี้: `five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet` ยังไม่รู้ว่า Fable มี window ของตัวเองหรือไม่
+
+**Done when**: เลือก Opus 5.6 และ Sonnet 5.6 ได้ในทุกที่ของข้อ 4 และรันได้; `claude-opus-5-5` ที่พิมพ์เองใช้ได้ และ ID ผิดถูกปฏิเสธพร้อมข้อความที่ชัดเจน; เปลี่ยนจาก Sonnet เป็น Opus ใน session เดียวแล้ว ledger มีทั้งสอง; ไม่มีอะไรเริ่ม Fable ได้ระหว่างที่สวิตช์ปิด; model ที่แต่งขึ้นในคำตอบปลอมของ `supportedModels()` ขึ้นในทุก picker โดยไม่แก้โค้ด
+
+### ลบ task และ workspace (P3 step 8b, ยังไม่ได้ทำ)
+
+ยังไม่ได้ทำ: step 8b ของ P3 สร้างตามส่วนนี้ เมื่อเสร็จ ส่วนนี้แทน `DELETE /api/workspaces` ใน "Browser ↔ app" (ซึ่งบอกว่ายังไม่ทำใน P1) และ "ลบ workspace" ในรายการ "ไม่อยู่ใน P1" ของ Roadmap
+
+"แชท" ที่ user เรียกคือ task พร้อมทุก session ของมัน ลบได้เฉพาะทั้ง task ไม่ใช่ session เดียว เพราะ main และ worker อ้างถึง report ของกันและกัน
+
+**ที่ตัดสินแล้ว** (user, 2026-12-25):
+
+1. **ลบ task** จากเมนูของ task ใน rail และจากหน้างาน สิ่งที่หายไป: session, event, แผน, turn ของ Planner, mailbox และ approval ของ task, โฟลเดอร์ `/sessions/<session id>` ของทุก session และของ Planner และ `.harness/uploads/<task id>/` สิ่งที่อยู่ต่อ: ไฟล์อื่นทั้งหมดใน workspace, จุดย้อนไฟล์ของ workspace (task อื่นใช้ด้วย) และแถวใน `usage` หน้า Usage ยังแสดงค่าใช้จ่ายใต้ชื่อ task พร้อมบอกว่าลบแล้ว ยอดรวมและ cap ไม่เปลี่ยน
+2. **ลบ workspace** จากหน้า Workspaces ย้ายโฟลเดอร์ไปไว้ในโฟลเดอร์ถังขยะใน `workspaces/` ให้เป็นการ rename ครั้งเดียว ถังขยะไม่ขึ้นเป็น workspace และใช้ชื่อของมันเป็น workspace ไม่ได้ หน้านั้นแสดงสิ่งที่อยู่ในถังขยะ พร้อม กู้คืน และ ลบถาวร ไม่มีอะไรล้างถังขยะเอง ถ้าตอนกู้คืนชื่อเดิมถูกใช้ไปแล้ว จะถามชื่อใหม่ จุดย้อนไฟล์ตาม workspace ไป: กลับมาเมื่อกู้คืน หายไปเมื่อลบถาวร และ workspace ใหม่ที่ชื่อเดียวกันไม่เห็นมันเลย
+3. **task ของ workspace ที่อยู่ในถังขยะ** ยังเปิดอ่านได้ การส่งข้อความ, resume และย้อนไฟล์ปิดไว้พร้อมบอกเหตุผล จนกว่าจะกู้คืน workspace dialog มี checkbox ที่ปิดเป็นค่าเริ่มต้น สำหรับลบ task เหล่านี้ด้วย และบอกว่ามีกี่ task
+4. **ไม่ลบระหว่างทำงาน**: ถ้า session หรือ Planner อยู่กลาง turn (รวมที่รอ approval หรือคำถาม) อยู่ในคิว หรือรอ limit ของ plan reset server ตอบ 409 และ UI เสนอให้หยุด task ก่อน การ์ดที่รอโดยไม่มี turn (แผน, budget, worker นอกแผน) ถูกถอนไปพร้อมการลบ
+5. **ไม่ค้างครึ่งทาง**: app ทำเครื่องหมายว่า task หรือ workspace กำลังถูกลบและซ่อนมันไว้ runner ปิด process ที่ว่างอยู่แล้วลบหรือย้ายไฟล์ จากนั้น app จึงลบหรือแก้แถว ถ้า app หรือ runner หายไประหว่างนั้น งานทำต่อจนจบที่ `runner.hello` ครั้งถัดไป และส่วนของ runner ทำซ้ำได้โดยไม่เสียหาย ถ้าลบไฟล์ไหนไม่ได้ UI บอกว่าไฟล์ไหน และไม่มีอะไรรายงานว่าเสร็จ
+6. **path ที่ปลอดภัย**: browser ส่งแค่ id และ app หา path เอง ก่อนลบหรือย้ายอะไร runner ตรวจว่า path จริงเป็นลูกชั้นเดียวของโฟลเดอร์ที่มันควรอยู่ (`/sessions`, `/workspaces`, ถังขยะ, ที่เก็บจุดย้อนไฟล์, `.harness/uploads` ของ workspace นั้น) และไม่ตาม symlink: link หายไป ปลายทางอยู่ต่อ test ด้วย marker file ข้างนอกแบบ step 2 พร้อม positive control
+7. **dialog** บอกชื่อ task หรือ workspace, อะไรหายไปและอะไรอยู่ต่อ และบอกว่าแชทที่ลบแล้วเอากลับมาไม่ได้ ปุ่มยืนยันไม่ได้ focus เอง และการกันกดซ้ำ 500 ms ครอบคลุมปุ่มนี้ด้วย การลบ workspace ถาวรต้องพิมพ์ชื่อของมัน
+8. **ลบได้แค่ user**: ไม่มี harness tool สำหรับลบ และ endpoint ใช้ login และการตรวจ Origin เดียวกับที่เหลือ Claude Code ต้องไม่ลบเองด้วย: มันลบ transcript ที่เก่ากว่า `cleanupPeriodDays` (ค่าเริ่มต้น 30 วัน) จึงให้ทุก session ค่าที่สูงมากผ่าน option `settings` ของ SDK SDK 0.3.358 รับค่านี้ และ transcript อายุ 40 วันในโฟลเดอร์ session ของมันเองยัง resume ได้ ข้อนี้จึงเป็นแค่การกันไว้ก่อน
+9. **แท็บอื่นที่เปิดอยู่** ตามทันทีผ่าน WebSocket แท็บที่แสดง task ที่ถูกลบไปที่ New task และบอกเหตุผล
+
+**ที่โค้ดหรือ doc นี้ตัดสินไว้แล้ว และยังเป็นแบบเดิม** (อ่านจากโค้ดที่ f8b70a9):
+
+- `usage.task_id` และ `usage.session_id` เป็น `ON DELETE SET NULL` แถวของ task ที่ถูกลบจึงจะเสียชื่อ task และ agent ไป ข้อ 1 ต้องเก็บชื่อ task (และ agent เพื่อให้ยอดตาม agent ของ P4 ไม่เปลี่ยน) ไว้ในแถวก่อนลบ หน้า Usage วันนี้มีแค่ยอดของวันและ limit ของ plan ยอดตาม task มากับ P4
+- `tasks.workspace_id` ไม่มี `ON DELETE`, `restores` ถูกลบตาม workspace (`ON DELETE CASCADE`) และ `workspaces.name` เป็น UNIQUE แถวของ workspace ในถังขยะจึงต้องอยู่ต่อ (task ของมันยังอ่านได้ตามข้อ 3) โดยไม่กันชื่อของ workspace ใหม่
+- จุดย้อนไฟล์อยู่ที่ `/sessions/snapshots/<ชื่อ workspace>` ตามชื่อ ใน mount อื่น (`sessions/`) จึงย้ายไปกับโฟลเดอร์ใน rename เดียวกันไม่ได้ ต้องย้ายไปที่พักของมันเองใน `/sessions/snapshots/` ซึ่งเป็น rename ครั้งเดียวเหมือนกัน
+- ชื่อ workspace ต้องขึ้นต้นด้วยตัวอักษรหรือตัวเลข (`WORKSPACE_NAME_RE`) ชื่อถังขยะที่ขึ้นต้นด้วย `.` จึงไม่มีทางเป็น workspace ได้
+- โฟลเดอร์ของ Planner คือ `/sessions/planner-<task id>`
+- วันนี้ option `settings` ไปถึงแค่ session ของ Claude (สำหรับ `autoMode`) session บน Ollama ไม่ได้เลย ข้อ 8 ต้องให้ทุก session รวม Planner และ session บน Ollama ส่วน `managedSettings` ทิ้ง `cleanupPeriodDays` ไปเงียบๆ (type ของ SDK 0.3.337) จึงใช้แทนไม่ได้
+- ไฟล์แนบยังไม่มี phase ไหนทำ และ "วางแผน" บอกแค่ `.harness/uploads/` ข้อ 1 กำหนดโฟลเดอร์ย่อยต่อ task ไว้ให้ตอนที่ทำ
+- `GET /api/workspaces/:name/snapshots` บอกไว้แล้วว่า session ของจุดหนึ่งว่างได้เมื่อ session ถูกลบ และ app เรียก turn ของ session ที่หายไปแล้วว่า "a session that is gone" ในข้อความแจ้งหลังย้อนไฟล์
+
+**Done when**: task ที่ลบแล้วหายไปจาก rail, database และ disk ขณะที่ไฟล์ของมันใน workspace และค่าใช้จ่ายยังอยู่; kill app หรือ runner กลางการลบแล้ว restart ไม่มีอะไรค้างครึ่งทาง; workspace ไปถังขยะแล้วกลับมาพร้อมจุดย้อนไฟล์; workspace ใหม่ที่ชื่อเดียวกันเริ่มโดยไม่มีจุดย้อนไฟล์เลย; การลบระหว่าง turn ถูกปฏิเสธ
+
 ## Token management
 
 Claude คิดได้ 2 แบบตามโหมด auth:
