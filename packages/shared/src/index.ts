@@ -13,6 +13,7 @@ export * from './usage.ts';
 export * from './gateway.ts';
 export * from './session-config.ts';
 export * from './harness-tools.ts';
+export * from './worker-mail.ts';
 export * from './settings.ts';
 export * from './workspace.ts';
 export * from './snapshots.ts';

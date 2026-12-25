@@ -8,6 +8,8 @@ import { EmptyState } from '@/components/empty-state.tsx';
 import { FreshButton } from '@/components/fresh-button.tsx';
 import { PlannerPanel } from '@/components/planner-panel.tsx';
 import { PlannerStrip } from '@/components/planner-strip.tsx';
+import { TaskSessionsContext } from '@/components/report-row.tsx';
+import type { TaskSessions } from '@/components/report-row.tsx';
 import { PLANNER_NODE, SessionLine } from '@/components/session-line.tsx';
 import { SessionStrip } from '@/components/session-strip.tsx';
 import { TranscriptView } from '@/components/transcript.tsx';
@@ -50,6 +52,13 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
   const selected = picked && (picked === PLANNER_NODE || detail.sessions.some((s) => s.id === picked)) ? picked : defaultSelection(detail);
   const session = detail.sessions.find((s) => s.id === selected);
   const open = useTranscript(session?.id);
+  const taskSessions = useMemo(
+    (): TaskSessions => ({
+      byKey: new Map(detail.sessions.flatMap((s) => (s.role === 'worker' && s.key ? [[s.key, s] as const] : []))),
+      open: (id) => selectSession(detail.task.id, id),
+    }),
+    [detail.sessions, detail.task.id, selectSession],
+  );
   const waitingCalls = useMemo(() => new Set(detail.pendingApprovals.flatMap((c) => (c.kind === 'budget' ? [] : [c.request.toolUseId]))), [detail.pendingApprovals]);
   const liveConnected = useUi((s) => s.liveConnected);
   const billed = useUsage().data?.authMode === 'api_key';
@@ -98,7 +107,9 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
 
       <div className="box-border flex min-w-0 flex-1 flex-col gap-5 px-8 pt-6">
         {session ? (
-          <TranscriptView open={open} session={session} name={sessionName(session)} waitingCalls={waitingCalls} />
+          <TaskSessionsContext value={taskSessions}>
+            <TranscriptView open={open} session={session} name={sessionName(session)} waitingCalls={waitingCalls} />
+          </TaskSessionsContext>
         ) : (
           <PlannerPanel detail={detail} edits={edits} history={history} onApproved={(sessionId) => selectSession(detail.task.id, sessionId)} />
         )}

@@ -149,6 +149,22 @@ Order since 2026-12-25 (the user): 6a, then 7, 8, 8a, 8b and 9, one step per ses
     - [x] Tests: a Planner answer that tries to set it is refused; a fresh plan has every worker switch off; with only main on, the reviewer still starts in `dontAsk`; with only `w1` on, only `w1` starts in `auto`
   - [x] The Planner's instructions (`apps/app/assets/prompts/planner.md` and the same block in DESIGN.md): a reviewer that runs after a coder lists it in `depends_on`, because that is how it gets the test results. Only the real token shows whether the Planner follows it. The user's browser check of step 6 (2026-12-25), with the real token: the reviewer got the coder's test counts (20 of 20)
   - [x] New task lists the worker agents too (`plannerAgents()` in `pages/new-task.tsx`)
+- [ ] Step 6a. The result in main's transcript (decided by the user on 2026-12-25, during the browser check of step 6)
+  - [x] Commit 1, report rows (decisions 1 and 2): every `<worker_report>` and `<worker_question>` block is a row like a Bash row: key and agent, the first sentence, the status (เสร็จแล้ว, เสร็จบางส่วน, ติดปัญหา; a dot only for ติดปัญหา in red and เสร็จบางส่วน in amber). Opened: the report as plain text, never Markdown or HTML, then files, open issues, cost, time and a link to the worker's session; a report that app wrote says so. Main gets exactly the same text as before
+    - [x] In main's transcript (reports and questions), and at the end of a worker's brief (the reports it waited for). Old events too: the blocks are read back from the stored text, which app wrote
+    - [x] Other text that only the model needs gets a one-line row too: the list goes into the log
+    - Files: `packages/shared/src/worker-mail.ts` (new: the blocks and the parts of a report, shared with `apps/app/src/sessions/protocol.ts`), `apps/web/src/components/report-row.tsx` (new), `components/transcript.tsx`, `pages/task-view.tsx`, `lib/message-text.ts`; tests in `packages/shared`, `apps/app/test/protocol.test.ts`, `apps/web/test/live.test.tsx`; `docs/DESIGN.md`
+    - Tests: what `mailMessage()` writes is read back exactly, also with tags and the list headings inside a summary; a row per block, in order; the status words and dots; opened as text, a `<b>` stays text; files, open issues, cost, time, the link selects the worker; "app wrote it"; a brief with reports; an old event; no `<worker_` in the page
+  - [ ] Commit 2, the result, the fold and main's protocol (decisions 3 to 8)
+    - [ ] App records the result: the browser cannot work out "at rest", because it does not see who is in a turn (`Turns`), the mail on its way, or why a session is queued. An event in main's transcript when the task comes to rest with a result, and another when work goes on after it; a user message to main says whether it began a round
+    - [ ] At rest: no session of the task in a turn or about to begin one, nothing unsent and no mail waiting for one, no pending card, and no queued session held by a slot, the write lock, a plan limit, Ollama or the runner. A worker held by a blocked report, or one that waits for a worker that main has not started, does not count
+    - [ ] No result for a round that was stopped, interrupted, limited or ended in an error (main, or a worker without a report), or in which main wrote nothing after the last report or question. Rounds from before this change: main's last message of the round, once the task works no more
+    - [ ] Web: the round's fold row (ระหว่างทาง and the workers of the round, or the number of steps), the headline, a row per worker that reported in the round with main's line about it, the rest as Markdown; the user's messages never fold; no fold while the user reads higher up or has a row of that round open, until they are back at the bottom
+    - [ ] Main's protocol: the two lines of decision 7; `planner.md`: the form of the final answer is left to the protocol; both copies in DESIGN.md
+    - [ ] DESIGN.md: the worker report card goes (UI section and the P3 prompt), the new type size 22, the event, the rounds; PROGRESS.md: the report cards in the checklist of step 8
+    - Files: `apps/app/src/sessions/rounds.ts` (new), `manager.ts`, `orchestrator.ts`, `protocol.ts`, `apps/app/assets/prompts/planner.md`, `packages/shared/src/api.ts`, `apps/web/src/lib/rounds.ts` (new), `components/result.tsx` (new), `components/transcript.tsx`, `styles.css`; tests in `apps/app/test` (fake runner) and `apps/web/test`
+    - Tests: two workers end as in the sketch; a reload and a restart of app show the same; a final message without the form loses no text; a blocked coder with a held reviewer gets a result; nothing folds while a worker works or a card waits; a late report withdraws the result; a message sent during the work belongs to the round; no result after Stop, an error or a limit
+  - [ ] The user's browser check (steps in the handoff of 2026-12-25)
 - [ ] Step 7. Workers outside the plan
   - [ ] A `spawn_worker` that would start nothing is refused at once, without a card, in plan mode too (decided by the user on 2026-12-20, DESIGN.md "Harness tools"). Test
   - [ ] `plan_delta` in `PendingApproval` and `ApprovalDecision`; a card in `card-tray.tsx`, also for "รอฉันกด"; the answer reaches main as a message
@@ -158,7 +174,7 @@ Order since 2026-12-25 (the user): 6a, then 7, 8, 8a, 8b and 9, one step per ses
   - [ ] `pages/task-view.tsx` takes every card but `budget` to have a `toolUseId`; this one has none
 - [ ] Step 8. UI, after `docs/ui/Running.dc.html` and `States.dc.html`
   - [ ] Session line: planned workers before they start, why a worker waits, "รอคำตอบจาก main", how it reported
-  - [ ] Transcript: report cards (summary, status, cost, time, open issues, full report on demand, a link to the worker), briefs, questions, answers, progress lines
+  - [ ] Transcript: briefs, answers, progress lines. The report cards are gone: reports and questions are rows since step 6a (DESIGN.md "Report และคำถามของ worker")
   - [ ] Rail: the lamp and text as decided (`taskLamp()` in `packages/shared/src/status.ts`)
 - [ ] Step 8a. Free choice of models (DESIGN.md "เลือก model ได้อิสระ", decided by the user on 2026-12-25)
   - [ ] First: the user's answers to the open questions of 2026-12-25 (in the handoff of that session, and below under "Now"), written into DESIGN.md
@@ -203,6 +219,7 @@ Order since 2026-12-25 (the user): 6a, then 7, 8, 8a, 8b and 9, one step per ses
     - [ ] App alone: the first worker goes on, and the second starts when it is done
     - [ ] App alone, just as a turn ends: the session is `idle` soon after the start, not only after the idle timeout
   - [ ] Every new screen in both themes and in a narrow window, no CSP error; Phase 2's checks still pass
+  - [ ] Step 6a on the built images: a task with two workers ends with one fold row, the headline and a row per worker; no tag in any transcript; both rows open the real reports; the same after a reload and after `docker restart` of app; a blocked coder with a held reviewer gets a result; nothing folds while a worker works or a card waits
   - [ ] Step 8a on the built images: Opus 5.6 and Sonnet 5.6 in every picker and running, a switch in one session with both models in the ledger, Fable refused while its switch is off, a made-up model of a fake `supportedModels()` answer in every picker
   - [ ] Step 8b on the built images: a task and a workspace deleted; `docker kill` of app, and of the runner, in the middle of a deletion leaves nothing half done after the restart
   - [ ] The user's run with the real token. It also shows whether the Planner makes the reviewer depend on coder, and whether coder's summary has the test counts. Seen once already, in the user's browser check of step 6 on 2026-12-25: the reviewer got the coder's test counts (20 of 20)
@@ -223,7 +240,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
   - 8a: the `default` row of `supportedModels()`. Recommended: not in the pickers, because it is one of the families.
   - 8b: which dialog has the checkbox "delete these tasks too", and what happens at a permanent delete to tasks that were kept? Recommended: both dialogs; kept tasks stay readable for good, marked as of a deleted workspace, and can be deleted one by one.
   - 8b: where a failed deletion shows, since the task is hidden while it is deleted. Recommended: it comes back in the rail with a red line that names the file, and its menu offers to try again.
-- In progress: step 6a, the result in main's transcript.
+- In progress: step 6a, the result in main's transcript. Commit 1 (report rows) is done; commit 2 (the result, the fold, main's protocol) is next.
 - Next: step 7, workers outside the plan, after the user says so.
 - Open:
   - New SDK version: the write lock goes by `command_lifecycle`, which nothing documents. When the contract tests "the end of a turn, which the write lock waits for" fail, do not take that version before this is solved.
@@ -586,3 +603,12 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - What the code decides already, written into each new section under "ที่โค้ดหรือ doc นี้ตัดสินไว้แล้ว": for 8a the Planner's two efforts, `tasks.planner_model`, pricing by `message.model` (an unknown model is $0 today), the one-message limit of extra usage, SDK row 28, `config/models.yaml` seeded only when missing, the known limit windows. For 8b the `ON DELETE` rules of `usage`, `tasks` and `restores`, the unique `workspaces.name`, restore points by name in `/sessions/snapshots/`, the workspace name rule, the Planner's folder, `settings` only for Claude sessions, uploads not built.
 - Model lines in the user's data (read only, nothing changed): `planner.model` = `claude-opus-5-5`; agents `assistant`, `coder`, `researcher`, `reviewer`, `writer` on `claude-sonnet-5-5`, `orchestrator` on `claude-opus-5-5`, `local-helper` on `ollama:qwen3:4b`; `config/models.yaml` has the three 5.5 models and two Ollama models. Sessions in the database: 3 on Opus 5.5, 17 on Sonnet 5.5, 1 on Ollama.
 - Tests: not run, no code changed.
+
+### Step 6a, commit 1: report rows (2026-12-25)
+
+- Files: `packages/shared/src/worker-mail.ts` (new), `packages/shared/src/index.ts`, `apps/app/src/sessions/protocol.ts` (the tags, list headings and the note of app's own reports come from the shared module; main reads the same text as before), `apps/web/src/components/report-row.tsx` (new), `apps/web/src/components/transcript.tsx`, `apps/web/src/pages/task-view.tsx`, the tests `apps/app/test/protocol.test.ts` and `apps/web/test/live.test.tsx`, `docs/DESIGN.md` (the bullet "Report และคำถามของ worker" in the UI section; the card bullet and the P3 prompt no longer have a report card), this file (the report cards leave the checklist of step 8).
+- How: the web reads the blocks back from the stored text with `splitWorkerMail()`, and a report's lists from its end with `reportParts()`, so old events show the same way. Nothing new is stored. A report that app wrote is known by the first open issue that app writes (`HARNESS_WROTE_REPORT`). A block that app did not write stays text.
+- Choices that the user did not name: the opened row shows the summary in a code block, then the files and the open issues as lists, then the worker's cost, the time of the report and a button to its session (the selection, since sessions have no URL of their own). The key is in `--ink`, not `--accent`, because it is no tool's name. The rows of main's transcript have no "report จาก w1" heading; their list is labelled so for screen readers.
+- Text that only the model needs, found in what app sends: the Resume message (two forms), the limit reset, "Budget raised", the report reminder, and "Workers on hold". All five were one-line Thai rows already (`harnessText()`), and the restore notice is a folded row. Tool outputs of the harness tools have no tags.
+- Broken on purpose: 11 changes, one at a time. One was missed at first (a block without a key counted as one), and is caught since a case was added.
+- Tests: typecheck and lint pass; 1,438 tests pass in 70 files. Not seen in a browser yet, no image built.

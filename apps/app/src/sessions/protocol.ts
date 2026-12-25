@@ -1,4 +1,4 @@
-import { REPORT_SUMMARY_MAX_WORDS, clipText } from '@harness/shared';
+import { HARNESS_WROTE_REPORT, QUESTION_TAG, REPORT_ARTIFACTS, REPORT_OPEN_ISSUES, REPORT_SUMMARY_MAX_WORDS, REPORT_TAG, clipText, reportList } from '@harness/shared';
 import type { FromWorker, HarnessMessageEvent, PlanWorker, SessionError } from '@harness/shared';
 import { dataBlock, visible } from '../data-block.ts';
 import type { MailRow, WorkerReport } from '../services/mailbox.ts';
@@ -74,13 +74,11 @@ export function missingText(worker: string, missing: readonly Missing[]): string
 export const heldNotice = (held: readonly { key: string; missing: readonly Missing[] }[]) =>
   ['Workers on hold:', ...held.map(({ key, missing }) => `- ${key}: ${missingText(key, missing)}`)].join('\n');
 
-const list = (heading: string, items: readonly string[]) => (items.length > 0 ? [`${heading}:\n${items.map((item) => `- ${item.trim().replace(/\r?\n/gu, '\n  ')}`).join('\n')}`] : []);
-
-/** The content of a report as main reads it. */
+/** The content of a report as main reads it. The web reads it back with `reportParts()`. */
 function reportText(key: string, { status, summary, artifacts, open_issues }: WorkerReport): string {
-  const content = [summary.trim(), ...list('Artifacts', artifacts), ...list('Open issues', open_issues)].join('\n\n');
+  const content = [summary.trim(), ...reportList(REPORT_ARTIFACTS, artifacts), ...reportList(REPORT_OPEN_ISSUES, open_issues)].join('\n\n');
   // A key has only letters, digits, "-" and "_" (WorkerKey).
-  return dataBlock('worker_report', content, ` key="${key}" status="${status}"`);
+  return dataBlock(REPORT_TAG, content, ` key="${key}" status="${status}"`);
 }
 
 /**
@@ -94,7 +92,7 @@ export function mailMessage(rows: readonly MailRow[], keyOf: (sessionId: string)
     if (row.from === null) return [];
     const key = keyOf(row.from);
     if (row.type === 'report') return [{ text: reportText(key, row.body), from: { type: row.type, key, status: row.body.status } }];
-    if (row.type === 'question') return [{ text: dataBlock('worker_question', row.body.text.trim(), ` key="${key}"`), from: { type: row.type, key } }];
+    if (row.type === 'question') return [{ text: dataBlock(QUESTION_TAG, row.body.text.trim(), ` key="${key}"`), from: { type: row.type, key } }];
     return [];
   });
   if (fromWorkers.length > 0) return { origin: 'worker', text: fromWorkers.map((m) => m.text).join('\n\n'), from: fromWorkers.map((m) => m.from) };
@@ -121,7 +119,7 @@ export function partialReport(lastMessage: string | null): WorkerReport {
     status: 'partial',
     summary: words ? `The last message of the worker:\n${clipText(words.trim(), SUMMARY_MAX_CHARS)}` : 'The worker ended without a message.',
     artifacts: [],
-    open_issues: ['The worker did not hand in a report, so the harness wrote this one. Check what is done before you build on it.'],
+    open_issues: [`${HARNESS_WROTE_REPORT} Check what is done before you build on it.`],
   };
 }
 
@@ -131,6 +129,6 @@ export function blockedReport(error: SessionError | null): WorkerReport {
     status: 'blocked',
     summary: `The worker stopped because of an error${error ? ` (${error.code}): ${clipText(error.message.trim(), SUMMARY_MAX_CHARS)}` : '.'}`,
     artifacts: [],
-    open_issues: ['The worker did not hand in a report, so the harness wrote this one. message_worker makes it try again.'],
+    open_issues: [`${HARNESS_WROTE_REPORT} message_worker makes it try again.`],
   };
 }

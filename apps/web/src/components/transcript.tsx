@@ -1,6 +1,7 @@
 import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
-import type { HarnessMessageEvent, RestoreNotice, SessionDto } from '@harness/shared';
+import { splitWorkerMail } from '@harness/shared';
+import type { HarnessMessageEvent, RestoreNotice, SessionDto, WorkerMailPart } from '@harness/shared';
 import { currentActivity } from '@/lib/activity.ts';
 import { SESSION_ERROR_TEXT } from '@/lib/error-text.ts';
 import { formatReset, formatTime } from '@/lib/format.ts';
@@ -15,6 +16,7 @@ import type { OpenTranscript } from '@/stores/transcripts.ts';
 import { EmptyState } from './empty-state.tsx';
 import { Lamp } from './lamp.tsx';
 import { Markdown } from './markdown.tsx';
+import { WorkerBlockRow } from './report-row.tsx';
 import { ThinkingRow } from './thinking-row.tsx';
 import { ToolRow } from './tool-row.tsx';
 import { Button } from './ui/button.tsx';
@@ -103,6 +105,31 @@ function Said({ who, at, children }: { who: string; at?: number; children: React
   );
 }
 
+const Plain = ({ text }: { text: string }) => <p className="m-0 text-body leading-[1.65] [overflow-wrap:anywhere] whitespace-pre-wrap">{text}</p>;
+
+/** A message in the order of its text: what was written as text, and a row for each block. */
+function MailParts({ parts, at, label }: { parts: readonly WorkerMailPart[]; at: number; label: string }) {
+  const rows: ReactNode[] = [];
+  const out: ReactNode[] = [];
+  const flush = () => {
+    if (rows.length === 0) return;
+    out.push(
+      <ul key={`rows-${out.length}`} aria-label={label} className="m-0 flex list-none flex-col gap-0.5 p-0">
+        {rows.splice(0)}
+      </ul>,
+    );
+  };
+  parts.forEach((part, i) => {
+    if (part.kind === 'block') rows.push(<WorkerBlockRow key={i} block={part.block} at={at} />);
+    else {
+      flush();
+      out.push(<Plain key={i} text={part.text} />);
+    }
+  });
+  flush();
+  return <>{out}</>;
+}
+
 const Note = ({ children }: { children: ReactNode }) => (
   <p className="m-0 flex min-h-9 items-center border-y border-hair text-small text-muted">{children}</p>
 );
@@ -149,9 +176,19 @@ const Entry = memo(function Entry({ item, name, agent }: { item: Other; name: st
           note
         );
       }
+      // Reports and questions of workers are rows, also those at the end of a brief: never their tags (DESIGN.md "Transcript").
+      const parts = item.origin === 'worker' || item.origin === 'main' ? splitWorkerMail(item.text) : [];
+      if (item.origin === 'worker' && parts.some((part) => part.kind === 'block')) {
+        return (
+          <div className="flex min-w-0 flex-col gap-1">
+            <MailParts parts={parts} at={item.at} label={authorOf(item)} />
+            {restored}
+          </div>
+        );
+      }
       return (
         <Said who={authorOf(item)} at={item.at}>
-          <p className="m-0 text-body leading-[1.65] [overflow-wrap:anywhere] whitespace-pre-wrap">{item.text}</p>
+          {parts.some((part) => part.kind === 'block') ? <MailParts parts={parts} at={item.at} label="report ที่แนบมา" /> : <Plain text={item.text} />}
           {restored}
         </Said>
       );

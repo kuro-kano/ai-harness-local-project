@@ -48,7 +48,7 @@ async function openTask(stored: SessionEventDto[], extra: Parameters<typeof sign
 beforeEach(() => {
   FakeSocket.all = [];
   vi.stubGlobal('WebSocket', FakeSocket);
-  useUi.setState({ liveConnected: null });
+  useUi.setState({ liveConnected: null, selectedSession: {} });
 });
 
 describe('live transcript', () => {
@@ -64,15 +64,87 @@ describe('live transcript', () => {
       event(1, 'harness.message', { text: 'Read the code.', origin: 'main', type: 'brief' }),
       event(2, 'harness.message', { text: 'Use SQLite.', origin: 'main', type: 'answer' }),
       event(3, 'harness.message', { text: 'And the tests.', origin: 'main', type: 'instruction' }),
-      event(4, 'harness.message', { text: '<worker_report>', origin: 'worker', from: [{ type: 'report', key: 'w1', status: 'done' }, { type: 'question', key: 'w2' }] }),
+      event(4, 'harness.message', { text: '<worker_report>', origin: 'worker', from: [{ type: 'report', key: 'w1', status: 'done' }] }),
       event(5, 'harness.message', { text: 'Your turn ended without a report. If the work is finished', origin: 'harness' }),
       event(6, 'harness.message', { text: 'Workers on hold:\n- w2: w1 reported blocked, so w2 does not start.\n- w-3: w1 reported blocked, so w-3 does not start.', origin: 'harness' }),
     ]);
     expect(await transcript.findByText('Read the code.')).toBeInTheDocument();
-    for (const who of ['brief จาก main', 'คำตอบจาก main', 'ข้อความจาก main', 'report จาก w1, คำถามจาก w2']) expect(transcript.getByText(who)).toBeInTheDocument();
+    for (const who of ['brief จาก main', 'คำตอบจาก main', 'ข้อความจาก main', 'report จาก w1']) expect(transcript.getByText(who)).toBeInTheDocument();
+    // Not one that app wrote: it stays text, so nothing is lost.
+    expect(transcript.getByText('<worker_report>')).toBeInTheDocument();
     expect(transcript.getByText(/เตือนให้ส่ง report$/)).toBeInTheDocument();
     expect(transcript.getByText(/w2, w-3 ยังไม่เริ่ม เพราะ worker ที่มันรออยู่ส่ง report blocked$/)).toBeInTheDocument();
     expect(transcript.queryByText('คุณ')).not.toBeInTheDocument();
+  });
+
+  describe('reports and questions of workers', () => {
+    const block = (tag: string, attributes: string, content: string) => `<${tag}${attributes}>\n${content}\n</${tag}>`;
+    const reports = [
+      block('worker_report', ' key="w1" status="done"', 'Fixed the login. All 20 tests pass.\n\nArtifacts:\n- src/auth.ts\n\nOpen issues:\n- No test for <b>expiry</b>'),
+      block('worker_question', ' key="w2"', 'SQLite or Postgres?\nThe brief says neither.'),
+      block('worker_report', ' key="w3" status="partial"', 'The last message of the worker:\nครึ่งหนึ่งเสร็จ\n\nOpen issues:\n- The worker did not hand in a report, so the harness wrote this one. Check what is done before you build on it.'),
+      block('worker_report', ' key="w4" status="blocked"', 'Cannot reach the API.'),
+    ].join('\n\n');
+    const from = [
+      { type: 'report', key: 'w1', status: 'done' },
+      { type: 'question', key: 'w2' },
+      { type: 'report', key: 'w3', status: 'partial' },
+      { type: 'report', key: 'w4', status: 'blocked' },
+    ];
+    const workers = ['w1', 'w2', 'w3', 'w4'].map((key, i) => session({ id: `s-${key}`, role: 'worker', key, agent: ['coder', 'researcher', 'writer', 'reviewer'][i], parentId: 's1', costUsd: 0.5 + i }));
+    const withWorkers = () => ({ ...taskDetail(), sessions: [session(), ...workers] });
+
+    it('are rows like a Bash call, one for each, in order, and never their tags', async () => {
+      const { transcript } = await openTask([event(1, 'harness.message', { text: reports, origin: 'worker', from })], { 'GET /tasks/t1': withWorkers });
+      const list = await transcript.findByRole('list', { name: 'report จาก w1, คำถามจาก w2, report จาก w3, report จาก w4' });
+      const rows = within(list).getAllByRole('button');
+      expect(rows.map((row) => row.textContent)).toEqual([
+        'w1coderFixed the login.เสร็จแล้ว',
+        'w2researcherSQLite or Postgres?คำถาม',
+        'w3writerThe last message of the worker:เสร็จบางส่วน',
+        'w4reviewerCannot reach the API.ติดปัญหา',
+      ]);
+      // A dot only where it needs a look.
+      expect(rows.map((row) => row.querySelector('[data-lamp]')?.getAttribute('data-lamp') ?? null)).toEqual([null, null, 'hold', 'err']);
+      expect(transcript.queryByText(/worker_(report|question)/u)).not.toBeInTheDocument();
+      expect(document.body.textContent).not.toMatch(/<\/?worker_/u);
+    });
+
+    it('open to the report as plain text, its files and open issues, the cost, the time and the worker', async () => {
+      const { transcript, user } = await openTask([event(1, 'harness.message', { text: reports, origin: 'worker', from })], { 'GET /tasks/t1': withWorkers });
+      const row = await transcript.findByRole('button', { name: /^w1coder/u });
+      await user.click(row);
+      expect(row).toHaveAttribute('aria-expanded', 'true');
+      const opened = within(document.getElementById(row.getAttribute('aria-controls')!)!);
+      expect(opened.getByText('Fixed the login. All 20 tests pass.').tagName).toBe('PRE');
+      expect(opened.getByText('src/auth.ts')).toBeInTheDocument();
+      // Text from the web stays text.
+      expect(opened.getByText('No test for <b>expiry</b>')).toBeInTheDocument();
+      expect(document.querySelector('b')).toBeNull();
+      expect(opened.getByText('w1 ใช้ไป $0.50')).toBeInTheDocument();
+      expect(opened.getByText(/^ส่ง report \d\d:\d\d$/u)).toBeInTheDocument();
+      expect(opened.queryByText(/app เขียน report นี้แทน/u)).not.toBeInTheDocument();
+      await user.click(opened.getByRole('button', { name: 'เปิด session ของ w1' }));
+      expect(useUi.getState().selectedSession.t1).toBe('s-w1');
+    });
+
+    it('say when app wrote the report, and show a question whole', async () => {
+      const { transcript, user } = await openTask([event(1, 'harness.message', { text: reports, origin: 'worker', from })], { 'GET /tasks/t1': withWorkers });
+      await user.click(await transcript.findByRole('button', { name: /^w3writer/u }));
+      expect(transcript.getByText('app เขียน report นี้แทน w3 เพราะ w3 ไม่ได้ส่งเอง')).toBeInTheDocument();
+      await user.click(transcript.getByRole('button', { name: /^w2researcher/u }));
+      expect(transcript.getByText('SQLite or Postgres? The brief says neither.')).toHaveProperty('textContent', 'SQLite or Postgres?\nThe brief says neither.');
+      expect(transcript.getByText(/^ถาม \d\d:\d\d$/u)).toBeInTheDocument();
+    });
+
+    it('at the end of a brief are rows below the words of main', async () => {
+      const brief = `Review what w1 did.\n\n${block('worker_report', ' key="w1" status="done"', 'Fixed the login.')}`;
+      const { transcript } = await openTask([event(1, 'harness.message', { text: brief, origin: 'main', type: 'brief' })], { 'GET /tasks/t1': withWorkers });
+      expect(await transcript.findByText('Review what w1 did.')).toBeInTheDocument();
+      expect(transcript.getByText('brief จาก main')).toBeInTheDocument();
+      expect(within(transcript.getByRole('list', { name: 'report ที่แนบมา' })).getByRole('button')).toHaveTextContent('w1coderFixed the login.เสร็จแล้ว');
+      expect(document.body.textContent).not.toMatch(/<\/?worker_/u);
+    });
   });
 
   it('shows under a message which restored files the session was told of, and the list on demand', async () => {
