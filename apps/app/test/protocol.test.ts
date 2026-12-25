@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { REPORT_SUMMARY_MAX_WORDS, countWords, reportParts, splitWorkerMail } from '@harness/shared';
 import type { MailRow, WorkerReport } from '../src/services/mailbox.ts';
@@ -10,7 +11,28 @@ const row = (from: string | null, mail: Pick<MailRow, 'type' | 'body'>) => ({ id
 const said = (type: 'brief' | 'instruction' | 'answer' | 'question', text: string, from: string | null = 's') => row(from, { type, body: { text } } as MailRow);
 const keyOf = (id: string) => `w-${id}`;
 
+/** A block of DESIGN.md under its heading, as it stands between the fences. */
+function designBlock(heading: string): string {
+  const design = readFileSync(new URL('../../../docs/DESIGN.md', import.meta.url), 'utf8');
+  const block = new RegExp(`\n### ${heading}\n\n\`\`\`text\n([\\s\\S]*?)\n\`\`\`\n`, 'u').exec(design)?.[1];
+  expect(block).toBeDefined();
+  return block!;
+}
+
 describe('the protocol blocks', () => {
+  it('are those of DESIGN.md, with the placeholders filled', () => {
+    const LIST = '{- key: agent (model): first line of brief}';
+    expect(mainProtocol({ title: '{title}', workers: [] }).replace('Approved workers:\n(none)\n', `Approved workers:\n${LIST}\n`)).toBe(designBlock('Harness protocol \\(main\\)'));
+    expect(workerProtocol({ key: '{key}', title: '{title}' })).toBe(designBlock('Harness protocol \\(worker\\)'));
+  });
+
+  it('main tells the user what a report says while others work, and ends in a form that the page can show', () => {
+    const text = mainProtocol({ title: 'x', workers: [] });
+    expect(text).toContain('\n- When a report arrives while other workers are still busy, tell the user in one or two Thai sentences what it says.\n');
+    expect(text).toMatch(/\n- When the work is finished or cannot go on, answer in Thai: first a Markdown heading .* one list item per worker that reported, one line each, starting with its key and a colon; .*A simple question gets a plain answer without this form\.$/u);
+    expect(text).not.toContain('concise final answer');
+  });
+
   it('main has its title and the approved workers, each on one line', () => {
     const text = mainProtocol({
       title: 'Fix\nlogin',

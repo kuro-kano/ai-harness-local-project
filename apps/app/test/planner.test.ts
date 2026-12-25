@@ -687,7 +687,7 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     expect(main).toMatchObject({ model: 'claude-haiku-5-5', effort: 'low', permissionMode: 'acceptEdits' });
     expect(JSON.stringify(main.systemPrompt)).toContain('You are the main session of task \\"แก้ login\\".');
     expect(calls('session.send').at(-1)).toMatchObject({ id: sessionId, message: 'Fix the login bug. Add a test.' });
-    expect(firstMessage(sessionId)).toEqual({ origin: 'plan', text: 'Fix the login bug. Add a test.', planVersion: 1, snapshot: '1766150000000' });
+    expect(firstMessage(sessionId)).toEqual({ origin: 'plan', text: 'Fix the login bug. Add a test.', planVersion: 1, beginsRound: true, snapshot: '1766150000000' });
     await waitUntil(() => calls('session.close').length === 1);
     expect(calls('session.close').map((c) => c.id)).toEqual([pid(taskId)]);
     expect(sent).toContainEqual({ type: 'plan.updated', taskId, planId: v1 });

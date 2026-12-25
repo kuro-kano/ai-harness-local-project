@@ -346,6 +346,8 @@ export const HARNESS_EVENT = {
   autoAccept: 'harness.auto_accept',
   /** A turn began without a snapshot of the workspace. */
   snapshotFailed: 'harness.snapshot_failed',
+  /** In main's transcript: the task came to rest, and this text of main is the result of its round (DESIGN.md "ผลของงาน"). */
+  result: 'harness.result',
 } as const;
 const MessageBody = z.object({
   text: z.string(),
@@ -361,16 +363,25 @@ const MessageBody = z.object({
  * this worker. Both count like the user's, so Resume after a failed start sends them again. `worker`:
  * reports and questions of workers, in the blocks that main reads; the only ones sent as `synthetic`.
  */
+/**
+ * Of what the user (or the approved plan) says to main: whether it began a round, because the task was at
+ * rest (DESIGN.md "ผลของงาน"). Left out by messages from before rounds, and by those to a worker.
+ */
+const Round = { beginsRound: z.boolean().optional() };
 export const HarnessMessageEvent = z.discriminatedUnion('origin', [
-  MessageBody.extend({ origin: z.literal('user') }),
+  MessageBody.extend({ origin: z.literal('user'), ...Round }),
   MessageBody.extend({ origin: z.literal('harness') }),
-  MessageBody.extend({ origin: z.literal('plan'), planVersion: z.number().int().positive() }),
+  MessageBody.extend({ origin: z.literal('plan'), planVersion: z.number().int().positive(), ...Round }),
   MessageBody.extend({ origin: z.literal('main'), type: FromMain }),
   MessageBody.extend({ origin: z.literal('worker'), from: z.array(FromWorker).min(1) }),
 ]);
 export type HarnessMessageEvent = z.infer<typeof HarnessMessageEvent>;
 export const HarnessNotRunEvent = z.object({ toolUseId: z.string(), toolName: z.string() });
 export type HarnessNotRunEvent = z.infer<typeof HarnessNotRunEvent>;
+
+/** `seq`: the assistant event of main whose text is the result. It stays the result until a message reaches main in the same round. */
+export const HarnessResultEvent = z.object({ seq: z.number().int().positive() });
+export type HarnessResultEvent = z.infer<typeof HarnessResultEvent>;
 
 /** `refused`: why Claude Code would not run in `auto`, so the harness turned it off. Null when the user changed it. */
 export const HarnessAutoAcceptEvent = z.object({ enabled: z.boolean(), refused: z.string().nullable() });

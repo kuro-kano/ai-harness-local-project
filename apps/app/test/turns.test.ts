@@ -144,7 +144,8 @@ describe('the write lock', () => {
 
     expect((await post(`/sessions/${main}/messages`, { text: 'and the docs' })).status).toBe(200);
     expect(status(main)).toBe('queued');
-    expect(messages(main).at(-1)).toEqual({ origin: 'user', text: 'and the docs', unsent: true });
+    // w1 works, so it belongs to the round that runs (DESIGN.md "ผลของงาน").
+    expect(messages(main).at(-1)).toEqual({ origin: 'user', text: 'and the docs', beginsRound: false, unsent: true });
     await play(w1, init(w1));
     await report(w1, 'Fixed.');
     await settle();
@@ -328,7 +329,10 @@ describe.each([
     await said;
     expect([status(main), sent(main)]).toEqual([expected.status, expected.sent]);
     // Once in the transcript too, with the point that its turn began with.
-    expect(messages(main)).toEqual([{ origin: 'user', text: 'Fix the bug', snapshot: '1766150000000' }, { origin: 'user', text: 'and the docs', snapshot: expected.snapshot }]);
+    expect(messages(main)).toEqual([
+      { origin: 'user', text: 'Fix the bug', beginsRound: true, snapshot: '1766150000000' },
+      { origin: 'user', text: 'and the docs', beginsRound: true, snapshot: expected.snapshot },
+    ]);
     if (expected.status === 'running') await turn(main);
     // Nothing holds the lock.
     const { main: other } = await startTask();
@@ -363,7 +367,7 @@ describe('a message that nobody knows whether the runner took', () => {
     // The closed process had it, and Resume goes on from its transcript.
     await post(`/sessions/${main}/resume`);
     expect(sent(main)).toEqual(['The session was interrupted. Continue where you left off.']);
-    expect(messages(main).filter((m) => (m as { text: string }).text === 'and the docs')).toEqual([{ origin: 'user', text: 'and the docs', snapshot: '1766150000000' }]);
+    expect(messages(main).filter((m) => (m as { text: string }).text === 'and the docs')).toEqual([{ origin: 'user', text: 'and the docs', beginsRound: true, snapshot: '1766150000000' }]);
   });
 
   it('goes out again when the session never began: then the process that had it left nothing behind', async () => {
@@ -385,11 +389,11 @@ describe('a message that nobody knows whether the runner took', () => {
     await boot(dropping((id, nth) => id === main && nth === 2, { taken }));
     ({ main } = await startTask());
     expect((await post(`/sessions/${main}/messages`, { text: 'and the docs' })).status).toBe(200);
-    expect([status(main), messages(main).at(-1)]).toEqual(['running', { origin: 'user', text: 'and the docs', unsent: true }]);
+    expect([status(main), messages(main).at(-1)]).toEqual(['running', { origin: 'user', text: 'and the docs', beginsRound: false, unsent: true }]);
     if (!knows) taken.clear();
     await reconnect({ taken, liveSessionIds: [main], turns: { inTurn: [main] } });
     expect([status(main), sent(main), runner.snapshots]).toEqual(['running', knows ? [] : ['and the docs'], []]);
-    expect(messages(main).at(-1)).toEqual({ origin: 'user', text: 'and the docs' });
+    expect(messages(main).at(-1)).toEqual({ origin: 'user', text: 'and the docs', beginsRound: false });
     await play(main, SUCCESS, IDLE);
     expect(status(main)).toBe('idle');
   });

@@ -15,5 +15,5 @@ Rules:
 - budget_usd per session must fit the limits you are given. Keep the total low.
 - questions: at most 3, only when the answer changes the plan, with 2-4 options each. Otherwise make a reasonable assumption and list it in assumptions.
 - Every question has assumed: the exact label of the option this plan already uses if the user does not answer.
-- Language: the user reads the plan card in Thai. Write title (at most 60 characters), summary_th (2-4 sentences), assumptions and every question in Thai: header, question, and each option's label and description, so assumed is Thai too. Write main.prompt and worker briefs in English. Tell the main session to give its final answer to the user in Thai.
+- Language: the user reads the plan card in Thai. Write title (at most 60 characters), summary_th (2-4 sentences), assumptions and every question in Thai: header, question, and each option's label and description, so assumed is Thai too. Write main.prompt and worker briefs in English. Tell the main session to give its final answer to the user in Thai, and leave the form of that answer to the main session's harness protocol.
 - On revision: apply the user's feedback, keep everything else unchanged, and start summary_th with what changed.

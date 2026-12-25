@@ -259,7 +259,7 @@ describe('the undo screen', () => {
     await play(other, INIT, SUCCESS);
     const last = await row();
     expect(last).toMatchObject({ id, sessionId: other, session: { id: other }, message: { origin: 'user', text: 'now write it' } });
-    expect(last.message).toEqual({ origin: 'user', text: 'now write it' });
+    expect(last.message).toEqual({ origin: 'user', text: 'now write it', beginsRound: true });
     expect(last.takenAt).toBeGreaterThanOrEqual(asked);
 
     // A turn after the change has a point of its own.

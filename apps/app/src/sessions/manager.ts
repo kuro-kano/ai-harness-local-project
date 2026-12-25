@@ -78,6 +78,7 @@ import { Orchestrator } from './orchestrator.ts';
 import type { NewWorker } from './orchestrator.ts';
 import { mainProtocol, workerProtocol } from './protocol.ts';
 import type { Hold } from './queue.ts';
+import { Rounds } from './rounds.ts';
 import { Turns } from './turns.ts';
 import { UsageTracker } from './usage-tracker.ts';
 
@@ -190,6 +191,7 @@ export class SessionManager implements SessionTraffic {
   readonly #resumeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #turns: Turns;
   readonly #orchestrator: Orchestrator;
+  readonly #rounds: Rounds;
 
   constructor(deps: SessionManagerDeps) {
     this.#deps = deps;
@@ -208,6 +210,13 @@ export class SessionManager implements SessionTraffic {
       waitsForReport: (id) => this.#orchestrator.tellIfHeld(id),
       begin: (id) => void this.#begin(id),
       checkMs: deps.queueCheckMs,
+    });
+    this.#rounds = new Rounds({
+      ...deps,
+      ready: () => this.#turns.isReady,
+      inTurn: (id) => this.#turns.has(id),
+      waitsFor: (worker) => this.#orchestrator.waitsFor(worker),
+      holdsMail: (row) => this.#orchestrator.holdsMail(row),
     });
   }
 
@@ -282,11 +291,21 @@ export class SessionManager implements SessionTraffic {
     overrides?: { model: string; effort: Effort };
     budgetUsd: number;
     autoAccept?: boolean;
-    message: HarnessMessage;
+    /** Its first message, which begins the first round (DESIGN.md "ผลของงาน"). */
+    message: Extract<HarnessMessage, { origin: 'user' | 'plan' }>;
     write: () => void;
   }): Promise<string> {
-    const { plan, write, autoAccept = false, ...session } = start;
-    const { id, begun } = await this.#create({ ...session, autoAccept, role: 'main', key: 'main', parentId: null, protocol: mainProtocol(plan), before: write });
+    const { plan, write, autoAccept = false, message, ...session } = start;
+    const { id, begun } = await this.#create({
+      ...session,
+      message: { ...message, beginsRound: true },
+      autoAccept,
+      role: 'main',
+      key: 'main',
+      parentId: null,
+      protocol: mainProtocol(plan),
+      before: write,
+    });
     await begun;
     return id;
   }
@@ -400,10 +419,16 @@ export class SessionManager implements SessionTraffic {
       .finally(() => this.#starting.delete(id));
   }
 
-  /** Answers once the session has the message, or once it waits in the queue with it. */
+  /**
+   * Answers once the session has the message, or once it waits in the queue with it. To main it begins a
+   * round when the task is at rest, and else belongs to the round that runs (DESIGN.md "ผลของงาน").
+   */
   async send(sessionId: string, text: string): Promise<void> {
     this.#row(sessionId);
-    await this.#inOrder(sessionId, () => this.#say(sessionId, { text, origin: 'user' }));
+    await this.#inOrder(sessionId, () => {
+      const { role, taskId } = this.#row(sessionId);
+      return this.#say(sessionId, role === 'main' ? { text, origin: 'user', beginsRound: this.#rounds.atRest(taskId) } : { text, origin: 'user' });
+    });
   }
 
   history(sessionId: string, after: number): SessionEventsResponse {
@@ -524,6 +549,8 @@ export class SessionManager implements SessionTraffic {
     if (!this.#deps.runner.hello) throw offline(409);
     calls.answer(card, decision, this.#row(card.sessionId).agent);
     this.#afterCard(card.sessionId);
+    // A card waits for the user, so the task was not at rest (P3 step 7: one that waits between turns).
+    this.#rounds.check(card.taskId);
   }
 
   /**
@@ -613,6 +640,8 @@ export class SessionManager implements SessionTraffic {
     for (const id of unclear) this.turnUnclear(id);
     this.#orchestrator.hello();
     this.#turns.check();
+    // Only now does app know who is in a turn.
+    this.#rounds.checkAll();
   }
 
   /** Claude Code is done with everything that the session was sent. */
@@ -664,6 +693,7 @@ export class SessionManager implements SessionTraffic {
       this.#orchestrator.turnOver(id);
       this.#turns.check();
     }
+    this.#checkRest(id);
   }
 
   #processEnded(id: string, reason: SessionEndedParams['reason'], error: string | null): void {
@@ -739,6 +769,14 @@ export class SessionManager implements SessionTraffic {
     if (this.#deps.events.unsent(id).length > 0) this.#deliverWaiting(id);
     this.#orchestrator.turnOver(id);
     this.#turns.check();
+    // Last: the reminder, a report that app writes and the next worker from the queue come first.
+    this.#checkRest(id);
+  }
+
+  /** Whether the task of a session has come to rest with a result. Only once app has finished reacting to what happened. */
+  #checkRest(id: string): void {
+    const row = this.#deps.db.select({ taskId: sessions.taskId }).from(sessions).where(eq(sessions.id, id)).get();
+    if (row) this.#rounds.check(row.taskId);
   }
 
   /** A session that is not in a turn is not at work, also when the result was lost on the way. An end that comes late after all clears the error. */
@@ -925,6 +963,7 @@ export class SessionManager implements SessionTraffic {
     this.#orchestrator.turnOver(id);
     // Another worker may wait for the report that this gives.
     this.#turns.check();
+    this.#checkRest(id);
   }
 
   // --- the runner -----------------------------------------------------------

@@ -28,7 +28,8 @@ ${listed.join('\n') || '(none)'}
 - Use message_worker(key, text) for follow-ups and to answer questions from workers.
 - Workers that edit files run one at a time; the others run in parallel.
 ${NO_PROCESS_LEFT}
-- When the task is complete, give the user a concise final answer in Thai.`;
+- When a report arrives while other workers are still busy, tell the user in one or two Thai sentences what it says.
+- When the work is finished or cannot go on, answer in Thai: first a Markdown heading of one short line that says the outcome itself, not a title such as Summary; then one list item per worker that reported, one line each, starting with its key and a colon; then what is left to do or decide, if anything. The user can open every report, so do not repeat it. A simple question gets a plain answer without this form.`;
 }
 
 export function workerProtocol({ key, title }: { key: string; title: string }): string {

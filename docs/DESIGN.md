@@ -479,6 +479,34 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 | `error` (`turn_unclear`) | ไม่มี session นี้ | `interrupted` และ lock ว่าง เพราะ process ที่ user ต้องหยุดไม่อยู่แล้ว |
 | `queued` | – | อยู่ในคิวต่อ และเริ่มเมื่อถึงคิว |
 
+### ผลของงาน
+
+ตัดสินใจ 2026-12-25 ระหว่าง browser check ของ P3 step 6 และทำใน P3 step 6a: ระหว่างที่งานรัน user เห็นทุกอย่างสดเหมือนเดิม เมื่องานจบ transcript ของ main เหลือข้อความของ user แถวพับหนึ่งแถว และผลของงาน ตอน skim จึงรู้ว่าข้อความไหนคือข้อสรุปของ main ข้างล่างคือสิ่งที่ app บันทึก หน้าเว็บยังแสดงทุกข้อความเหมือนเดิมจนถึง commit ที่สองของ step 6a
+
+**รอบ (round)**
+
+- ข้อความแรกถึง main เริ่มรอบแรก รวมเมื่อเป็น prompt ของแผนที่อนุมัติ ซึ่ง app ส่งเอง หลังจากนั้นข้อความของ user ถึง main เริ่มรอบใหม่เมื่องาน**หยุดนิ่ง** (ข้างล่าง) ถ้าส่งระหว่างที่งานยังเดินอยู่ ข้อความนั้นเป็นของรอบที่รันอยู่ `harness.message` ของ user และของแผนใน transcript ของ main มี `beginsRound` (true หรือ false) ข้อความถึง worker ไม่มี
+- ข้อความที่ app ส่งถึง main เอง (Resume, เพิ่ม budget, limit reset, worker ที่ถูกพัก) ไม่เริ่มรอบ รอบที่ถูกหยุดหรือชน limit จึงไปต่อหลัง Resume และยังได้ผลได้
+- รอบหนึ่งมีผลอย่างมากหนึ่งอัน ถ้ามีข้อความใหม่ถึง main ในรอบนั้นหลังผล เช่น report ที่มาทีหลัง ข้อความของ main กลับเป็นข้อความธรรมดา และเมื่องานหยุดนิ่งอีกครั้ง ข้อความล่าสุดของ main เป็นผลแทน ข้อความที่ user พิมพ์ถึง worker เองไม่ทำให้ผลของ main หาย จนกว่าสิ่งที่ worker ส่งกลับจะถึง main
+
+**หยุดนิ่ง (at rest)**: ไม่มีอะไรเดินต่อเอง
+
+- ไม่มี session ไหนของงานอยู่กลาง turn รวม turn ที่กด Stop แล้วแต่ Claude Code ยังไม่จบ ไม่มีข้อความหรือ mail ที่กำลังไปถึง session ไหน ไม่มีการ์ดรอ user ไม่มี session ที่ชน limit ของ plan และรอ reset (main ด้วย) และไม่มี session ใน `queued` ที่รอแค่ slot, write lock, limit 5 ชั่วโมง, Ollama หรือ runner
+- **worker ใหม่ที่รอ report ของ `depends_on` ไม่นับ**: ทั้งที่รอตัวที่ `blocked` ตัวที่รอตัวที่ถูกพักอยู่ และตัวที่รอตัวที่ main ยังไม่เริ่ม เพราะ main รู้แล้ว และมีแค่ main หรือ user ที่เปลี่ยนได้ งานที่ค้างจึงได้ผลด้วย ซึ่งบอกว่าค้างที่ไหน
+- mail ที่รอ session ที่ user หยุดไว้, main ที่ error หรืองานที่กด Done ไม่นับว่ากำลังไป เพราะมันไปพร้อมข้อความถัดไปหรือ Resume (ดู "Mailbox" ใน "Worker, คิว และ write lock")
+
+**ผล** คือข้อความสุดท้ายของ main ในรอบเมื่องานหยุดนิ่ง ตัดสินจาก state ของงาน ไม่ใช่จากถ้อยคำ ไม่มีผลเมื่อ:
+
+- main ไม่ใช่ `idle`: รอบถูกหยุด ถูก interrupt (เช่น runner restart) หรือจบด้วย error
+- worker ตัวไหน `interrupted` หรือ `error` แล้วยังไม่ได้ส่ง report หลังจากนั้น เพราะข้อความสุดท้ายของ main มักเป็น "รอ w1" ซึ่งต้องไม่ดูเหมือนข้อสรุป report `blocked` ที่ app เขียนให้ worker ที่ error นับเป็น report
+- main ไม่ได้เขียนข้อความหลังข้อความล่าสุดที่มันได้รับ (report, คำถาม หรือข้อความอื่น) ข้อความของ Claude Code เองเมื่อ API ล้ม และของ subagent ไม่นับ เหมือนที่ transcript ไม่แสดง
+
+**app บันทึกผล** (`sessions/rounds.ts`) เป็น event `harness.result` `{ seq }` ใน transcript ของ main ซึ่งชี้ไปที่ event ข้อความของ main reload, tab ที่สอง และ app restart จึงเห็นเหมือนกัน web รู้จากลำดับ event ว่าผลยังอยู่ไหม: ข้อความที่ถึง main หลังผลในรอบเดียวกันทำให้ผลหมด จึงไม่มี event ถอนผล ไม่มีตารางหรือ column ใหม่
+
+- **app ดูเมื่อตอบสนองต่อเหตุการณ์เสร็จแล้วเท่านั้น** เพราะผลที่บันทึกเร็วไปจะพับหน้าแล้วกางอีก: ท้าย turn หลังคำเตือนเรื่อง report, report ที่ app เขียนเอง และ worker ตัวถัดไปจากคิว, เมื่อ process จบ, เมื่อเริ่มหรือส่งไม่สำเร็จนอก turn และหลังตอบการ์ด
+- **หลัง restart หรือการเชื่อมต่อหลุด** app ดูเมื่อ runner บอกแล้วว่า session ไหนอยู่กลาง turn (`runner.turns`) และดูทุกงานที่ยังเปิดอยู่ตอนนั้น app restart กลางงานจึงไม่พับอะไร และ turn ที่ app พลาดตอนจบได้ผลหลัง runner บอก
+- main รู้รูปแบบของคำตอบสุดท้ายจากสองบรรทัดท้ายของ "Harness protocol (main)" ส่วน Planner ไม่กำหนดรูปแบบนั้นเอง (ดู "Planner system prompt") หน้าเว็บไม่พึ่งรูปแบบ: ข้อความที่ไม่มีรูปแบบนี้ไม่เสียข้อความไหน
+
 ### ย้อนไฟล์ (undo)
 
 ตัดสินใจ 2026-12-14 และทำใน P3: ก่อนทุก turn ของ session ที่เขียนได้ ทั้ง main และ worker harness เก็บ snapshot ของ workspace ไว้ใน git folder ของ harness เองใต้ `sessions/` ไม่ใช่ ref ใน `.git` ของ workspace และมีหน้าจอให้เลือกไฟล์ที่จะกู้คืน ต้องมีเพราะ `coder` คงเป็น `acceptEdits` จึงลบไฟล์ใน workspace ได้โดยไม่มีการ์ด (ความต่างของ SDK ข้อ 34) และ git กู้งานที่ยังไม่ commit ไม่ได้
@@ -1588,7 +1616,7 @@ Rules:
 - budget_usd per session must fit the limits you are given. Keep the total low.
 - questions: at most 3, only when the answer changes the plan, with 2-4 options each. Otherwise make a reasonable assumption and list it in assumptions.
 - Every question has assumed: the exact label of the option this plan already uses if the user does not answer.
-- Language: the user reads the plan card in Thai. Write title (at most 60 characters), summary_th (2-4 sentences), assumptions and every question in Thai: header, question, and each option's label and description, so assumed is Thai too. Write main.prompt and worker briefs in English. Tell the main session to give its final answer to the user in Thai.
+- Language: the user reads the plan card in Thai. Write title (at most 60 characters), summary_th (2-4 sentences), assumptions and every question in Thai: header, question, and each option's label and description, so assumed is Thai too. Write main.prompt and worker briefs in English. Tell the main session to give its final answer to the user in Thai, and leave the form of that answer to the main session's harness protocol.
 - On revision: apply the user's feedback, keep everything else unchanged, and start summary_th with what changed.
 ```
 
@@ -1616,8 +1644,11 @@ Approved workers:
 - Use message_worker(key, text) for follow-ups and to answer questions from workers.
 - Workers that edit files run one at a time; the others run in parallel.
 - Never leave a process running after a Bash command ends: stop anything you start with & in the same command.
-- When the task is complete, give the user a concise final answer in Thai.
+- When a report arrives while other workers are still busy, tell the user in one or two Thai sentences what it says.
+- When the work is finished or cannot go on, answer in Thai: first a Markdown heading of one short line that says the outcome itself, not a title such as Summary; then one list item per worker that reported, one line each, starting with its key and a colon; then what is left to do or decide, if anything. The user can open every report, so do not repeat it. A simple question gets a plain answer without this form.
 ```
+
+สองบรรทัดสุดท้ายแทน "When the task is complete, give the user a concise final answer in Thai." ตั้งแต่ P3 step 6a (ดู "ผลของงาน") main ที่มีอยู่แล้วใช้ protocol เดิมจาก snapshot ต่อไป และหน้าเว็บแสดงข้อความของมันได้ไม่ว่ารูปแบบไหน
 
 ### Harness protocol (worker)
 

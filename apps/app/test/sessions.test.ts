@@ -236,14 +236,15 @@ describe('a turn', () => {
     const assistant = { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'Hi' }] } };
     await play(ids.sessionId, INIT, { type: 'stream_event', event: delta }, assistant, SUCCESS);
 
-    expect(stored(ids.sessionId).map((e) => [e.seq, e.type])).toEqual([[1, 'harness.message'], [2, 'system'], [3, 'assistant'], [4, 'result']]);
+    // Its text is the result of the round, once the turn is over (DESIGN.md "ผลของงาน").
+    expect(stored(ids.sessionId).map((e) => [e.seq, e.type])).toEqual([[1, 'harness.message'], [2, 'system'], [3, 'assistant'], [4, 'result'], [5, 'harness.result']]);
     expect(sent.filter((e) => e.type === 'session.delta')).toEqual([{ type: 'session.delta', sessionId: ids.sessionId, delta }]);
     expect(sent).toContainEqual({ type: 'session.event', sessionId: ids.sessionId, seq: 3, eventType: 'assistant', payload: assistant });
     expect(row(ids.sessionId)).toMatchObject({ status: 'idle', sdkSessionId: 'sdk-1' });
     expect(taskStatus(ids.taskId)).toBe('idle');
 
     const page = await get<{ events: { seq: number }[]; hasMore: boolean }>(`/sessions/${ids.sessionId}/events?after=2`);
-    expect(page.events.map((e) => e.seq)).toEqual([3, 4]);
+    expect(page.events.map((e) => e.seq)).toEqual([3, 4, 5]);
     expect(page.hasMore).toBe(false);
   });
 

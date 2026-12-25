@@ -72,6 +72,11 @@ export class Turns {
     return this.#inTurn.has(sessionId);
   }
 
+  /** The runner has said who is in a turn, since it last connected. */
+  get isReady(): boolean {
+    return this.#ready;
+  }
+
   /** The runner has connected. Nothing begins until `ready`. */
   connected(): void {
     this.#ready = false;
