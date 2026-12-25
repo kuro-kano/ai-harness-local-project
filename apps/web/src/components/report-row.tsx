@@ -60,28 +60,37 @@ export const WorkerBlockRow = memo(function WorkerBlockRow({ block, at }: { bloc
         <span className="ml-auto flex-none pl-3">{report ? REPORT_STATUS_TEXT[report.status] : 'คำถาม'}</span>
         <ChevronRight aria-hidden="true" className={cn('size-4 flex-none transition group-hover:text-ink group-focus-visible:text-ink', open && 'rotate-90')} />
       </button>
-      {open ? (
-        <div id={id} className="flex flex-col gap-2 py-2 pl-[29px]">
-          {report?.byHarness ? <p className="m-0 text-small text-muted">app เขียน report นี้แทน {block.key} เพราะ {block.key} ไม่ได้ส่งเอง</p> : null}
-          <pre tabIndex={0} className="code-block max-h-80 overflow-y-auto [overflow-wrap:anywhere] whitespace-pre-wrap">
-            {text || '(ว่าง)'}
-          </pre>
-          {report ? <Items title="ไฟล์" items={report.artifacts} code /> : null}
-          {report ? <Items title="ปัญหาที่ยังค้าง" items={report.openIssues} /> : null}
-          <p className="m-0 flex flex-wrap items-center gap-x-3 text-small text-muted tabular-nums">
-            {worker ? <span>{`${block.key} ใช้ไป ${formatUsd(worker.costUsd)}`}</span> : null}
-            <span>{`${report ? 'ส่ง report' : 'ถาม'} ${formatTime(at)}`}</span>
-            {worker && sessions ? (
-              <button type="button" onClick={() => sessions.open(worker.id)} className="min-h-9 cursor-pointer border-0 bg-transparent p-0 text-accent underline">
-                เปิด session ของ {block.key}
-              </button>
-            ) : null}
-          </p>
-        </div>
-      ) : null}
+      {open ? <ReportDetails id={id} block={block} at={at} /> : null}
     </li>
   );
 });
+
+/** A report or a question as it is, below its row: also the rows of a result (components/result.tsx). */
+export function ReportDetails({ id, block, at, className }: { id: string; block: WorkerBlock; at: number; className?: string }) {
+  const sessions = useContext(TaskSessionsContext);
+  const worker = sessions?.byKey.get(block.key);
+  const report = block.tag === QUESTION_TAG ? null : { status: block.status, ...reportParts(block.content) };
+  const text = report ? report.summary : block.content.trim();
+  return (
+    <div id={id} className={cn('flex flex-col gap-2 py-2 pl-[29px]', className)}>
+      {report?.byHarness ? <p className="m-0 text-small text-muted">app เขียน report นี้แทน {block.key} เพราะ {block.key} ไม่ได้ส่งเอง</p> : null}
+      <pre tabIndex={0} className="code-block max-h-80 overflow-y-auto [overflow-wrap:anywhere] whitespace-pre-wrap">
+        {text || '(ว่าง)'}
+      </pre>
+      {report ? <Items title="ไฟล์" items={report.artifacts} code /> : null}
+      {report ? <Items title="ปัญหาที่ยังค้าง" items={report.openIssues} /> : null}
+      <p className="m-0 flex flex-wrap items-center gap-x-3 text-small text-muted tabular-nums">
+        {worker ? <span>{`${block.key} ใช้ไป ${formatUsd(worker.costUsd)}`}</span> : null}
+        <span>{`${report ? 'ส่ง report' : 'ถาม'} ${formatTime(at)}`}</span>
+        {worker && sessions ? (
+          <button type="button" onClick={() => sessions.open(worker.id)} className="min-h-9 cursor-pointer border-0 bg-transparent p-0 text-accent underline">
+            เปิด session ของ {block.key}
+          </button>
+        ) : null}
+      </p>
+    </div>
+  );
+}
 
 function Items({ title, items, code = false }: { title: string; items: readonly string[]; code?: boolean }): ReactNode {
   if (items.length === 0) return null;

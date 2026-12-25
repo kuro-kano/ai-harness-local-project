@@ -37,6 +37,24 @@ const components: Components = {
   ),
 };
 
+/** What one line of an agent's text may hold where only text can stand. Lists, headings and links lose their marks and keep their words. */
+const INLINE = ['p', 'strong', 'em', 'del', 'code', 'br'];
+const inline: Components = { p: ({ children }) => <>{children}</>, a: components.a };
+
+/**
+ * One line from an agent inside something else: a headline (`links`), or a button, which cannot hold a
+ * link. Bold, italics and inline code stay.
+ */
+export const InlineMarkdown = memo(function InlineMarkdown({ text, links = false }: { text: string; links?: boolean }) {
+  return (
+    <span className="markdown-inline">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} allowedElements={links ? [...INLINE, 'a'] : INLINE} unwrapDisallowed components={inline}>
+        {text}
+      </ReactMarkdown>
+    </span>
+  );
+});
+
 /** Text from an agent. HTML in it is shown as text, not rendered. */
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   const sessionId = useContext(SavedOutputsContext)?.sessionId;

@@ -147,6 +147,140 @@ describe('live transcript', () => {
     });
   });
 
+  describe('the result of a round', () => {
+    const ask = (seq: number, text: string, beginsRound?: boolean) => event(seq, 'harness.message', { text, origin: 'user', ...(beginsRound === undefined ? {} : { beginsRound }) });
+    const report = (seq: number, key: string, status: string, summary: string) =>
+      event(seq, 'harness.message', { text: `<worker_report key="${key}" status="${status}">\n${summary}\n\nArtifacts:\n- src/${key}.ts\n</worker_report>`, origin: 'worker', from: [{ type: 'report', key, status }] });
+    const recorded = (seq: number, of: number) => event(seq, 'harness.result', { seq: of });
+    const final = '# แก้ login แล้ว\n\n- **w1 coder**: แก้ `auth.ts` แล้ว\n- w2: ตรวจแล้ว ไม่มีปัญหา\n\nเหลือ deploy อย่างเดียว';
+    const work = [ask(1, 'Fix the login', true), said(2, 'ให้ w1 แก้ และ w2 ตรวจ'), report(3, 'w1', 'done', 'Fixed the login.'), said(4, 'w1 เสร็จแล้ว รอ w2'), report(5, 'w2', 'partial', 'Reviewed most of it.'), said(6, final)];
+    const workers = [session({ id: 's-w1', role: 'worker', key: 'w1', agent: 'coder', parentId: 's1', status: 'idle' }), session({ id: 's-w2', role: 'worker', key: 'w2', agent: 'reviewer', parentId: 's1', status: 'idle' })];
+    const detail = () => ({ ...taskDetail({ status: 'idle' }), sessions: [session({ status: 'idle' }), ...workers] });
+    const open = (stored: SessionEventDto[]) => openTask(stored, { 'GET /tasks/t1': detail });
+    const rowsOf = (result: ReturnType<typeof within>) => within(result.getByRole('list', { name: 'worker ที่ส่ง report ในรอบนี้' })).getAllByRole('button');
+
+    it('ends as in the sketch: the work in one row, the headline, a row for each worker with the line of main, and the rest', async () => {
+      const { transcript, user } = await open([...work, recorded(7, 6)]);
+      const result = within(await transcript.findByRole('article', { name: 'ผลของงาน' }));
+      expect(result.getByRole('heading', { level: 2 })).toHaveTextContent('แก้ login แล้ว');
+      const rows = rowsOf(result);
+      expect(rows.map((row) => row.textContent)).toEqual(['w1 coder แก้ auth.ts แล้ว เสร็จแล้ว', 'w2 reviewer ตรวจแล้ว ไม่มีปัญหา เสร็จบางส่วน']);
+      expect(within(rows[0]!).getByText('auth.ts').tagName).toBe('CODE');
+      expect(rows.map((row) => row.querySelector('[data-lamp]')?.getAttribute('data-lamp') ?? null)).toEqual([null, 'hold']);
+      expect(result.getByText('เหลือ deploy อย่างเดียว')).toBeInTheDocument();
+      // Each line once, and nothing of the work but my message.
+      expect(transcript.getAllByText(/ไม่มีปัญหา/u)).toHaveLength(1);
+      expect(transcript.getByText('Fix the login')).toBeInTheDocument();
+      expect(transcript.queryByText('w1 เสร็จแล้ว รอ w2')).not.toBeInTheDocument();
+      expect(document.body.textContent).not.toMatch(/<\/?worker_|# แก้/u);
+
+      // A row opens the latest report of its worker, as the rows of the work do.
+      await user.click(rows[0]!);
+      const opened = within(document.getElementById(rows[0]!.getAttribute('aria-controls')!)!);
+      expect(opened.getByText('Fixed the login.').tagName).toBe('PRE');
+      expect(opened.getByText('src/w1.ts')).toBeInTheDocument();
+
+      const fold = transcript.getByRole('button', { name: 'ระหว่างทาง w1 coder, w2 reviewer' });
+      expect(fold).toHaveAttribute('aria-expanded', 'false');
+      await user.click(fold);
+      expect(transcript.getByText('w1 เสร็จแล้ว รอ w2')).toBeInTheDocument();
+      expect(transcript.getByRole('list', { name: 'report จาก w2' })).toBeInTheDocument();
+
+      await user.click(opened.getByRole('button', { name: 'เปิด session ของ w1' }));
+      expect(useUi.getState().selectedSession.t1).toBe('s-w1');
+    });
+
+    it('loses no text of a final message without the form, and its rows show the status', async () => {
+      const plain = 'เสร็จแล้วครับ\n\n- w1 แก้ไฟล์\n- w2: ดู https://example.com/r';
+      const { transcript } = await open([...work.slice(0, 5), said(6, plain), recorded(7, 6)]);
+      const result = within(await transcript.findByRole('article', { name: 'ผลของงาน' }));
+      expect(result.queryByRole('heading')).not.toBeInTheDocument();
+      expect(rowsOf(result).map((row) => row.textContent)).toEqual(['w1 coder เสร็จแล้ว', 'w2 reviewer เสร็จบางส่วน']);
+      for (const text of ['เสร็จแล้วครับ', 'w1 แก้ไฟล์']) expect(result.getByText(text)).toBeInTheDocument();
+      expect(result.getByRole('link', { name: 'https://example.com/r' })).toBeInTheDocument();
+    });
+
+    it('of a round without workers has the fold and the headline, but no rows of workers', async () => {
+      const { transcript } = await open([ask(1, 'What is in the README?', true), event(2, 'assistant', assistant('m2', toolBlock('a', 'Read', { file_path: '/w/README.md' }))), event(3, 'user', toolResult('a', 'text')), said(4, '## README มี 3 ส่วน\n\nติดตั้ง ใช้งาน และ license'), recorded(5, 4)]);
+      const result = within(await transcript.findByRole('article', { name: 'ผลของงาน' }));
+      expect(result.getByRole('heading', { level: 2 })).toHaveTextContent('README มี 3 ส่วน');
+      expect(result.queryByRole('list')).not.toBeInTheDocument();
+      expect(transcript.getByRole('button', { name: 'ระหว่างทาง 1 ขั้นตอน' })).toBeInTheDocument();
+    });
+
+    it('keeps a message that I sent during the work in its place, and folds each stretch around it', async () => {
+      const { transcript } = await open([ask(1, 'Fix the login', true), said(2, 'ให้ w1 แก้'), report(3, 'w1', 'done', 'Fixed.'), ask(4, 'ทำ README ด้วย', false), report(5, 'w2', 'done', 'Reviewed.'), said(6, final), recorded(7, 6)]);
+      const first = await transcript.findByRole('button', { name: 'ระหว่างทาง w1 coder' });
+      const second = transcript.getByRole('button', { name: 'ระหว่างทาง w2 reviewer' });
+      const mine = transcript.getByText('ทำ README ด้วย');
+      expect(first.compareDocumentPosition(mine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(mine.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(rowsOf(within(transcript.getByRole('article', { name: 'ผลของงาน' })))).toHaveLength(2);
+    });
+
+    it('of an old task is the last text of each round that another follows', async () => {
+      const { transcript } = await open([ask(1, 'Fix it'), said(2, 'Asking w1'), report(3, 'w1', 'done', 'Fixed.'), said(4, 'Done: w1 fixed it'), ask(5, 'Thanks'), said(6, 'You are welcome')]);
+      const result = within(await transcript.findByRole('article', { name: 'ผลของงาน' }));
+      expect(result.getByText('Done: w1 fixed it')).toBeInTheDocument();
+      expect(rowsOf(result).map((row) => row.textContent)).toEqual(['w1 coder เสร็จแล้ว']);
+      expect(transcript.getByRole('button', { name: 'ระหว่างทาง w1 coder' })).toBeInTheDocument();
+      // The last round may still be at work.
+      expect(transcript.getAllByRole('article')).toHaveLength(1);
+      expect(transcript.getByText('You are welcome')).toBeInTheDocument();
+    });
+
+    it('that comes while I have scrolled up folds the work only once I am back at the bottom', async () => {
+      const page = document.documentElement;
+      let top = 0;
+      Object.defineProperty(page, 'scrollHeight', { configurable: true, value: 3000 });
+      Object.defineProperty(page, 'clientHeight', { configurable: true, value: 800 });
+      Object.defineProperty(page, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = v) });
+      try {
+        const { transcript } = await open(work);
+        await transcript.findByText('w1 เสร็จแล้ว รอ w2');
+        FakeSocket.last.connect();
+        top = 0;
+        fireEvent.scroll(window);
+        FakeSocket.last.event(recorded(7, 6));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(transcript.getByText('w1 เสร็จแล้ว รอ w2')).toBeInTheDocument();
+        expect(transcript.queryByRole('article')).not.toBeInTheDocument();
+        top = 2200;
+        fireEvent.scroll(window);
+        expect(await transcript.findByRole('article', { name: 'ผลของงาน' })).toBeInTheDocument();
+        expect(transcript.queryByText('w1 เสร็จแล้ว รอ w2')).not.toBeInTheDocument();
+      } finally {
+        for (const key of ['scrollHeight', 'clientHeight', 'scrollTop']) Reflect.deleteProperty(page, key);
+      }
+    });
+
+    it('that comes while a row of the round is open folds the work once it is closed', async () => {
+      const { transcript, user } = await open(work);
+      const row = await transcript.findByRole('button', { name: /^w1coder/u });
+      FakeSocket.last.connect();
+      await user.click(row);
+      FakeSocket.last.event(recorded(7, 6));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(transcript.queryByRole('article')).not.toBeInTheDocument();
+      await user.click(row);
+      expect(await transcript.findByRole('article', { name: 'ผลของงาน' })).toBeInTheDocument();
+    });
+
+    it('is an ordinary message again after a late report, until main answers it', async () => {
+      const { transcript } = await open([...work, recorded(7, 6)]);
+      await transcript.findByRole('article', { name: 'ผลของงาน' });
+      FakeSocket.last.connect();
+      FakeSocket.last.event(report(8, 'w2', 'done', 'Reviewed all of it.'));
+      expect(await transcript.findByText('w1 เสร็จแล้ว รอ w2')).toBeInTheDocument();
+      expect(transcript.queryByRole('article')).not.toBeInTheDocument();
+      FakeSocket.last.event(said(9, '# w2 ตรวจครบแล้ว'));
+      FakeSocket.last.event(recorded(10, 9));
+      const result = within(await transcript.findByRole('article', { name: 'ผลของงาน' }));
+      expect(result.getByRole('heading', { level: 2 })).toHaveTextContent('w2 ตรวจครบแล้ว');
+      expect(rowsOf(result).map((r) => r.textContent)).toEqual(['w1 coder เสร็จแล้ว', 'w2 reviewer เสร็จแล้ว']);
+    });
+  });
+
   it('shows under a message which restored files the session was told of, and the list on demand', async () => {
     const files = [{ path: 'src/a.ts', change: 'brought_back' }, { path: 'src/b.ts', change: 'changed_back' }, { path: 'src/new.ts', change: 'deleted' }];
     const { transcript, user } = await openTask([

@@ -1,4 +1,4 @@
-import { HARNESS_EVENT, HarnessAutoAcceptEvent, HarnessMessageEvent, HarnessNotRunEvent, HarnessSnapshotFailedEvent, SessionError, SessionLimit } from '@harness/shared';
+import { HARNESS_EVENT, HarnessAutoAcceptEvent, HarnessMessageEvent, HarnessNotRunEvent, HarnessResultEvent, HarnessSnapshotFailedEvent, SessionError, SessionLimit } from '@harness/shared';
 import type { SessionEventDto } from '@harness/shared';
 
 /**
@@ -7,6 +7,7 @@ import type { SessionEventDto } from '@harness/shared';
  * and live updates are in stores/transcripts.ts.
  */
 
+/** `key` starts with the seq of its event (lib/rounds.ts reads it from there). */
 type Base = { key: string; at: number };
 export type ToolItem = Base & {
   kind: 'tool';
@@ -43,9 +44,11 @@ export type Transcript = {
   retry: { attempt: number; max: number } | null;
   /** The first item of the turn that runs, or that comes next. A message sent during a turn does not start one. */
   turnFrom: number;
+  /** Of main: which of its texts app took for the result of a round, oldest first (DESIGN.md "ผลของงาน"). */
+  results: HarnessResultEvent[];
 };
 
-export const EMPTY_TRANSCRIPT: Transcript = { lastSeq: 0, items: [], partial: null, info: null, retry: null, turnFrom: 0 };
+export const EMPTY_TRANSCRIPT: Transcript = { lastSeq: 0, items: [], partial: null, info: null, retry: null, turnFrom: 0, results: [] };
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -95,6 +98,11 @@ function addEvent(t: Transcript, { seq, type, payload, createdAt: at }: SessionE
     case HARNESS_EVENT.snapshotFailed: {
       const failure = HarnessSnapshotFailedEvent.safeParse(payload).data;
       if (failure) t.items.push({ kind: 'snapshot-failed', key, at, ...failure });
+      return;
+    }
+    case HARNESS_EVENT.result: {
+      const result = HarnessResultEvent.safeParse(payload).data;
+      if (result) t.results = [...t.results, result];
       return;
     }
     case HARNESS_EVENT.notRun: {

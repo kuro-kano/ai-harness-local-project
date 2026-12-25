@@ -101,9 +101,11 @@
   --font-condensed: 'IBM Plex Sans Condensed', 'IBM Plex Sans Thai', sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
 
-  /* 32 task title, 18 card head, 16 body, 14 UI, 13 secondary (DESIGN.md) */
+  /* 32 task title, 22 headline of a result, 18 card head, 16 body, 14 UI, 13 secondary (DESIGN.md) */
   --text-title: 32px;
   --text-title--line-height: 1.15;
+  --text-headline: 22px;
+  --text-headline--line-height: 1.4;
   --text-card: 18px;
   --text-body: 16px;
   --text-ui: 14px;
@@ -252,7 +254,7 @@
     border-left: 2px solid var(--line-strong);
     color: var(--muted);
   }
-  .markdown :not(pre) > code {
+  :is(.markdown, .markdown-inline) :not(pre) > code {
     padding: 1px 5px;
     border-radius: 4px;
     background: var(--code);

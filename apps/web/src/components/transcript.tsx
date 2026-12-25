@@ -1,22 +1,25 @@
-import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef } from 'react';
-import type { ReactNode } from 'react';
+import { Fragment, memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { splitWorkerMail } from '@harness/shared';
 import type { HarnessMessageEvent, RestoreNotice, SessionDto, WorkerMailPart } from '@harness/shared';
 import { currentActivity } from '@/lib/activity.ts';
 import { SESSION_ERROR_TEXT } from '@/lib/error-text.ts';
 import { formatReset, formatTime } from '@/lib/format.ts';
 import { fromMainText, fromWorkersText, harnessText, planPromptText } from '@/lib/message-text.ts';
+import { foldRound, roundsOf } from '@/lib/rounds.ts';
+import type { Round } from '@/lib/rounds.ts';
 import { SavedOutputsContext, savedSizes } from '@/lib/saved-output.ts';
 import type { SavedOutputs } from '@/lib/saved-output.ts';
 import { isShownAsTodo } from '@/lib/todos.ts';
 import { toolLabel } from '@/lib/tools.ts';
-import type { PartialBlock, ToolItem, TranscriptItem } from '@/lib/transcript.ts';
+import type { PartialBlock, ToolItem, Transcript, TranscriptItem } from '@/lib/transcript.ts';
 import { transcripts } from '@/stores/transcripts.ts';
 import type { OpenTranscript } from '@/stores/transcripts.ts';
 import { EmptyState } from './empty-state.tsx';
 import { Lamp } from './lamp.tsx';
 import { Markdown } from './markdown.tsx';
 import { WorkerBlockRow } from './report-row.tsx';
+import { FoldRow, ResultView } from './result.tsx';
 import { ThinkingRow } from './thinking-row.tsx';
 import { ToolRow } from './tool-row.tsx';
 import { Button } from './ui/button.tsx';
@@ -45,10 +48,26 @@ export function toRows(items: readonly TranscriptItem[]): Row[] {
 export function TranscriptView({ open, session, name, waitingCalls }: { open: OpenTranscript; session: SessionDto; name: string; waitingCalls: ReadonlySet<string> }) {
   const { transcript, loading, error } = open;
   const working = session.status === 'running' || session.status === 'waiting';
-  useStickToBottom(transcript);
+  const atBottom = useStickToBottom(transcript);
   // As text, so that the rows are not drawn again for every event that names no new file.
   const sizes = useMemo(() => JSON.stringify(savedSizes(transcript.items, session.id)), [transcript.items, session.id]);
   const saved = useMemo((): SavedOutputs => ({ sessionId: session.id, sizes: JSON.parse(sizes) as SavedOutputs['sizes'] }), [session.id, sizes]);
+  const render = (items: readonly TranscriptItem[]) =>
+    toRows(items).map((row) =>
+      'steps' in row ? (
+        <ul key={row.key} aria-label="ขั้นตอนที่ทำ" className="m-0 flex list-none flex-col gap-0.5 p-0">
+          {row.steps.map((item) =>
+            item.kind === 'thinking' ? (
+              <ThinkingRow key={item.key} text={item.text} />
+            ) : (
+              <ToolRow key={item.key} item={item} waiting={waitingCalls.has(item.toolUseId)} working={working} cwd={transcript.info?.cwd ?? ''} />
+            ),
+          )}
+        </ul>
+      ) : (
+        <Entry key={row.key} item={row.item} name={name} agent={session.agent} />
+      ),
+    );
 
   return (
     <SavedOutputsContext value={saved}>
@@ -63,20 +82,10 @@ export function TranscriptView({ open, session, name, waitingCalls }: { open: Op
           </div>
         ) : null}
         {!loading && !error && transcript.items.length === 0 ? <EmptyState title="ยังไม่มีข้อความ">ข้อความและ tool call ของ session นี้จะขึ้นที่นี่</EmptyState> : null}
-        {toRows(transcript.items).map((row) =>
-          'steps' in row ? (
-            <ul key={row.key} aria-label="ขั้นตอนที่ทำ" className="m-0 flex list-none flex-col gap-0.5 p-0">
-              {row.steps.map((item) =>
-                item.kind === 'thinking' ? (
-                  <ThinkingRow key={item.key} text={item.text} />
-                ) : (
-                  <ToolRow key={item.key} item={item} waiting={waitingCalls.has(item.toolUseId)} working={working} cwd={transcript.info?.cwd ?? ''} />
-                ),
-              )}
-            </ul>
-          ) : (
-            <Entry key={row.key} item={row.item} name={name} agent={session.agent} />
-          ),
+        {session.role === 'main' ? (
+          <Rounds transcript={transcript} loading={loading} atBottom={atBottom} sessionId={session.id} name={name} render={render} />
+        ) : (
+          render(transcript.items)
         )}
         {transcript.partial?.blocks.map((block) => <Writing key={`${transcript.partial!.messageId}.${block.index}`} block={block} name={name} />)}
         {session.status === 'running' ? (
@@ -92,6 +101,91 @@ export function TranscriptView({ open, session, name, waitingCalls }: { open: Op
       </section>
     </SavedOutputsContext>
   );
+}
+
+type Render = (items: readonly TranscriptItem[]) => ReactNode;
+
+/**
+ * Main's transcript in rounds (DESIGN.md "ผลของงาน"). A round with a result is folded: the user's messages,
+ * a row for each stretch between them, and the result.
+ */
+function Rounds({ transcript: { items, results }, loading, atBottom, sessionId, name, render }: { transcript: Transcript; loading: boolean; atBottom: RefObject<boolean>; sessionId: string; name: string; render: Render }) {
+  const { before, rounds } = useMemo(() => roundsOf(items, results), [items, results]);
+  const folds = useFolds(
+    rounds.flatMap((round) => (round.result === null ? [] : [{ round: round.key, text: items[round.result]!.key }])),
+    loading,
+    atBottom,
+  );
+  return (
+    <>
+      {render(items.slice(0, before))}
+      {rounds.map((round) => (
+        // `contents`: the rows stay items of the transcript's column; the element only marks where the round is.
+        <div key={`${sessionId}:${round.key}`} data-round={round.key} className="contents">
+          {round.result !== null && folds.has(items[round.result]!.key) ? <Folded items={items} round={round} name={name} render={render} /> : render(items.slice(round.from, round.to))}
+        </div>
+      ))}
+    </>
+  );
+}
+
+function Folded({ items, round, name, render }: { items: readonly TranscriptItem[]; round: Round; name: string; render: Render }) {
+  const { start, parts, result, reports } = useMemo(() => foldRound(items, round), [items, round]);
+  return (
+    <>
+      {render([start])}
+      {parts.map((part) =>
+        part.kind === 'message' ? (
+          <Fragment key={part.item.key}>{render([part.item])}</Fragment>
+        ) : (
+          <FoldRow key={part.key} stretch={part}>
+            {render(part.items)}
+          </FoldRow>
+        ),
+      )}
+      <ResultView item={result} name={name} reports={reports} />
+    </>
+  );
+}
+
+/**
+ * The results that fold their round, by the key of their text. Those that are there when the transcript
+ * opens, or come while it loads, fold at once. One that comes while the user reads in its round, scrolled up
+ * or with a row open in it, folds only once they are back at the bottom with its rows closed: text must not
+ * move away while they read.
+ */
+function useFolds(results: readonly { round: string; text: string }[], loading: boolean, atBottom: RefObject<boolean>): ReadonlySet<string> {
+  const [folds, setFolds] = useState<ReadonlySet<string>>(() => new Set(results.map((r) => r.text)));
+  const waiting = results
+    .filter((r) => !folds.has(r.text))
+    .map((r) => `${r.round}>${r.text}`)
+    .join(' ');
+  useLayoutEffect(() => {
+    if (!waiting) return;
+    const pending = waiting.split(' ').map((pair) => pair.split('>') as [string, string]);
+    const reading = (round: string) => !atBottom.current || document.querySelector(`[data-round="${round}"] :is([aria-expanded="true"], details[open])`) !== null;
+    const fold = () => {
+      const now = pending.flatMap(([round, text]) => (loading || !reading(round) ? [text] : []));
+      if (now.length > 0) setFolds((old) => new Set([...old, ...now]));
+    };
+    fold();
+    // Once the page has taken the scroll or the click.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const later = () => {
+      clearTimeout(timer);
+      timer = setTimeout(fold, 0);
+    };
+    window.addEventListener('scroll', later, { passive: true });
+    document.addEventListener('click', later);
+    document.addEventListener('toggle', later, true);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('scroll', later);
+      document.removeEventListener('click', later);
+      document.removeEventListener('toggle', later, true);
+    };
+  }, [waiting, loading, atBottom]);
+  return folds;
 }
 
 function Said({ who, at, children }: { who: string; at?: number; children: ReactNode }) {
@@ -237,8 +331,8 @@ function Writing({ block, name }: { block: PartialBlock; name: string }) {
   return null;
 }
 
-/** Follows new text as long as the user has not scrolled up. */
-function useStickToBottom(content: unknown): void {
+/** Follows new text as long as the user has not scrolled up. Says whether they are at the bottom. */
+function useStickToBottom(content: unknown): RefObject<boolean> {
   const atBottom = useRef(true);
   useLayoutEffect(() => {
     const onScroll = () => {
@@ -251,4 +345,5 @@ function useStickToBottom(content: unknown): void {
   useLayoutEffect(() => {
     if (atBottom.current) document.documentElement.scrollTop = document.documentElement.scrollHeight;
   }, [content]);
+  return atBottom;
 }
