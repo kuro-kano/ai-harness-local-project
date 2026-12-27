@@ -374,6 +374,21 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 - key ในแผนใส่ `agent` ไม่ได้ tool ปฏิเสธ main จึงเอา agent อื่นมาสวมแถวที่ user เปิดอนุมัติอัตโนมัติไว้ไม่ได้
 - worker ที่แผนตั้งเป็น "รอฉันกด" (`run: manual`) ใช้การ์ดเดียวกัน: การ์ดขึ้นเมื่อ main เรียก worker นั้น และ worker เริ่มหลัง user อนุมัติ ไม่มี endpoint เพิ่ม
 
+**Plan delta card** (ตัดสินใจ 2026-12-27 ทำใน P3 step 7 ส่วนข้อที่ใหม่หลัง step 6a มาจากผลของงาน):
+
+1. **ปฏิเสธทันที หรือถาม user**: `spawn_worker` ที่เริ่ม worker ไม่ได้แม้ user อนุมัติ ถูกปฏิเสธทันทีพร้อมเหตุผลและไม่มีการ์ด ใน plan mode ก็เช่นกัน: ไม่มี agent, ไม่รู้จัก agent, agent ที่เป็น worker ไม่ได้, key ผิดแบบ และ worker นอกแผนที่ไม่มี brief ส่วนการเกิน `workers.max_per_plan` หรือเกิน budget cap ของ task เป็นเรื่องที่ user ตัดสิน: การ์ดขึ้นพร้อมคำเตือนและ user ยังอนุมัติได้ cap เองยังหยุด session เหมือนที่ทำอยู่
+2. **สิ่งที่อ่านคือสิ่งที่เริ่ม**: การ์ดแสดง key, agent, model, effort, budget และ brief ทั้งหมด brief เป็นข้อความธรรมดา ไม่ render เป็น Markdown เพราะ Markdown ซ่อน comment และปลายทางของลิงก์ ระหว่างที่การ์ดรอ `spawn_worker` ของ key เดียวกันอีกครั้งไม่เปลี่ยนการ์ดและไม่เปิดใบที่สอง: main ได้ `pending_approval` อีกครั้ง และ `list_workers` บอกว่า worker นั้นรออนุมัติ
+3. **อนุมัติอัตโนมัติเริ่มเป็นปิดบนการ์ด** และมีแค่ user ที่เปิดได้ `spawn_worker` ไม่มี field สำหรับมัน อนุมัติอัตโนมัติของ main ไม่ตอบการ์ดนี้ และ main ตั้ง agent อื่นให้ worker ที่ user อนุมัติแล้วไม่ได้
+4. **worker "รอฉันกด"** ได้การ์ดเดียวกันเป็นปุ่มเริ่ม การ์ดบอกว่า worker อยู่ในแผน แสดง brief ที่มันจะได้ (รวมเมื่อ main ปรับ brief) และสวิตช์อนุมัติอัตโนมัติตามที่ user ตั้งไว้ใน Plan card และบอกชื่อ worker ที่มันยังรอ การกดก่อนเวลาแค่ใส่ worker เข้าคิว: `depends_on`, concurrency และ write lock ยังมีผล protocol ของ main บอกว่า worker แบบนี้ก็เริ่มด้วย `spawn_worker` ไม่อย่างนั้น main รอ user ขณะที่ user รอการ์ด
+5. **Plan mode: การ์ดเดียว ไม่ใช่สองใบหรือไม่มีเลย** เมื่อ app ตอบ `permission.request` ของ runner เองเพราะการ์ดนี้จะตามมา call นั้นจบได้แค่ที่การ์ดหรือที่การปฏิเสธ ไม่จบที่ worker ที่เริ่มแล้ว แม้แผนเปลี่ยนระหว่างนั้น การ์ดของ plan mode ที่ยังมีอยู่ (worker ในแผนที่ "เริ่มเอง" และ `message_worker`) ได้ป้ายภาษาไทยแทน "ขอใช้ mcp__harness__..."
+6. **ไม่มี tool call รออยู่หลังการ์ดนี้** การเสีย session จึงไม่ยกเลิกมัน: การ์ดรอด reload, restart ของ app หรือ runner และ main ที่ถูกปิดเพราะว่างนาน แล้วคำตอบของ user resume main ระหว่างที่การ์ดรอ task นับว่ารอ user (ไฟน้ำเงิน) ไม่ใช่ว่าง การหยุดหรือปิด task ถอนการ์ด การตอบสองครั้งหรือจากสอง tab เริ่ม worker ได้อย่างมากหนึ่งตัว
+7. **กันกดซ้ำ 500 ms** (ดู "คลิกที่นับเป็นสอง") ครอบการ์ดนี้ทั้งสองทาง: คลิกบนการ์ดใบหนึ่งไม่ไปโดนการ์ดใบถัดไปที่มาแทนที่ ไม่ว่าใบไหนเป็นการ์ดนี้ focus ไม่ย้ายไปที่ปุ่มของมันเอง
+8. **คำตอบของ user ถึง main ด้วยเสียงของ app** ไม่มี `isSynthetic` ตามที่ตัดสินไว้ (ดู "report ไม่ใช่คำพูดของ user") การปฏิเสธมีเหตุผลของ user ถ้าให้ไว้ และบอก main ว่าอย่าของานเดิมอีกจนกว่า user จะขอ worker ที่อนุมัติไม่เปลี่ยน system prompt ของ main แม้ตอน resume prefix ของ cache จึงอยู่ต่อ transcript ของ main แสดงคำตอบเป็นบรรทัดเดียวภาษาไทยแบบข้อความอื่นของ app ไม่ใช่ข้อความภาษาอังกฤษที่ main ได้
+9. **การ์ดกับผลของงาน** (จาก step 6a): การ์ดเป็น approval ที่รออยู่ของ task (ตาราง `approvals`) `approvals.pendingForTask` จึงนับมัน และ task ไม่หยุดนิ่ง: ไม่มีอะไรเป็นผลระหว่างที่รอ การสร้าง การตอบ และการถอนการ์ดเรียก `Rounds.check` (`decide()` เรียกอยู่แล้วสำหรับการ์ดที่ตอบ) คำตอบของ user ไม่มี `beginsRound` และไม่เริ่มรอบ worker มี `key` ใน `SessionDto` เพราะแถวของ report, แถวพับ และแถวของผลหา worker ด้วย key ในบรรดา session ของ task บรรทัดของ protocol ของ main ที่ step นี้แก้อยู่ข้างสองบรรทัดท้ายของ step 6a ซึ่งอยู่ตามเดิม
+10. **ที่ว่างให้ step 8a และ 8b**: ใน step นี้การ์ดแค่แสดง model และ effort step 8a ใส่ picker ตรงนั้น ชื่อของ model แสดงผ่าน function เดียวที่อ่านรายการจาก `models.yaml` และใช้ ID ดิบเมื่อไม่มีในรายการ และไม่มี model ID ใหม่ในโค้ด (วันนี้อยู่ใน `settings.ts`, `limit-refresh.ts`, `MODEL_LABELS` ใน `format.ts` ของ web, `agents.tsx`, template ของ agent และ `planner.md`) ตารางหรือ column ใหม่ทุกอันที่ชี้ไปที่ `tasks`, `sessions` หรือ `workspaces` มี `ON DELETE` ที่เขียนไว้ชัด และไม่เก็บอะไรใหม่บนดิสก์นอก `snapshots/<workspace>` และ `planner-<task id>`
+
+Done when: ใน task ที่ข้าม Planner main ขอ worker การ์ดใบเดียวแสดงทุกอย่างที่จะเริ่ม และการอนุมัติเริ่มสิ่งนั้นตรงตัว report ของมันถึง main และได้แถวในผล; การปฏิเสธพร้อมเหตุผลถึง main และ main ทำต่อโดยไม่ขอ worker เดิมอีก; worker "รอฉันกด" เริ่มจากการ์ดของมันเท่านั้น และที่กดก่อนเวลายังรอ `depends_on`; ระหว่างที่การ์ดรอ ไฟเป็นน้ำเงินและไม่มีอะไรเป็นผล รวมหลัง reload และหลัง restart ของ app หรือ runner; double click หรือ tab ที่สองเริ่ม worker ได้ตัวเดียว
+
 **report `blocked` พัก worker ที่รอมันอยู่** (ตัดสินใจ 2026-12-14 และ 2026-12-20 ทำแล้วใน P3): มีแค่ `blocked` ที่ทำให้ worker ที่มีตัวนั้นใน `depends_on` ไม่เริ่ม `done` และ `partial` ทำให้เริ่ม นับ report ล่าสุดของแต่ละตัว
 
 - **main ต้องรู้ทุกครั้งที่มี worker ถูกพัก** app บอกด้วยเสียงของตัวเองว่าตัวไหนรอตัวไหนที่ `blocked` และไปต่อได้สองทาง: เรียก `spawn_worker(key)` ของตัวที่ถูกพักอีกครั้งเพื่อเริ่มเลย (ใช้ `brief` ของ call นั้นแทนอันเดิมถ้ามี) หรือให้ตัวที่ `blocked` ลองใหม่ด้วย `message_worker`
@@ -486,7 +501,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 **รอบ (round)**
 
 - ข้อความแรกถึง main เริ่มรอบแรก รวมเมื่อเป็น prompt ของแผนที่อนุมัติ ซึ่ง app ส่งเอง หลังจากนั้นข้อความของ user ถึง main เริ่มรอบใหม่เมื่องาน**หยุดนิ่ง** (ข้างล่าง) ถ้าส่งระหว่างที่งานยังเดินอยู่ ข้อความนั้นเป็นของรอบที่รันอยู่ `harness.message` ของ user และของแผนใน transcript ของ main มี `beginsRound` (true หรือ false) ข้อความถึง worker ไม่มี
-- ข้อความที่ app ส่งถึง main เอง (Resume, เพิ่ม budget, limit reset, worker ที่ถูกพัก) ไม่เริ่มรอบ รอบที่ถูกหยุดหรือชน limit จึงไปต่อหลัง Resume และยังได้ผลได้
+- ข้อความที่ app ส่งถึง main เอง (Resume, เพิ่ม budget, limit reset, worker ที่ถูกพัก, คำตอบของ Plan delta card) ไม่เริ่มรอบ รอบที่ถูกหยุดหรือชน limit จึงไปต่อหลัง Resume และยังได้ผลได้
 - รอบหนึ่งมีผลอย่างมากหนึ่งอัน ถ้ามีข้อความใหม่ถึง main ในรอบนั้นหลังผล เช่น report ที่มาทีหลัง ข้อความของ main กลับเป็นข้อความธรรมดา และเมื่องานหยุดนิ่งอีกครั้ง ข้อความล่าสุดของ main เป็นผลแทน ข้อความที่ user พิมพ์ถึง worker เองไม่ทำให้ผลของ main หาย จนกว่าสิ่งที่ worker ส่งกลับจะถึง main
 
 **หยุดนิ่ง (at rest)**: ไม่มีอะไรเดินต่อเอง
@@ -932,6 +947,7 @@ Task view:
 - **การ์ด approval**: หลังตอบการ์ดหนึ่ง (อนุญาต, อนุญาตเสมอ หรือไม่อนุญาต) ปุ่มของการ์ด approval ทุกใบของ session นั้นพัก รวมใบที่มาถึงหลังใบสุดท้ายหายไปแล้ว นับจากตอนกด ไม่ใช่ตอน app ตอบ การ์ดของ session อื่นไม่พัก
 - **ปุ่มที่มาแทนปุ่มหยุด**: ปิดงาน (หลัง หยุดงาน) และ ทำต่อ (หลัง หยุด session นี้ ทั้งในรายละเอียด session และในการ์ด "หยุดอยู่") พักหลังปรากฏ (`FreshButton`) และเป็น disabled เฉพาะเมื่อรอ request ของตัวเอง
 - **สวิตช์อนุมัติอัตโนมัติ** (ดู "อนุมัติอัตโนมัติ")
+- **Plan delta card** (P3 step 7, ดู "Worker, คิว และ write lock"): ทั้งสองทาง คลิกบนการ์ด approval ไม่ไปโดน Plan delta card ที่มาแทนที่ และคลิกบน Plan delta card ไม่ไปโดนการ์ดใบถัดไป focus ไม่ย้ายไปที่ปุ่มของมันเอง
 - **การสลับ version ของแผน**: popover ปิดพร้อมคลิกที่เลือก version คลิกที่สองจึงไปโดนสิ่งที่อยู่ใต้ popover เช่น ยืนยันแผน หรือ ยกเลิก หลังสลับไปหรือกลับ ทั้งแผงของ Planner จึงพัก
 - **focus**: การ์ดใบแรกรับ focus ที่กรอบเมื่อ focus ว่าง ไม่เคยไปที่ปุ่มของการ์ดเอง
 
@@ -1217,7 +1233,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 - ทุก call ไปถึง app เป็น `harness.call` พร้อม `toolUseId` ของ call นั้น ถ้าการเชื่อมต่อหลุดระหว่างรอ runner ส่ง call เดิมซ้ำหลังต่อใหม่ app จึงไม่ทำ call ที่มี `toolUseId` เดิมสองครั้ง: คำตอบของ call ที่เปลี่ยนอะไรเก็บใน `harness_calls` พร้อมสิ่งที่ทำ และใช้ตอบซ้ำได้แม้ app restart ไม่มี timeout เหมือน `permission.request` และเลิกรอเมื่อ turn ถูก interrupt หรือ process จบ
 - input ที่ผิด schema ไม่ถึง app model ได้ error ทันที ส่วน error ภายในของ app ไม่ถึง model (ได้แค่ "The harness could not handle this call.") key ของ worker มีแค่ตัวอักษร ตัวเลข `-` และ `_`
 - app ตรวจซ้ำว่า tool เป็นของ role ของ session นั้น และตอบ error ให้ session ที่ถูกหยุดแล้ว summary ของ report ที่เกิน 300 คำถูกปฏิเสธพร้อมจำนวนคำ และ report ที่เหมือนอันก่อนทุกอย่างไม่ถึง main ซ้ำ
-- **`spawn_worker` ถูกตรวจก่อนขึ้นการ์ด** (ตัดสินใจ 2026-12-20 ทำใน P3 step 7): call ที่ไม่ทำให้อะไรเริ่ม (ไม่มี agent, ไม่รู้จัก agent หรือ input ผิดแบบอื่น) ถูกปฏิเสธทันทีพร้อม error ที่บอกเหตุผลและไม่มีการ์ด ใน plan mode ก็เช่นกัน การ์ดขึ้นเฉพาะ call ที่จะทำให้ worker เริ่มจริงถ้า user อนุมัติ
+- **`spawn_worker` ถูกตรวจก่อนขึ้นการ์ด** (ตัดสินใจ 2026-12-20 ทำใน P3 step 7): call ที่ไม่ทำให้อะไรเริ่ม (ไม่มี agent, ไม่รู้จัก agent หรือ input ผิดแบบอื่น) ถูกปฏิเสธทันทีพร้อม error ที่บอกเหตุผลและไม่มีการ์ด ใน plan mode ก็เช่นกัน การ์ดขึ้นเฉพาะ call ที่จะทำให้ worker เริ่มจริงถ้า user อนุมัติ รายการเต็มและสิ่งที่ขึ้นเป็นคำเตือนบนการ์ดแทนอยู่ในข้อ 1 ของ "Plan delta card" ใน "Worker, คิว และ write lock"
 - **ไม่ตั้ง `readOnlyHint` ให้ tool ไหนเลย** (ตัดสินใจ 2026-12-20) เพราะ Claude Code จะรัน call ในคำตอบเดียวกันพร้อมกัน และปล่อยทุกตัวผ่านใน plan mode
 
 **Plan mode** (ตัดสินใจ 2026-12-20 หลังวัดว่า CLI ขึ้นการ์ดให้ harness tool ทุกตัวใน plan mode แม้มี rule `mcp__harness__*` ดู "ความต่างของ SDK" ข้อ 36)
@@ -1225,7 +1241,7 @@ env ของ session เริ่มจาก `{ ...process.env, ...config.env 
 - runner อนุญาต harness tool เองใน `canUseTool` ทุก mode จึงไม่มีการ์ด
 - **ยกเว้น `spawn_worker` และ `message_worker` ระหว่าง plan mode** ซึ่งขึ้น Approval card เพราะทำให้ session อื่นลงมือก่อนแผนได้รับอนุมัติ ถูกปฏิเสธแล้ว app ไม่ได้ `harness.call` เลย การ์ดไม่มี Always เพราะ rule มีอยู่แล้วและไม่มีผลใน plan mode (runner ส่ง `suppressAlwaysAllowRule`)
 - runner รู้ mode ของแต่ละ call จาก `permission_mode` ที่ `PreToolUse` hook ได้ก่อน `canUseTool` ของ call นั้น ถ้าไม่มีค่า ถือว่าเป็น plan mode และถาม tool ของ server อื่นที่ใช้ชื่อเดียวกันไม่นับ (ดูจาก `mcpServer.source` ไม่ใช่ชื่อ)
-- **การ์ดเดียว ไม่ใช่สองใบ**: ถ้า `spawn_worker` นั้นต้องขึ้น Plan delta card อยู่แล้ว (key นอกแผน หรือแผนตั้งเป็น "รอฉันกด") app ตอบ `permission.request` ของ call นั้นด้วย allow เองโดยไม่สร้าง Approval card แล้ว tool ตอบ `pending_approval` และขึ้น Plan delta card ใบเดียว worker ยังเริ่มหลัง user อนุมัติเท่านั้น ทั้งสองข้อความมี `toolUseId` เดียวกัน app ทำส่วนนี้ใน P3 step 7 พร้อม Plan delta card ส่วนฝั่ง runner ทำแล้ว
+- **การ์ดเดียว ไม่ใช่สองใบ**: ถ้า `spawn_worker` นั้นต้องขึ้น Plan delta card อยู่แล้ว (key นอกแผน หรือแผนตั้งเป็น "รอฉันกด") app ตอบ `permission.request` ของ call นั้นด้วย allow เองโดยไม่สร้าง Approval card แล้ว tool ตอบ `pending_approval` และขึ้น Plan delta card ใบเดียว worker ยังเริ่มหลัง user อนุมัติเท่านั้น ทั้งสองข้อความมี `toolUseId` เดียวกัน app ทำส่วนนี้ใน P3 step 7 พร้อม Plan delta card ส่วนฝั่ง runner ทำแล้ว call นั้นจบได้แค่ที่การ์ดหรือที่การปฏิเสธ และการ์ดของ plan mode ที่ยังมีอยู่ได้ป้ายภาษาไทย (ข้อ 5 ของ "Plan delta card")
 
 ### ความต่างของ SDK (ตรวจกับ SDK 0.3.337)
 

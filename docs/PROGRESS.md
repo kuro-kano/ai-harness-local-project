@@ -180,16 +180,25 @@ Order since 2026-12-25 (the user): 6a, then 7, 8, 8a, 8b and 9, one step per ses
 - [ ] After step 6a: an open row holds back only the fold (decided by the user on 2026-12-27; one commit)
   - [ ] At the bottom, the headline and the worker rows show at once, a row open or not. An open row holds back only the fold, and only while it is on the screen; one scrolled past does not. Scrolled up, everything waits, as before
   - [ ] DESIGN.md: the bullet "ไม่พับขณะ user อ่าน" in "ผลของงานและแถวพับ"
-- [ ] Step 7. Workers outside the plan
-  - [ ] A `spawn_worker` that would start nothing is refused at once, without a card, in plan mode too (decided by the user on 2026-12-20, DESIGN.md "Harness tools"). Test
-  - [ ] `plan_delta` in `PendingApproval` and `ApprovalDecision`; a card in `card-tray.tsx`, also for "รอฉันกด"; the answer reaches main as a message
-  - [ ] It always waits for the user, also with auto-accept on; it survives a restart, and Stop closes it
-  - [ ] One card, not two (decided by the user on 2026-12-20, DESIGN.md "Harness tools"): in plan mode the runner asks for `spawn_worker` first. When that call gets a plan delta card anyway, app answers the `permission.request` with allow itself and opens no approval card. Test in app, for a key outside the plan and for a manual worker; the runner's half has its contract test
-  - [ ] The worker it starts has auto-accept off, also when main has it on. Test
-  - [ ] `pages/task-view.tsx` takes every card but `budget` to have a `toolUseId`; this one has none
-  - [ ] From step 6a: the card is a pending approval of the task (so the task is not at rest while it waits), and creating it and answering it run the at-rest check again (`Rounds.check`, as `decide()` does for the other cards). Main is `idle` between turns while it waits
-  - [ ] From step 6a: a worker outside the plan has a `key` in its `SessionDto`, because its report rows find it by key among the task's sessions
-  - [ ] The protocol lines that step 7 changes are next to the two lines of decision 7 (step 6a): keep those, and the copy in DESIGN.md (`protocol.test.ts` compares them)
+- [ ] Step 7. Workers outside the plan (decided by the user on 2026-12-14, 2026-12-20 and 2026-12-27; DESIGN.md "Plan delta card" in "Worker, คิว และ write lock", decisions 1 to 10)
+  - [ ] Commit a, the card: app stores it and the page shows and answers it, but nothing creates it yet, so that no commit leaves main waiting for a card that cannot be shown
+    - [ ] `plan_delta` in `PendingApproval` and `ApprovalDecision` (`packages/shared/src/api.ts`, whose comment says that it joins in P3); a row in `approvals` of main's session, without a `toolUseId`; `pages/task-view.tsx` takes every card but "budget" to have one
+    - [ ] The card (decisions 2, 3, 4, 10): key, agent, model and effort through one label function that reads `models.yaml` and falls back to the raw ID, budget, the whole brief as plain text (never Markdown), the warnings (over `workers.max_per_plan`, over the task's budget cap), the auto-accept switch (off; for "รอฉันกด" as set on the Plan card), and for "รอฉันกด": in the plan, and the workers it still waits for. After the approval card in `docs/ui/States.dc.html` and the worker row of the Plan card
+    - [ ] It survives a reload and a restart; the task counts as waiting (blue lamp) while it waits; Stop or Done withdraws it; two decisions or two tabs start at most one worker (decision 6)
+    - [ ] The 500 ms guard in both directions, and focus never moves onto its buttons by itself (decision 7)
+    - [ ] Creating, answering and withdrawing run `Rounds.check`; the decision has no `beginsRound` (decision 9)
+  - [ ] Commit b, `spawn_worker` outside the plan
+    - [ ] Refused at once with the reason, no card, in plan mode too: no agent (with the list of worker agents), an unknown agent, an agent that cannot be a worker, a bad key, no brief. Over `workers.max_per_plan` or the task's cap: the card with a warning (decision 1). The test "starts nothing that needs the user, and names the agents when one is missing" in `apps/app/test/workers.test.ts` changes with it
+    - [ ] A second call for the same key while the card waits changes nothing and gets `pending_approval` again; `list_workers` says it waits for approval (decision 2)
+    - [ ] No field for auto-accept; main's own auto-accept never answers the card; main cannot name another agent for an approved worker; the worker starts with auto-accept off unless the user turned it on on the card (decision 3)
+    - [ ] Plan mode (decision 5): when app answers the runner's `permission.request` itself because the card follows (`PLAN_MODE_CARDS` in `packages/shared/src/harness-tools.ts`), that call ends only in the card or a refusal, even if the plan changed in between. Thai labels for the plan mode cards that stay (a planned "auto" worker, `message_worker`). Tests in app for a key outside the plan, and in commit c for a "รอฉันกด" worker; the runner's half has its contract test already
+    - [ ] The decision reaches main in app's voice, without `isSynthetic`; a refusal carries the reason and tells main not to ask again unless the user does; main's system prompt never changes; main's transcript shows one Thai line (decision 8). An idle-closed main is resumed by the decision (decision 6)
+    - [ ] The worker's `SessionDto` has its `key` (decision 9); its report gets a row in the result
+  - [ ] Commit c, "รอฉันกด" workers and main's protocol (decision 4)
+    - [ ] The same card as a start button; pressing it early only queues the worker (`depends_on`, concurrency and the write lock still apply); the brief that main refined is the one shown and sent
+    - [ ] Main's protocol (and its copy in DESIGN.md) says that such a worker is also started with `spawn_worker`; the line sits next to the two lines of step 6a's decision 7, which stay as they are. `planner.md` keeps the two lines of step 6 that the user approved on 2026-12-27
+  - [ ] Every commit: no new model ID in code; every new table or column that points at `tasks`, `sessions` or `workspaces` has an explicit `ON DELETE`; nothing new on disk outside `snapshots/<workspace>` and `planner-<task id>` (decision 10)
+  - Done when (DESIGN.md): in a task that skipped the Planner, main asks for a worker, one card shows everything that will start, and the approval starts exactly that; its report reaches main and gets a row in the result. A refusal with a reason reaches main, and main goes on without asking for the same worker again. A "รอฉันกด" worker starts only from its card, and pressed early still waits for its `depends_on`. While a card waits the lamp is blue and nothing becomes a result, also after a reload and a restart of app or the runner. A double click or a second tab starts one worker
 - [ ] Step 8. UI, after `docs/ui/Running.dc.html` and `States.dc.html`
   - [ ] Session line: planned workers before they start, why a worker waits, "รอคำตอบจาก main", how it reported
   - [ ] Transcript: briefs, answers, progress lines. The report cards are gone: reports and questions are rows since step 6a (DESIGN.md "Report และคำถามของ worker")
@@ -312,7 +321,7 @@ Worked out while planning, not decisions and not tested:
 - Step 2: a snapshot is a tree and a ref under `refs/snapshots/`. For byte for byte, `info/attributes` in the harness's git folder turns off `text`, `filter`, `ident` and `working-tree-encoding`. Entries of `ls-files` that end in `/` are nested repositories. `execProcess()` rejects after a timeout only once the process has closed, which is what the 30-second rule needs.
 - Step 5: a `queued` session always has a mailbox row that was not delivered. The status is set to `running` before the start, which takes a moment. What the runner says about turns has to arrive after its buffer was sent, or it overtakes a `result` or a `session.ended` in there.
 - Step 5, from step 2: `SessionManager.writersIn()` decides whether files can be restored, from the statuses. Give it what the lock uses (gap 4). `canWrite()` is in `packages/shared/src/session-config.ts`.
-- Step 7: the card belongs to main. Main is `waiting` between turns while it is open, and the task is blue as soon as it opens.
+- Step 7: the card belongs to main, and the task is blue as soon as it opens (decision 6).
 
 ## Stop points
 
@@ -657,4 +666,11 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - Files: `docs/DESIGN.md` (8a: three measured facts, decisions 10 to 14, and a list "ที่โค้ดทำวันนี้แต่ไม่อยู่ต่อ"; 8b: decisions 10 and 11, and the same list), this file (6a checked off, the checklists of 8a, 8b and 9, "Now").
 - Corrected: the two sections listed some behaviour of today's code as kept although the user's decisions replace it. 8a: an unknown model priced at $0 (decision 8), the seed written only when `config/models.yaml` is missing (decision 10). 8b: `usage` rows losing the task's title and agent (decision 1), `settings` only for Claude sessions (decision 8). Each now stands under "ไม่อยู่ต่อ".
 - Checked in the installed SDK 0.3.337: its types have `seven_day_overage_included`, `isUsingOverage`, `overageEnabled` and `errorCode: "credits_required"` in `SDKRateLimitInfo`, as the user said.
+- Tests: not run, no code changed.
+
+### Step 7 decisions into DESIGN.md (2026-12-27, docs only)
+
+- Files: `docs/DESIGN.md` (new block "Plan delta card" with decisions 1 to 10 and Done when, in "Worker, คิว และ write lock"; the decision of the card in the list of app's messages that begin no round in "ผลของงาน"; the card in "คลิกที่นับเป็นสอง"; pointers from "Harness tools"), this file (the checklist of step 7, by commits a, b and c).
+- Compared with what DESIGN.md said already: no decision of 2026-12-27 contradicts it. The older lines (a key outside the plan needs an agent; a key in the plan takes none; "รอฉันกด" uses the same card when main calls the worker; one card in plan mode; the decision not synthetic; auto-accept off for a worker outside the plan) agree, and stay.
+- Dropped from this file: the note "Main is `idle` between turns while it waits" of the old checklist, and the idea "Main is `waiting` between turns" under "Ideas for building". Decision 6 says the task counts as waiting; which status main's session has stays open until the code is read.
 - Tests: not run, no code changed.
