@@ -77,6 +77,18 @@ describe('live transcript', () => {
     expect(transcript.queryByText('คุณ')).not.toBeInTheDocument();
   });
 
+  it('shows my answer to a Plan delta card as one line in Thai, not what main read', async () => {
+    const { transcript } = await openTask([
+      event(1, 'harness.message', { text: 'The user approved worker w3 (coder). It has started.', origin: 'harness', approval: { key: 'w3', agent: 'coder', outcome: 'approved' } }),
+      event(2, 'harness.message', { text: 'The user refused worker w4 (coder).', origin: 'harness', approval: { key: 'w4', agent: 'coder', outcome: 'refused', reason: 'ทำเอง' } }),
+      event(3, 'harness.message', { text: 'The user refused worker w5 (writer).', origin: 'harness', approval: { key: 'w5', agent: 'writer', outcome: 'refused' } }),
+    ]);
+    expect(await transcript.findByText(/ คุณอนุมัติ w3 coder แล้ว$/)).toBeInTheDocument();
+    expect(transcript.getByText(/ คุณไม่อนุมัติ w4 coder: ทำเอง$/)).toBeInTheDocument();
+    expect(transcript.getByText(/ คุณไม่อนุมัติ w5 writer$/)).toBeInTheDocument();
+    expect(transcript.queryByText(/The user/)).not.toBeInTheDocument();
+  });
+
   describe('reports and questions of workers', () => {
     const block = (tag: string, attributes: string, content: string) => `<${tag}${attributes}>\n${content}\n</${tag}>`;
     const reports = [
@@ -451,6 +463,23 @@ describe('live transcript', () => {
     await user.click(failed);
     expect(failed).toHaveAttribute('aria-expanded', 'true');
     expect(transcript.getByText(/boom/)).toBeInTheDocument();
+  });
+
+  it('a Plan delta card holds no call and does not take Resume away: spawn_worker has answered', async () => {
+    const card = {
+      id: 'a1', taskId: 't1', sessionId: 's1', createdAt: 0, kind: 'plan_delta' as const,
+      request: {
+        toolUseId: 'c', key: 'w3', agent: 'coder', model: 'claude-sonnet-5-5', modelLabel: 'Sonnet 5.5', effort: 'low' as const, provider: 'anthropic' as const,
+        budgetUsd: 0.4, brief: 'Add the tests.', planned: false, autoAccept: false, waitsFor: [], warnings: [],
+      },
+    };
+    const history = [event(1, 'assistant', assistant('m1', toolBlock('c', 'mcp__harness__spawn_worker', { key: 'w3', agent: 'coder', brief: 'Add the tests.' })))];
+    const { transcript, user } = await openTask(history, { 'GET /tasks/t1': taskDetail({ status: 'interrupted' }, { pendingApprovals: [card] }) });
+    const call = await transcript.findByRole('button', { name: /w3/ });
+    expect(call.querySelector('[data-lamp]')).toBeNull();
+    expect(call).not.toHaveTextContent('รอคุณ');
+    const details = await openDetails(user);
+    expect(details.getByRole('button', { name: 'ทำต่อ' })).toBeInTheDocument();
   });
 });
 

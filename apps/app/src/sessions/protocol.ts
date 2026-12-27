@@ -75,6 +75,16 @@ export function missingText(worker: string, missing: readonly Missing[]): string
 export const heldNotice = (held: readonly { key: string; missing: readonly Missing[] }[]) =>
   ['Workers on hold:', ...held.map(({ key, missing }) => `- ${key}: ${missingText(key, missing)}`)].join('\n');
 
+/**
+ * App's own words to main about the user's answer to a Plan delta card (DESIGN.md "Plan delta card",
+ * decision 8). Not synthetic: they are no worker's. `started` is what spawn_worker would have answered.
+ */
+export function deltaResultText({ key, agent }: { key: string; agent: string }, answer: { approved: true; started: string } | { approved: false; reason: string | null }): string {
+  if (answer.approved) return `The user approved worker ${key} (${agent}). ${answer.started === 'started' ? 'It has started.' : `It is ${answer.started}`} Its report arrives as a message.`;
+  const why = answer.reason ? ` The user's reason: ${answer.reason}` : '';
+  return `The user refused worker ${key} (${agent}).${why}\nDo not ask for this work again unless the user asks for it.`;
+}
+
 /** The content of a report as main reads it. The web reads it back with `reportParts()`. */
 function reportText(key: string, { status, summary, artifacts, open_issues }: WorkerReport): string {
   const content = [summary.trim(), ...reportList(REPORT_ARTIFACTS, artifacts), ...reportList(REPORT_OPEN_ISSUES, open_issues)].join('\n\n');
@@ -98,7 +108,9 @@ export function mailMessage(rows: readonly MailRow[], keyOf: (sessionId: string)
   });
   if (fromWorkers.length > 0) return { origin: 'worker', text: fromWorkers.map((m) => m.text).join('\n\n'), from: fromWorkers.map((m) => m.from) };
 
-  const toWorker = rows.flatMap((row) => (row.type !== 'report' && row.type !== 'question' && row.type !== 'held' ? [{ from: row.from, type: row.type, text: row.body.text }] : []));
+  const toWorker = rows.flatMap((row) =>
+    row.type !== 'report' && row.type !== 'question' && row.type !== 'held' && row.type !== 'approval_result' ? [{ from: row.from, type: row.type, text: row.body.text }] : [],
+  );
   const fromMain = toWorker.filter((m) => m.from !== null);
   if (fromMain.length > 0) {
     const text = [...fromMain.map((m) => m.text), ...reports.map(({ key, report }) => reportText(key, report))].join('\n\n');

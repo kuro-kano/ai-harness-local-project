@@ -182,12 +182,14 @@ Order since 2026-12-25 (the user): 6a, then 7, 8, 8a, 8b and 9, one step per ses
   - [x] DESIGN.md: the bullet "ไม่พับขณะ user อ่าน" in "ผลของงานและแถวพับ"
   - Files: `apps/web/src/components/transcript.tsx` (`useFolds` becomes `useStages`, `Folded` becomes `RoundView`), `components/result.tsx` (`data-result` on the article), `apps/web/test/live.test.tsx`, `docs/DESIGN.md`
 - [ ] Step 7. Workers outside the plan (decided by the user on 2026-12-14, 2026-12-20 and 2026-12-27; DESIGN.md "Plan delta card" in "Worker, คิว และ write lock", decisions 1 to 10)
-  - [ ] Commit a, the card: app stores it and the page shows and answers it, but nothing creates it yet, so that no commit leaves main waiting for a card that cannot be shown
-    - [ ] `plan_delta` in `PendingApproval` and `ApprovalDecision` (`packages/shared/src/api.ts`, whose comment says that it joins in P3); a row in `approvals` of main's session, without a `toolUseId`; `pages/task-view.tsx` takes every card but "budget" to have one
-    - [ ] The card (decisions 2, 3, 4, 10): key, agent, model and effort through one label function that reads `models.yaml` and falls back to the raw ID, budget, the whole brief as plain text (never Markdown), the warnings (over `workers.max_per_plan`, over the task's budget cap), the auto-accept switch (off; for "รอฉันกด" as set on the Plan card), and for "รอฉันกด": in the plan, and the workers it still waits for. After the approval card in `docs/ui/States.dc.html` and the worker row of the Plan card
-    - [ ] It survives a reload and a restart; the task counts as waiting (blue lamp) while it waits; Stop or Done withdraws it; two decisions or two tabs start at most one worker (decision 6)
-    - [ ] The 500 ms guard in both directions, and focus never moves onto its buttons by itself (decision 7)
-    - [ ] Creating, answering and withdrawing run `Rounds.check`; the decision has no `beginsRound` (decision 9)
+  - [x] Commit a, the card: app stores it and the page shows and answers it, but nothing creates it yet, so that no commit leaves main waiting for a card that cannot be shown
+    - [x] `plan_delta` in `PendingApproval` and `ApprovalDecision` (`packages/shared/src/api.ts`); `PlanDeltaRequest` (with `toolUseId` nullable, `modelLabel`, `planned`, `waitsFor`, `warnings`) and `PlanDeltaResult`; a row in `approvals` of main's session. `pages/task-view.tsx` now takes only tool and question cards to have a call that waits, and only those take Resume away
+    - [x] The card (decisions 2, 3, 4): key, agent, model label, effort, budget, the whole brief as plain text in a `pre` (never Markdown), the warnings (over `workers.max_per_plan`, over the task's budget cap), the auto-accept switch (as the request says: off for a worker outside the plan, as set on the Plan card for "รอฉันกด"; none on Ollama), an optional reason, and for "รอฉันกด": in the plan, and the workers it still waits for. `components/cards/plan-delta-card.tsx`
+    - [ ] Moved to commit b: the one label function (decision 10). The card shows `request.modelLabel`, which app writes when it makes the card; `ModelsService.label(id)` (the `models.yaml` label, else the ID, also when the file cannot be read) is written but unused, so it is not in this commit
+    - [x] It survives a restart of app and of the runner; the task counts as waiting (blue lamp) while it waits, main's own status stays `idle`; Stop or Done withdraws it without a word to main; two decisions or two tabs start at most one worker (decision 6)
+    - [x] The 500 ms guard in both directions, also for sessions whose cards have gone; no Ctrl+Enter, because of the reason field; focus never moves onto its buttons (decision 7)
+    - [x] The decision reaches main as mail of type `approval_result`, in app's voice and without `isSynthetic`, which resumes an idle-closed main; main's transcript shows one Thai line (decision 8)
+    - [x] Answering and withdrawing run `Rounds.check` and update the task's status (`cardsChanged`); `openCard` does too, for commit b. The decision has no `beginsRound` (decision 9)
   - [ ] Commit b, `spawn_worker` outside the plan
     - [ ] Refused at once with the reason, no card, in plan mode too: no agent (with the list of worker agents), an unknown agent, an agent that cannot be a worker, a bad key, no brief. Over `workers.max_per_plan` or the task's cap: the card with a warning (decision 1). The test "starts nothing that needs the user, and names the agents when one is missing" in `apps/app/test/workers.test.ts` changes with it
     - [ ] A second call for the same key while the card waits changes nothing and gets `pending_approval` again; `list_workers` says it waits for approval (decision 2)
@@ -270,7 +272,8 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 - The user's browser check of step 6 passed (reported on 2026-12-25). With the real token the reviewer got the coder's test counts (20 of 20).
 - Planned on 2026-12-25, not built: steps 8a (free choice of models) and 8b (deleting tasks and workspaces), as sections of DESIGN.md marked "ยังไม่ได้ทำ". The user's answers to their open questions are in DESIGN.md since 2026-12-27 (8a decisions 10 to 14, 8b decisions 10 and 11).
 - Step 6a is done: the user's browser check passed (reported on 2026-12-27).
-- In progress (session of 2026-12-27): the docs commits about 8a, 8b and step 7; then the change to step 6a (an open row holds back only the fold); then step 7, workers outside the plan.
+- Done in the session of 2026-12-27: the docs commits about 8a, 8b and step 7; the change to step 6a (an open row holds back only the fold); step 7 commit a (the card).
+- In progress: step 7. Commits b (`spawn_worker` outside the plan) and c ("รอฉันกด" workers and main's protocol) are next; the browser check of step 7 waits for them.
 - Next after that: step 8. Order: 7, 8, 8a, 8b, 9, one step per session.
 - Open:
   - New SDK version: the write lock goes by `command_lifecycle`, which nothing documents. When the contract tests "the end of a turn, which the write lock waits for" fail, do not take that version before this is solved.
@@ -684,3 +687,17 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - Settled from the code, not asked: an open row inside the result does not hold back the fold, since the fold does not hide it; it stays open when the work folds. A row open below the screen does not hold it back either, because nothing that the user reads moves away then.
 - Tests: typecheck and lint pass; 1,510 tests pass in 72 files (3 new, 1 replaced). Not seen in a browser yet.
 - Broken on purpose: 9 changes, one at a time (no wait while scrolled up, open rows never on the screen, any open row holds, a row below the screen holds, rows of the result hold, the result's key changes between stages, the rows remount when the result shows, no scroll after a stage change, no "shown" stage). Each made a test fail.
+
+### Step 7, commit a: the Plan delta card (2026-12-27)
+
+- Files: `packages/shared/src/api.ts`; app: `services/mailbox.ts`, `services/session-status.ts`, `sessions/orchestrator.ts`, `sessions/manager.ts`, `sessions/protocol.ts`, new test `test/plan-delta.test.ts`; web: new `components/cards/plan-delta-card.tsx`, `components/cards/card-tray.tsx`, `components/transcript.tsx`, `lib/cooldown.ts`, `lib/message-text.ts`, `pages/task-view.tsx`, tests `test/cards.test.tsx`, `test/live.test.tsx`; this file.
+- Nothing creates a card yet: `spawn_worker` still refuses workers outside the plan and "รอฉันกด" ones, as DESIGN.md says until commit b. The tests put a card into `approvals` themselves.
+- Settled from the code, not asked:
+  - Main's session stays `idle` while its card waits; only the task counts the card (`SessionStatusService.refreshTask`), so the lamp is blue.
+  - The decision goes as mail of type `approval_result` (the table allowed it already, no migration). Like a report, it waits while main is stopped, and when it cannot go out it goes in front of the next message.
+  - Withdrawal by Stop task or Done sends nothing to main. It runs `Rounds.check`, so main's last text becomes the result when nothing else goes on (decision 9).
+  - An approval whose worker cannot start (an agent that is gone) leaves the card, and the user can still refuse it.
+  - What the card says: the title "<session> ขอเพิ่ม worker K" (outside the plan) or "<session> ขอเริ่ม K" ("รอฉันกด"); the buttons "อนุมัติและเริ่ม K" / "ไม่อนุมัติ" or "เริ่ม K" / "ไม่เริ่ม"; the field "เหตุผลถ้าไม่อนุมัติ (ไม่ใส่ก็ได้)". Main's transcript: "คุณอนุมัติ K agent แล้ว" or "คุณไม่อนุมัติ K agent: <reason>".
+  - The model label is written by app into the card when it makes it, so the web needs no list of models for it.
+- Broken on purpose: 25 changes, one at a time (auto-accept from the request, the reason, the brief, the first answer closing the card, the delivery, the withdrawal, the task status, Stop, Done, the round check, the status refresh, the two mail filters together, the comment in the brief, the switch of a planned worker, the switch on Ollama, Ctrl+Enter, the shared hold for its own session only, for sessions on screen only, started for one session only, an empty reason sent, a call marked as waiting, Resume taken away, the English line, the reason left out of the line, a second press while the answer is on its way). Each made a test fail. Each mail filter alone changes nothing that can be seen, because Resume takes back the rows of every message that did not go out.
+- Tests: typecheck and lint pass; 1,530 tests pass in 73 files (20 new). Not seen in a browser: nothing creates the card yet.

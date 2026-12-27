@@ -32,14 +32,23 @@ export function useFreshCooldown(): Cooldown {
   return cooldown;
 }
 
-/** One cooldown per key, for controls that share one, such as the approval cards of a session. */
-export function useCooldowns(): (key: string) => Cooldown {
+/**
+ * One cooldown per key, for controls that share one, such as the approval cards of a session. `every` is for a
+ * control that shares one with all of them: it starts them all, and is active while any of them is, also one
+ * whose controls have gone.
+ */
+export function useCooldowns(): { of: (key: string) => Cooldown; every: (keys: string[]) => Cooldown } {
   return useState(() => {
     const all = new Map<string, Cooldown>();
-    return (key: string) => {
+    const of = (key: string) => {
       const known = all.get(key) ?? createCooldown();
       all.set(key, known);
       return known;
     };
+    const every = (keys: string[]): Cooldown => ({
+      start: () => keys.forEach((key) => of(key).start()),
+      active: () => [...all.values()].some((c) => c.active()),
+    });
+    return { of, every };
   })[0];
 }

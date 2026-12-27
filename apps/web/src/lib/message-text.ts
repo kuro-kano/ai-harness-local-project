@@ -1,8 +1,13 @@
-import type { FromMain, FromWorker } from '@harness/shared';
+import type { FromMain, FromWorker, PlanDeltaResult } from '@harness/shared';
 
 /** What the messages that the user did not type are called, in the transcript and on the undo screen. */
 
 /** A message that app sent by itself. The agent reads it in English. */
+/** App's word to main about the user's answer to a Plan delta card, as one line (DESIGN.md "Plan delta card", decision 8). */
+export function approvalText({ key, agent, outcome, reason }: PlanDeltaResult): string {
+  return outcome === 'approved' ? `คุณอนุมัติ ${key} ${agent} แล้ว` : `คุณไม่อนุมัติ ${key} ${agent}${reason ? `: ${reason}` : ''}`;
+}
+
 export function harnessText(text: string): string {
   if (text.startsWith('Budget raised')) return 'เพิ่ม budget แล้ว ให้ทำต่อ';
   if (text.startsWith('The plan usage limit has reset')) return 'limit ของ plan reset แล้ว ให้ทำต่อ';

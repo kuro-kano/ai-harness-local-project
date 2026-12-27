@@ -5,7 +5,7 @@ import type { HarnessMessageEvent, RestoreNotice, SessionDto, WorkerMailPart } f
 import { currentActivity } from '@/lib/activity.ts';
 import { SESSION_ERROR_TEXT } from '@/lib/error-text.ts';
 import { formatReset, formatTime } from '@/lib/format.ts';
-import { fromMainText, fromWorkersText, harnessText, planPromptText } from '@/lib/message-text.ts';
+import { approvalText, fromMainText, fromWorkersText, harnessText, planPromptText } from '@/lib/message-text.ts';
 import { foldRound, roundsOf } from '@/lib/rounds.ts';
 import type { Round } from '@/lib/rounds.ts';
 import { SavedOutputsContext, savedSizes } from '@/lib/saved-output.ts';
@@ -289,7 +289,7 @@ const Entry = memo(function Entry({ item, name, agent }: { item: Other; name: st
     case 'message': {
       const restored = item.restored ? <Restored notice={item.restored} agent={agent} /> : null;
       if (item.origin === 'harness') {
-        const note = <Note>{`${formatTime(item.at)} ${harnessText(item.text)}`}</Note>;
+        const note = <Note>{`${formatTime(item.at)} ${item.approval ? approvalText(item.approval) : harnessText(item.text)}`}</Note>;
         return restored ? (
           <div className="flex min-w-0 flex-col gap-1">
             {note}

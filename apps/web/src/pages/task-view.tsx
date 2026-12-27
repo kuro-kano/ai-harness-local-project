@@ -59,7 +59,11 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
     }),
     [detail.sessions, detail.task.id, selectSession],
   );
-  const waitingCalls = useMemo(() => new Set(detail.pendingApprovals.flatMap((c) => (c.kind === 'budget' ? [] : [c.request.toolUseId]))), [detail.pendingApprovals]);
+  // A Plan delta card has no call that waits for it: spawn_worker has answered.
+  const waitingCalls = useMemo(
+    () => new Set(detail.pendingApprovals.flatMap((c) => (c.kind === 'tool' || c.kind === 'question' ? [c.request.toolUseId] : []))),
+    [detail.pendingApprovals],
+  );
   const liveConnected = useUi((s) => s.liveConnected);
   const billed = useUsage().data?.authMode === 'api_key';
   const action = useTaskAction(detail.task.id);
@@ -130,7 +134,7 @@ export function TaskView({ detail }: { detail: TaskDetail }) {
               <SessionStrip
                 session={session}
                 transcript={open.transcript}
-                asks={detail.pendingApprovals.some((c) => c.sessionId === session.id && c.kind !== 'budget')}
+                asks={detail.pendingApprovals.some((c) => c.sessionId === session.id && (c.kind === 'tool' || c.kind === 'question'))}
                 undo={detail.task.workspace && { workspace: detail.task.workspace.name, taskId: detail.task.id }}
               />
               <Composer session={session} />

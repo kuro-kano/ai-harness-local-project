@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, inArray, isNull, isNotNull, or } from 'drizzle-orm';
-import type { FromMain, Report } from '@harness/shared';
+import type { FromMain, PlanDeltaResult, Report } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { mailbox } from '../db/schema.ts';
 import { newId } from '../ids.ts';
@@ -7,8 +7,13 @@ import { newId } from '../ids.ts';
 /** `by` the harness: the worker did not hand in one itself. */
 export type WorkerReport = Report & { by: 'worker' | 'harness' };
 /** `held` tells main that the worker with that key waits for one that reported blocked. Its text is made when it is sent. */
-export type Mail = { type: FromMain | 'question'; body: { text: string } } | { type: 'report'; body: WorkerReport } | { type: 'held'; body: { worker: string } };
-/** `from` is null for what app says in its own voice: the reminder of a missing report, and `held`. */
+export type Mail =
+  | { type: FromMain | 'question'; body: { text: string } }
+  | { type: 'report'; body: WorkerReport }
+  | { type: 'held'; body: { worker: string } }
+  /** The user's answer to a Plan delta card: `text` for main, the rest for the line in its transcript. */
+  | { type: 'approval_result'; body: PlanDeltaResult & { text: string } };
+/** `from` is null for what app says in its own voice: the reminder of a missing report, `held` and `approval_result`. */
 export type MailRow = Mail & { id: string; from: string | null; to: string; createdAt: number };
 
 type Between = { worker: string; main: string };

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AgentFrontmatter, AgentName } from './agent.ts';
 import {
   AuthMode,
+  Effort,
   PlanLimitWindow,
   PlanStatus,
   PlannerEffort,
@@ -11,7 +12,7 @@ import {
   SessionStatus,
   TaskStatus,
 } from './enums.ts';
-import { Plan, PlanValidationContext, Report } from './plan.ts';
+import { Plan, PlanValidationContext, Report, WorkerKey } from './plan.ts';
 import { PlannerError, PlannerState } from './planner.ts';
 import { WorkspaceScanResult } from './rpc/methods.ts';
 import { SettingsSchema } from './settings.ts';
@@ -165,11 +166,50 @@ export function canAddBudget(request: BudgetApprovalRequest): boolean {
 /** Amount the budget card offers first. */
 export const BUDGET_ADD_DEFAULT_USD = 1;
 
-/** A card that waits for the user. plan_delta joins in P3. */
+/** What the user is asked to decide anyway, with the numbers that it is about. */
+export const PlanDeltaWarning = z.discriminatedUnion('kind', [
+  /** The task would have more workers than `workers.max_per_plan`. */
+  z.object({ kind: z.literal('max_workers'), max: z.number().int().nonnegative(), count: z.number().int().positive() }),
+  /** What the task has spent and this worker's budget are more than the task's cap, which still stops sessions. */
+  z.object({ kind: z.literal('task_budget'), capUsd: z.number(), usedUsd: z.number(), budgetUsd: z.number() }),
+]);
+export type PlanDeltaWarning = z.infer<typeof PlanDeltaWarning>;
+
+/**
+ * A worker that only the user can start (DESIGN.md "Plan delta card"): one outside the plan, or one that
+ * the plan marks "รอฉันกด". What the card shows is what starts. No tool call waits for it: spawn_worker
+ * has answered pending_approval.
+ */
+export const PlanDeltaRequest = z.object({
+  /** The call of spawn_worker that asked. */
+  toolUseId: z.string().nullable(),
+  key: WorkerKey,
+  agent: AgentName,
+  model: z.string(),
+  /** From models.yaml, or the model's ID when it has none. */
+  modelLabel: z.string(),
+  /** Null on Ollama, which has no effort. */
+  effort: Effort.nullable(),
+  provider: Provider,
+  budgetUsd: z.number().positive(),
+  /** Shown as plain text, never as Markdown, which hides comments and the targets of links. */
+  brief: z.string(),
+  /** A worker of the plan that the user starts ("รอฉันกด"). */
+  planned: z.boolean(),
+  /** Where the switch starts: off outside the plan, as on the Plan card for a planned worker. */
+  autoAccept: z.boolean(),
+  /** The workers whose reports it still waits for, when the card was last brought up to date. */
+  waitsFor: z.array(WorkerKey),
+  warnings: z.array(PlanDeltaWarning),
+});
+export type PlanDeltaRequest = z.infer<typeof PlanDeltaRequest>;
+
+/** A card that waits for the user. */
 export const PendingApproval = z.discriminatedUnion('kind', [
   z.object({ ...approvalBase, kind: z.literal('tool'), request: ToolApprovalRequest }),
   z.object({ ...approvalBase, kind: z.literal('question'), request: QuestionApprovalRequest }),
   z.object({ ...approvalBase, kind: z.literal('budget'), request: BudgetApprovalRequest }),
+  z.object({ ...approvalBase, kind: z.literal('plan_delta'), request: PlanDeltaRequest }),
 ]);
 export type PendingApproval = z.infer<typeof PendingApproval>;
 
@@ -189,6 +229,12 @@ export const ApprovalDecision = z.discriminatedUnion('kind', [
   z.discriminatedUnion('decision', [
     z.strictObject({ kind: z.literal('budget'), decision: z.literal('add'), amountUsd: z.number().positive().max(1000) }),
     z.strictObject({ kind: z.literal('budget'), decision: z.literal('stop') }),
+  ]),
+  z.discriminatedUnion('decision', [
+    /** `autoAccept`: the switch on the card, which only the user can turn on. */
+    z.strictObject({ kind: z.literal('plan_delta'), decision: z.literal('approve'), autoAccept: z.boolean() }),
+    /** `message`: why, for main. */
+    z.strictObject({ kind: z.literal('plan_delta'), decision: z.literal('refuse'), message: z.string().trim().min(1).max(4000).optional() }),
   ]),
 ]);
 export type ApprovalDecision = z.infer<typeof ApprovalDecision>;
@@ -349,6 +395,16 @@ export const HARNESS_EVENT = {
   /** In main's transcript: the task came to rest, and this text of main is the result of its round (DESIGN.md "ผลของงาน"). */
   result: 'harness.result',
 } as const;
+/** What became of a Plan delta card, for the one line that main's transcript shows of app's message about it. */
+export const PlanDeltaResult = z.object({
+  key: WorkerKey,
+  agent: AgentName,
+  outcome: z.enum(['approved', 'refused']),
+  /** What the user wrote with a refusal. */
+  reason: z.string().optional(),
+});
+export type PlanDeltaResult = z.infer<typeof PlanDeltaResult>;
+
 const MessageBody = z.object({
   text: z.string(),
   /** The notice that went to the session in front of the text (DESIGN.md "ย้อนไฟล์ (undo)"). */
@@ -370,7 +426,7 @@ const MessageBody = z.object({
 const Round = { beginsRound: z.boolean().optional() };
 export const HarnessMessageEvent = z.discriminatedUnion('origin', [
   MessageBody.extend({ origin: z.literal('user'), ...Round }),
-  MessageBody.extend({ origin: z.literal('harness') }),
+  MessageBody.extend({ origin: z.literal('harness'), approval: PlanDeltaResult.optional() }),
   MessageBody.extend({ origin: z.literal('plan'), planVersion: z.number().int().positive(), ...Round }),
   MessageBody.extend({ origin: z.literal('main'), type: FromMain }),
   MessageBody.extend({ origin: z.literal('worker'), from: z.array(FromWorker).min(1) }),

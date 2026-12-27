@@ -198,6 +198,10 @@ export class SessionManager implements SessionTraffic {
     this.#orchestrator = new Orchestrator({
       ...deps,
       startWorker: (worker) => this.#startWorker(worker),
+      cardsChanged: (taskId) => {
+        deps.status.refreshTask(taskId);
+        this.#rounds.check(taskId);
+      },
       deliver: (id) => this.#deliverWaiting(id),
       holdOf: (id) => this.#turns.holdOf(id),
       inTurn: (id) => this.#turns.has(id),
@@ -494,6 +498,8 @@ export class SessionManager implements SessionTraffic {
   }
 
   async stopTask(taskId: string): Promise<void> {
+    // First, so that no answer starts a worker while the others stop.
+    this.#orchestrator.withdrawCards(taskId);
     await Promise.all(
       this.#sessionsOf(taskId).map(({ id }) =>
         this.#inOrder(id, async () => {
@@ -514,6 +520,8 @@ export class SessionManager implements SessionTraffic {
     if (task?.status === 'planning') throw new HttpError(409, 'task_planning', 'The task is being planned: cancel it or confirm its plan.');
     if (task?.status === 'cancelled') throw new HttpError(409, 'task_cancelled', 'A cancelled task stays cancelled.');
     if (rows.some((s) => ACTIVE_STATUSES.includes(s.status))) throw new HttpError(409, 'task_active', 'Stop the task before closing it.');
+    // Else the card would keep the task waiting.
+    this.#orchestrator.withdrawCards(taskId);
     this.#deps.status.setTask(taskId, 'done');
     for (const { id } of rows) {
       this.#deps.status.set(id, 'done');
@@ -545,7 +553,16 @@ export class SessionManager implements SessionTraffic {
       });
       return;
     }
-    if (card.kind === 'budget' || decision.kind === 'budget') return;
+    if (card.kind === 'plan_delta' && decision.kind === 'plan_delta') {
+      // In main's line, so that two answers, or one from each tab, start one worker at most.
+      await this.#inOrder(card.sessionId, async () => {
+        const current = approvals.requirePending(approvalId);
+        if (current.kind === 'plan_delta') await this.#orchestrator.decideCard(current, decision);
+      });
+      this.#turns.check();
+      return;
+    }
+    if (card.kind === 'budget' || decision.kind === 'budget' || card.kind === 'plan_delta' || decision.kind === 'plan_delta') return;
     if (!this.#deps.runner.hello) throw offline(409);
     calls.answer(card, decision, this.#row(card.sessionId).agent);
     this.#afterCard(card.sessionId);

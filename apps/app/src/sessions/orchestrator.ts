@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { HARNESS_EVENT, HARNESS_TOOLS, REPORT_SUMMARY_MAX_WORDS, SessionError, canRunAs, countWords } from '@harness/shared';
-import type { AgentDefinition, Effort, HarnessCallParams, HarnessCallResult, HarnessMessageEvent, Plan, Report, SessionStatus } from '@harness/shared';
+import type { AgentDefinition, ApprovalDecision, Effort, HarnessCallParams, HarnessCallResult, HarnessMessageEvent, PendingApproval, Plan, PlanDeltaRequest, Report, SessionStatus } from '@harness/shared';
 import type { AgentsService } from '../agents/service.ts';
 import type { Db } from '../db/client.ts';
 import { harnessCalls, plans, sessions, tasks } from '../db/schema.ts';
@@ -10,11 +10,13 @@ import type { ApprovalsService } from '../services/approvals.ts';
 import type { MailboxService, MailRow, WorkerReport } from '../services/mailbox.ts';
 import type { SessionEventsService } from '../services/session-events.ts';
 import type { SessionStatusService } from '../services/session-status.ts';
-import { REPORT_REMINDER, blockedReport, heldNotice, mailMessage, missingText, partialReport } from './protocol.ts';
+import { REPORT_REMINDER, blockedReport, deltaResultText, heldNotice, mailMessage, missingText, partialReport } from './protocol.ts';
 import type { Missing } from './protocol.ts';
 import type { Hold } from './queue.ts';
 
 type Row = typeof sessions.$inferSelect;
+export type DeltaCard = Extract<PendingApproval, { kind: 'plan_delta' }>;
+export type DeltaDecision = Extract<ApprovalDecision, { kind: 'plan_delta' }>;
 type Tool = keyof typeof HARNESS_TOOLS.main | keyof typeof HARNESS_TOOLS.worker;
 type MainArgs<T extends keyof typeof HARNESS_TOOLS.main> = (typeof HARNESS_TOOLS.main)[T]['input']['_output'];
 
@@ -35,10 +37,12 @@ export type NewWorker = {
 export type OrchestratorDeps = {
   db: Db;
   agents: Pick<AgentsService, 'forSession' | 'ready'>;
-  approvals: Pick<ApprovalsService, 'pendingForSession'>;
+  approvals: Pick<ApprovalsService, 'create' | 'expire' | 'pendingForSession' | 'pendingForTask' | 'resolve'>;
   events: Pick<SessionEventsService, 'last' | 'lastText' | 'unsent'>;
   mailbox: MailboxService;
-  status: Pick<SessionStatusService, 'set'>;
+  status: Pick<SessionStatusService, 'set' | 'refreshTask'>;
+  /** A Plan delta card has opened or closed: the task waits for the user, or may be at rest now. */
+  cardsChanged(taskId: string): void;
   /** Returns once the session is stored. It begins to work in the background, now or when it is its turn. */
   startWorker(worker: NewWorker): Promise<void>;
   /** Why a `queued` session waits. Null when it begins now. */
@@ -232,6 +236,71 @@ export class Orchestrator {
     return ok(hold === null ? 'started' : `queued: ${this.#whyQueued(worker, hold)}`);
   }
 
+  // --- the Plan delta card --------------------------------------------------------
+
+  /** The card that waits for the user about this worker, if there is one. */
+  cardFor(taskId: string, key: string): DeltaCard | undefined {
+    return this.#cards(taskId).find((card) => card.request.key === key);
+  }
+
+  #cards(taskId: string): DeltaCard[] {
+    return this.#deps.approvals.pendingForTask(taskId).filter((card): card is DeltaCard => card.kind === 'plan_delta');
+  }
+
+  /** A worker that only the user can start (DESIGN.md "Plan delta card"). It belongs to main, and no turn waits behind it. */
+  openCard(main: Row, request: PlanDeltaRequest): void {
+    this.#deps.approvals.create(main.id, 'plan_delta', request);
+    this.#deps.cardsChanged(main.taskId);
+  }
+
+  /**
+   * The user's answer. An approval starts what the card shows, with the switch as the user left it, and
+   * only the first answer counts: the card is closed in the transaction that stores the worker. Main hears
+   * of it in app's own voice (decision 8), which also wakes a main that was closed for being idle.
+   */
+  async decideCard(card: DeltaCard, decision: DeltaDecision): Promise<void> {
+    const { approvals, db, mailbox } = this.#deps;
+    const main = this.#row(card.sessionId);
+    if (!main) throw new HttpError(404, 'approval_not_found', 'No such card.');
+    const { key, agent } = card.request;
+    const tell = (body: Extract<MailRow, { type: 'approval_result' }>['body']) => mailbox.add({ taskId: main.taskId, from: null, to: main.id, type: 'approval_result', body });
+    if (decision.decision === 'refuse') {
+      const reason = decision.message ?? null;
+      db.transaction(() => {
+        approvals.resolve(card.id, decision);
+        tell({ key, agent, outcome: 'refused', ...(reason !== null && { reason }), text: deltaResultText(card.request, { approved: false, reason }) });
+      });
+    } else {
+      const { request } = card;
+      await this.#deps.startWorker({
+        main,
+        key,
+        agent: this.#deps.agents.forSession(agent, 'worker'),
+        // A plan always names an effort; sessions on Ollama ignore it.
+        overrides: { model: request.model, effort: request.effort ?? 'medium' },
+        budgetUsd: request.budgetUsd,
+        autoAccept: decision.autoAccept,
+        brief: request.brief,
+        before: () => {
+          // Throws when another answer was first: then nothing is stored.
+          approvals.resolve(card.id, decision);
+          if (this.#worker(main.taskId, key)) throw new HttpError(409, 'worker_started', `${key} has started already.`);
+        },
+        after: (worker, hold) => tell({ key, agent, outcome: 'approved', text: deltaResultText(request, { approved: true, started: this.#startAnswer(worker, hold).content }) }),
+      });
+    }
+    this.#deps.deliver(main.id);
+    this.#deps.cardsChanged(main.taskId);
+  }
+
+  /** Stop task and Done take the cards back (decision 6). Stop means stop, so main is not woken to hear it. */
+  withdrawCards(taskId: string): void {
+    const cards = this.#cards(taskId);
+    if (cards.length === 0) return;
+    this.#deps.approvals.expire(cards);
+    this.#deps.cardsChanged(taskId);
+  }
+
   // --- the queue ----------------------------------------------------------------
 
   /** Keys of the workers whose report a new worker still waits for. */
@@ -324,7 +393,7 @@ export class Orchestrator {
   mailFor(sessionId: string): { message: HarnessMessageEvent; rows: MailRow[] }[] {
     const { mailbox } = this.#deps;
     const waiting = mailbox.waiting(sessionId);
-    const rows = waiting.filter((row) => row.type !== 'held');
+    const rows = waiting.filter((row) => row.type !== 'held' && row.type !== 'approval_result');
     const worker = rows.some((row) => row.type === 'brief') ? this.#row(sessionId) : undefined;
     const reports = (worker ? this.#dependsOn(worker) : []).flatMap((key) => {
       const on = this.#worker(worker!.taskId, key);
@@ -333,9 +402,14 @@ export class Orchestrator {
     });
     const message = mailMessage(rows, (id) => this.#row(id)?.key ?? 'worker', reports);
     const held = this.#heldMail(waiting);
+    const results = waiting.flatMap((row) => (row.type === 'approval_result' ? [row] : []));
     return [
       ...(message ? [{ message, rows }] : []),
       ...(held.length > 0 ? [{ message: { origin: 'harness' as const, text: heldNotice(held) }, rows: held.map(({ row }) => row) }] : []),
+      ...results.map((row) => {
+        const { text, ...approval } = row.body;
+        return { message: { origin: 'harness' as const, text, approval }, rows: [row] };
+      }),
     ];
   }
 

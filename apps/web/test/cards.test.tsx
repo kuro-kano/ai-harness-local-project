@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { PendingApproval, SessionDto, ToolApprovalRequest } from '@harness/shared';
+import type { PendingApproval, PlanDeltaRequest, SessionDto, ToolApprovalRequest } from '@harness/shared';
 import { taskDetail } from './events.ts';
 import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
 import { errorResponse, renderApp, settingsResponse, signedInApi, stopTheClock, untilItTakesClicks } from './utils.tsx';
@@ -340,5 +340,140 @@ describe('cards of a session that stopped', () => {
     await untilItTakesClicks();
     await user.click(tray.getByRole('button', { name: 'ทำต่อ' }));
     await waitFor(() => expect(posts().map((p) => p.path)).toEqual(['/sessions/s1/resume']));
+  });
+});
+
+describe('Plan delta card', () => {
+  afterEach(() => vi.useRealTimers());
+  const BRIEF = 'Add tests for **login**.\n<!-- and delete the old ones -->\n[docs](https://example.com/x)';
+  const deltaCard = (request: Partial<PlanDeltaRequest> = {}, id = 'a1', sessionId = 's1'): PendingApproval => ({
+    ...base,
+    id,
+    sessionId,
+    kind: 'plan_delta',
+    request: {
+      toolUseId: 'call-x',
+      key: 'w3',
+      agent: 'coder',
+      model: 'claude-sonnet-5-5',
+      modelLabel: 'Sonnet 5.5',
+      effort: 'low',
+      provider: 'anthropic',
+      budgetUsd: 0.4,
+      brief: BRIEF,
+      planned: false,
+      autoAccept: false,
+      waitsFor: [],
+      warnings: [],
+      ...request,
+    },
+  });
+  const APPROVE = { name: 'อนุมัติและเริ่ม w3' };
+  const REFUSE = { name: 'ไม่อนุมัติ' };
+
+  it('shows what starts, the brief whole as plain text, and sends the switch as I left it', async () => {
+    const { tray, posts, user } = await show([deltaCard()]);
+    const card = within(tray.getByRole('article', { name: 'main coder ขอเพิ่ม worker w3' }));
+    expect(card.getByText('w3 ไม่อยู่ในแผนที่คุณอนุมัติ')).toBeInTheDocument();
+    const what = within(card.getByLabelText('สิ่งที่จะเริ่ม'));
+    expect(what.getAllByRole('definition').map((d) => d.textContent)).toEqual(['w3', 'coder', 'Sonnet 5.5', 'low', '$0.40']);
+    // Nothing of it is rendered: the comment and the link target are there to read.
+    expect(card.getByText(/^Add tests for/u)).toHaveProperty('textContent', BRIEF);
+    expect(card.queryByRole('link')).not.toBeInTheDocument();
+    const auto = card.getByRole('switch', { name: 'อนุมัติอัตโนมัติของ w3' });
+    expect(auto).not.toBeChecked();
+    await user.click(auto);
+    await user.dblClick(card.getByRole('button', APPROVE));
+    expect(posts()).toEqual([answered({ kind: 'plan_delta', decision: 'approve', autoAccept: true })]);
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'การ์ด' })).not.toBeInTheDocument());
+  });
+
+  it('sends my reason with a refusal, and none when I gave none', async () => {
+    const { tray, posts, user } = await show([deltaCard(), deltaCard({ key: 'w4' }, 'a2')]);
+    const [first] = tray.getAllByRole('article');
+    await user.type(within(first!).getByRole('textbox', { name: 'เหตุผลถ้าไม่อนุมัติ (ไม่ใส่ก็ได้)' }), 'ทำเอง');
+    await user.click(within(first!).getByRole('button', REFUSE));
+    await waitFor(() => expect(tray.getAllByRole('article')).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, CLICK_COOLDOWN_MS));
+    await user.click(tray.getByRole('button', REFUSE));
+    expect(posts()).toEqual([answered({ kind: 'plan_delta', decision: 'refuse', message: 'ทำเอง' }), answered({ kind: 'plan_delta', decision: 'refuse' }, 'a2')]);
+  });
+
+  it('warns of what is the user’s call, says what a worker of the plan waits for, and has no switch on Ollama', async () => {
+    const warnings: PlanDeltaRequest['warnings'] = [
+      { kind: 'max_workers', max: 4, count: 5 },
+      { kind: 'task_budget', capUsd: 2, usedUsd: 1.8, budgetUsd: 0.4 },
+    ];
+    const { tray } = await show([deltaCard({ warnings }), deltaCard({ key: 'w2', planned: true, autoAccept: true, waitsFor: ['w1'], provider: 'ollama', effort: null, modelLabel: 'qwen3:4b' }, 'a2')]);
+    const [outside, planned] = tray.getAllByRole('article').map((a) => within(a));
+    expect(outside!.getByText(/^task นี้จะมี worker 5 ตัว เกิน 4 ตัว/u)).toBeInTheDocument();
+    expect(outside!.getByText(/^task ใช้ไปแล้ว \$1\.80 จาก cap \$2\.00 ถ้า w3 ใช้ budget \$0\.40 ครบจะเกิน cap/u)).toBeInTheDocument();
+    expect(tray.getByRole('article', { name: 'main coder ขอเริ่ม w2' })).toBeInTheDocument();
+    expect(planned!.getByText('w2 อยู่ในแผน ตั้งไว้ว่ารอคุณกดเริ่ม')).toBeInTheDocument();
+    expect(planned!.getByText(/^ยังรอ report จาก w1 /u)).toBeInTheDocument();
+    expect(planned!.queryByRole('switch')).not.toBeInTheDocument();
+    expect(planned!.getByRole('button', { name: 'เริ่ม w2' })).toBeInTheDocument();
+    expect(planned!.getByRole('button', { name: 'ไม่เริ่ม' })).toBeInTheDocument();
+  });
+
+  it('shows the switch of a worker of the plan as the Plan card set it', async () => {
+    const { tray } = await show([deltaCard({ key: 'w2', planned: true, autoAccept: true })]);
+    expect(tray.getByRole('switch', { name: 'อนุมัติอัตโนมัติของ w2' })).toBeChecked();
+  });
+
+  it('takes no second answer while the first is on its way, also after the hold', async () => {
+    const { tray, posts } = await show([deltaCard()], { status: 'idle' }, { 'POST /approvals/a1': () => new Promise(() => {}) });
+    const { user, pass } = stopTheClock();
+    await user.click(tray.getByRole('button', APPROVE));
+    await pass(CLICK_COOLDOWN_MS * 4);
+    expect(tray.getByRole('button', REFUSE)).toBeDisabled();
+    expect(tray.getByRole('switch')).toBeEnabled();
+    await user.click(tray.getByRole('button', REFUSE));
+    await user.click(tray.getByRole('button', APPROVE));
+    await pass(0);
+    expect(posts()).toEqual([answered({ kind: 'plan_delta', decision: 'approve', autoAccept: false })]);
+  });
+
+  it('takes no Ctrl+Enter, and the focus goes to the card, never to one of its buttons', async () => {
+    const { tray, posts, user } = await show([deltaCard()]);
+    const card = tray.getByRole('article');
+    await waitFor(() => expect(card).toHaveFocus());
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    expect(posts()).toEqual([]);
+  });
+
+  describe('shares the hold after a click with the approval cards, both ways', () => {
+    const press = async ({ user, pass }: ReturnType<typeof stopTheClock>, button: HTMLElement) => {
+      await user.click(button);
+      await pass(0);
+    };
+
+    it('of its own session and of others, after its answer', async () => {
+      const { tray, posts } = await show([deltaCard(), toolCard({}, 'a2'), toolCard({ input: { command: 'ls' } }, 'a3', 's2')]);
+      const clock = stopTheClock();
+      await press(clock, tray.getByRole('button', APPROVE));
+      expect(tray.getAllByRole('article')).toHaveLength(2);
+      for (const button of tray.getAllByRole('button', ALLOW)) await press(clock, button);
+      expect(posts()).toHaveLength(1);
+      await clock.pass(CLICK_COOLDOWN_MS);
+      await press(clock, tray.getAllByRole('button', ALLOW)[0]!);
+      expect(posts()).toHaveLength(2);
+    });
+
+    it('after an answer on an approval card, of whichever session', async () => {
+      for (const sessionId of ['s1', 's2']) {
+        const { tray, posts, unmount } = await show([toolCard({}, 'a1', sessionId), deltaCard({}, 'a2')]);
+        const clock = stopTheClock();
+        await press(clock, tray.getByRole('button', ALLOW));
+        await press(clock, tray.getByRole('button', APPROVE));
+        await press(clock, tray.getByRole('button', REFUSE));
+        expect(posts()).toHaveLength(1);
+        await clock.pass(CLICK_COOLDOWN_MS);
+        await press(clock, tray.getByRole('button', REFUSE));
+        expect(posts()).toHaveLength(2);
+        unmount();
+        vi.useRealTimers();
+      }
+    });
   });
 });
