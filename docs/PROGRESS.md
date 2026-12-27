@@ -177,9 +177,10 @@ Order since 2026-12-25 (the user): 6a, then 7, 8, 8a, 8b and 9, one step per ses
     - Tests: see the log of commit 3
   - [x] The user's browser check (steps in the handoff of 2026-12-25): passed, reported on 2026-12-27 (the result, the fold, a message sent during the work)
   - [x] What 6a settled from the code: approved by the user on 2026-12-27 (the step count counts every row, the headline keeps links, the result is an `article` and not a landmark), except the wait before a fold, which the entry below replaces
-- [ ] After step 6a: an open row holds back only the fold (decided by the user on 2026-12-27; one commit)
-  - [ ] At the bottom, the headline and the worker rows show at once, a row open or not. An open row holds back only the fold, and only while it is on the screen; one scrolled past does not. Scrolled up, everything waits, as before
-  - [ ] DESIGN.md: the bullet "ไม่พับขณะ user อ่าน" in "ผลของงานและแถวพับ"
+- [x] After step 6a: an open row holds back only the fold (decided by the user on 2026-12-27; one commit)
+  - [x] At the bottom, the headline and the worker rows show at once, a row open or not. An open row holds back only the fold, and only while it is on the screen; one scrolled past does not. Scrolled up, everything waits, as before
+  - [x] DESIGN.md: the bullet "ไม่พับขณะ user อ่าน" in "ผลของงานและแถวพับ"
+  - Files: `apps/web/src/components/transcript.tsx` (`useFolds` becomes `useStages`, `Folded` becomes `RoundView`), `components/result.tsx` (`data-result` on the article), `apps/web/test/live.test.tsx`, `docs/DESIGN.md`
 - [ ] Step 7. Workers outside the plan (decided by the user on 2026-12-14, 2026-12-20 and 2026-12-27; DESIGN.md "Plan delta card" in "Worker, คิว และ write lock", decisions 1 to 10)
   - [ ] Commit a, the card: app stores it and the page shows and answers it, but nothing creates it yet, so that no commit leaves main waiting for a card that cannot be shown
     - [ ] `plan_delta` in `PendingApproval` and `ApprovalDecision` (`packages/shared/src/api.ts`, whose comment says that it joins in P3); a row in `approvals` of main's session, without a `toolUseId`; `pages/task-view.tsx` takes every card but "budget" to have one
@@ -674,3 +675,12 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - Compared with what DESIGN.md said already: no decision of 2026-12-27 contradicts it. The older lines (a key outside the plan needs an agent; a key in the plan takes none; "รอฉันกด" uses the same card when main calls the worker; one card in plan mode; the decision not synthetic; auto-accept off for a worker outside the plan) agree, and stay.
 - Dropped from this file: the note "Main is `idle` between turns while it waits" of the old checklist, and the idea "Main is `waiting` between turns" under "Ideas for building". Decision 6 says the task counts as waiting; which status main's session has stays open until the code is read.
 - Tests: not run, no code changed.
+
+### After step 6a: an open row holds back only the fold (2026-12-27)
+
+- Files: see the checklist entry.
+- The code did not work like this: a result waited until the user was at the bottom with every row of the round closed, and until then main's text stayed as it was. Now a round with a result has three stages: waiting (scrolled up, as before), shown (main's text is the result: name and time, headline, worker rows, the rest), folded.
+- How: each round is one `RoundView` whose rows are one keyed list in every stage, so React keeps their state from one stage to the next. "On the screen" is the open row's `li` (or `details`) crossing the viewport. When the stage changes and the user was at the bottom, the page scrolls to the bottom again, because the result is taller than main's text was.
+- Settled from the code, not asked: an open row inside the result does not hold back the fold, since the fold does not hide it; it stays open when the work folds. A row open below the screen does not hold it back either, because nothing that the user reads moves away then.
+- Tests: typecheck and lint pass; 1,510 tests pass in 72 files (3 new, 1 replaced). Not seen in a browser yet.
+- Broken on purpose: 9 changes, one at a time (no wait while scrolled up, open rows never on the screen, any open row holds, a row below the screen holds, rows of the result hold, the result's key changes between stages, the rows remount when the result shows, no scroll after a stage change, no "shown" stage). Each made a test fail.

@@ -1,5 +1,5 @@
-import { Fragment, memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode, RefObject } from 'react';
+import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactElement, ReactNode, RefObject } from 'react';
 import { splitWorkerMail } from '@harness/shared';
 import type { HarnessMessageEvent, RestoreNotice, SessionDto, WorkerMailPart } from '@harness/shared';
 import { currentActivity } from '@/lib/activity.ts';
@@ -103,7 +103,7 @@ export function TranscriptView({ open, session, name, waitingCalls }: { open: Op
   );
 }
 
-type Render = (items: readonly TranscriptItem[]) => ReactNode;
+type Render = (items: readonly TranscriptItem[]) => ReactElement[];
 
 /**
  * Main's transcript in rounds (DESIGN.md "ผลของงาน"). A round with a result is folded: the user's messages,
@@ -111,69 +111,98 @@ type Render = (items: readonly TranscriptItem[]) => ReactNode;
  */
 function Rounds({ transcript: { items, results }, loading, atBottom, sessionId, name, render }: { transcript: Transcript; loading: boolean; atBottom: RefObject<boolean>; sessionId: string; name: string; render: Render }) {
   const { before, rounds } = useMemo(() => roundsOf(items, results), [items, results]);
-  const folds = useFolds(
+  const stages = useStages(
     rounds.flatMap((round) => (round.result === null ? [] : [{ round: round.key, text: items[round.result]!.key }])),
     loading,
     atBottom,
   );
+  // A result is taller than main's text was: whoever was at the bottom stays there.
+  useLayoutEffect(() => {
+    if (atBottom.current) document.documentElement.scrollTop = document.documentElement.scrollHeight;
+  }, [stages, atBottom]);
   return (
     <>
       {render(items.slice(0, before))}
       {rounds.map((round) => (
-        // `contents`: the rows stay items of the transcript's column; the element only marks where the round is.
-        <div key={`${sessionId}:${round.key}`} data-round={round.key} className="contents">
-          {round.result !== null && folds.has(items[round.result]!.key) ? <Folded items={items} round={round} name={name} render={render} /> : render(items.slice(round.from, round.to))}
-        </div>
+        <RoundView key={`${sessionId}:${round.key}`} items={items} round={round} stage={round.result === null ? undefined : stages.get(items[round.result]!.key)} name={name} render={render} />
       ))}
     </>
   );
 }
 
-function Folded({ items, round, name, render }: { items: readonly TranscriptItem[]; round: Round; name: string; render: Render }) {
-  const { start, parts, result, reports } = useMemo(() => foldRound(items, round), [items, round]);
+/**
+ * One list of keyed rows in every stage, so that a row keeps its state from one stage to the next: one that is
+ * open while the result shows stays open, and so does a row of the result when the work folds.
+ */
+function RoundView({ items, round, stage, name, render }: { items: readonly TranscriptItem[]; round: Round; stage: Stage | undefined; name: string; render: Render }) {
+  const folded = useMemo(() => (stage === undefined ? null : foldRound(items, round)), [items, round, stage]);
+  let rows: ReactElement[];
+  if (folded === null) rows = render(items.slice(round.from, round.to));
+  else {
+    const result = <ResultView key={`result:${folded.result.key}`} item={folded.result} name={name} reports={folded.reports} />;
+    rows =
+      stage === 'shown'
+        ? [...render(items.slice(round.from, round.result!)), result, ...render(items.slice(round.result! + 1, round.to))]
+        : [
+            ...render([folded.start]),
+            ...folded.parts.flatMap((part): ReactElement[] =>
+              part.kind === 'message'
+                ? render([part.item])
+                : [
+                    <FoldRow key={part.key} stretch={part}>
+                      {render(part.items)}
+                    </FoldRow>,
+                  ],
+            ),
+            result,
+          ];
+  }
+  // `contents`: the rows stay items of the transcript's column; the element only marks where the round is.
   return (
-    <>
-      {render([start])}
-      {parts.map((part) =>
-        part.kind === 'message' ? (
-          <Fragment key={part.item.key}>{render([part.item])}</Fragment>
-        ) : (
-          <FoldRow key={part.key} stretch={part}>
-            {render(part.items)}
-          </FoldRow>
-        ),
-      )}
-      <ResultView item={result} name={name} reports={reports} />
-    </>
+    <div data-round={round.key} className="contents">
+      {rows}
+    </div>
   );
 }
 
+/** A result shows in place of main's text, then the work above it folds. */
+type Stage = 'shown' | 'folded';
+
 /**
- * The results that fold their round, by the key of their text. Those that are there when the transcript
- * opens, or come while it loads, fold at once. One that comes while the user reads in its round, scrolled up
- * or with a row open in it, folds only once they are back at the bottom with its rows closed: text must not
- * move away while they read.
+ * How far each result has got, by the key of its text. Those that are there when the transcript opens, or
+ * come while it loads, fold at once. While the user has scrolled up nothing changes, so that text does not
+ * move away while they read. At the bottom the result shows at once, and the work folds as soon as no open
+ * row of the round is on the screen: one they have scrolled past does not hold it back, nor does a row of the
+ * result, which stays where it is.
  */
-function useFolds(results: readonly { round: string; text: string }[], loading: boolean, atBottom: RefObject<boolean>): ReadonlySet<string> {
-  const [folds, setFolds] = useState<ReadonlySet<string>>(() => new Set(results.map((r) => r.text)));
+function useStages(results: readonly { round: string; text: string }[], loading: boolean, atBottom: RefObject<boolean>): ReadonlyMap<string, Stage> {
+  const [stages, setStages] = useState<ReadonlyMap<string, Stage>>(() => new Map(results.map((r) => [r.text, 'folded'])));
   const waiting = results
-    .filter((r) => !folds.has(r.text))
-    .map((r) => `${r.round}>${r.text}`)
+    .filter((r) => stages.get(r.text) !== 'folded')
+    .map((r) => `${r.round}>${r.text}>${stages.get(r.text) ?? ''}`)
     .join(' ');
   useLayoutEffect(() => {
     if (!waiting) return;
-    const pending = waiting.split(' ').map((pair) => pair.split('>') as [string, string]);
-    const reading = (round: string) => !atBottom.current || document.querySelector(`[data-round="${round}"] :is([aria-expanded="true"], details[open])`) !== null;
-    const fold = () => {
-      const now = pending.flatMap(([round, text]) => (loading || !reading(round) ? [text] : []));
-      if (now.length > 0) setFolds((old) => new Set([...old, ...now]));
+    const pending = waiting.split(' ').map((entry) => entry.split('>') as [string, string, Stage | '']);
+    const openOnScreen = (round: string) =>
+      [...document.querySelectorAll(`[data-round="${round}"] :is([aria-expanded="true"], details[open])`)].some((control) => {
+        if (control.closest('[data-result]')) return false;
+        const { top, bottom } = (control.closest('li, details') ?? control).getBoundingClientRect();
+        return bottom > 0 && top < window.innerHeight;
+      });
+    const advance = () => {
+      const now = pending.flatMap(([round, text, stage]): [string, Stage][] => {
+        const next: Stage | undefined = loading ? 'folded' : !atBottom.current ? undefined : openOnScreen(round) ? 'shown' : 'folded';
+        return next === undefined || next === stage ? [] : [[text, next]];
+      });
+      if (now.length > 0) setStages((old) => new Map([...old, ...now]));
     };
-    fold();
+    advance();
     // Once the page has taken the scroll or the click.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const later = () => {
       clearTimeout(timer);
-      timer = setTimeout(fold, 0);
+      timer = setTimeout(advance, 0);
     };
     window.addEventListener('scroll', later, { passive: true });
     document.addEventListener('click', later);
@@ -185,7 +214,7 @@ function useFolds(results: readonly { round: string; text: string }[], loading: 
       document.removeEventListener('toggle', later, true);
     };
   }, [waiting, loading, atBottom]);
-  return folds;
+  return stages;
 }
 
 function Said({ who, at, children }: { who: string; at?: number; children: ReactNode }) {

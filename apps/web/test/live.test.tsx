@@ -249,21 +249,68 @@ describe('live transcript', () => {
         fireEvent.scroll(window);
         expect(await transcript.findByRole('article', { name: 'ผลของงาน' })).toBeInTheDocument();
         expect(transcript.queryByText('w1 เสร็จแล้ว รอ w2')).not.toBeInTheDocument();
+        // Back at the bottom, and kept there however tall the result is.
+        expect(top).toBe(3000);
       } finally {
         for (const key of ['scrollHeight', 'clientHeight', 'scrollTop']) Reflect.deleteProperty(page, key);
       }
     });
 
-    it('that comes while a row of the round is open folds the work once it is closed', async () => {
-      const { transcript, user } = await open(work);
-      const row = await transcript.findByRole('button', { name: /^w1coder/u });
-      FakeSocket.last.connect();
-      await user.click(row);
-      FakeSocket.last.event(recorded(7, 6));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(transcript.queryByRole('article')).not.toBeInTheDocument();
-      await user.click(row);
-      expect(await transcript.findByRole('article', { name: 'ผลของงาน' })).toBeInTheDocument();
+    describe('that comes while I am at the bottom with a row of the round open', () => {
+      // jsdom lays nothing out: every element gets this box, which the tests move.
+      let box = { top: 100, bottom: 140 };
+      beforeEach(() => {
+        box = { top: 100, bottom: 140 };
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => DOMRect.fromRect({ x: 0, y: box.top, width: 600, height: box.bottom - box.top }));
+      });
+      afterEach(() => vi.restoreAllMocks());
+      const openRowThenResult = async () => {
+        const opened = await open(work);
+        const row = await opened.transcript.findByRole('button', { name: /^w1coder/u });
+        FakeSocket.last.connect();
+        await opened.user.click(row);
+        FakeSocket.last.event(recorded(7, 6));
+        const result = within(await opened.transcript.findByRole('article', { name: 'ผลของงาน' }));
+        return { ...opened, row, result };
+      };
+
+      it('shows the headline and the rows of workers at once, keeps the row open, and folds the work once it is closed', async () => {
+        const { transcript, user, row, result } = await openRowThenResult();
+        expect(result.getByRole('heading', { level: 2 })).toHaveTextContent('แก้ login แล้ว');
+        expect(rowsOf(result)).toHaveLength(2);
+        expect(row).toBeInTheDocument();
+        expect(row).toHaveAttribute('aria-expanded', 'true');
+        expect(transcript.getByText('w1 เสร็จแล้ว รอ w2')).toBeInTheDocument();
+        expect(transcript.queryByRole('button', { name: /^ระหว่างทาง/u })).not.toBeInTheDocument();
+        expect(document.body.textContent).not.toMatch(/# แก้/u);
+
+        // A row of the result that I open neither holds the fold back nor closes with it.
+        const mine = rowsOf(result)[1]!;
+        await user.click(mine);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(transcript.getByText('w1 เสร็จแล้ว รอ w2')).toBeInTheDocument();
+        await user.click(row);
+        expect(await transcript.findByRole('button', { name: 'ระหว่างทาง w1 coder, w2 reviewer' })).toBeInTheDocument();
+        expect(transcript.queryByText('w1 เสร็จแล้ว รอ w2')).not.toBeInTheDocument();
+        expect(mine).toBeInTheDocument();
+        expect(mine).toHaveAttribute('aria-expanded', 'true');
+      });
+
+      it('folds the work once I have scrolled the open row out of sight', async () => {
+        const { transcript, row } = await openRowThenResult();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(transcript.getByText('w1 เสร็จแล้ว รอ w2')).toBeInTheDocument();
+        box = { top: -300, bottom: -260 };
+        fireEvent.scroll(window);
+        expect(await transcript.findByRole('button', { name: 'ระหว่างทาง w1 coder, w2 reviewer' })).toBeInTheDocument();
+        expect(row).not.toBeInTheDocument();
+      });
+
+      it('folds the work at once when the open row is below the screen too', async () => {
+        box = { top: 900, bottom: 940 };
+        const { transcript } = await openRowThenResult();
+        expect(await transcript.findByRole('button', { name: 'ระหว่างทาง w1 coder, w2 reviewer' })).toBeInTheDocument();
+      });
     });
 
     it('is an ordinary message again after a late report, until main answers it', async () => {

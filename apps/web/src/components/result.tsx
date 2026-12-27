@@ -21,7 +21,7 @@ export const ResultView = memo(function ResultView({ item, name, reports }: { it
     reports.map(({ key }) => ({ key, agent: sessions?.byKey.get(key)?.agent ?? null })),
   );
   return (
-    <article aria-label="ผลของงาน" className="flex min-w-0 flex-col gap-3">
+    <article aria-label="ผลของงาน" data-result="" className="flex min-w-0 flex-col gap-3">
       <div className="text-small text-muted">
         <strong className="font-semibold text-ink">{name}</strong> {formatTime(item.at)}
       </div>
