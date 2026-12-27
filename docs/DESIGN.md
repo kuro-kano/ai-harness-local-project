@@ -731,6 +731,9 @@ task เป็น `idle` เมื่อไม่มี session ทำงาน�
 **สิ่งที่ตรวจแล้ว** (2026-12-25 จาก [model config](https://code.claude.com/docs/en/model-config) และ SDK 0.3.358 กับ API ปลอมในเครื่อง ต้องวัดซ้ำกับ version ที่ติดตั้งจริง วันนี้ pin ไว้ที่ 0.3.337 คือ CLI 2.1.337):
 
 - Opus 5.6 และ Sonnet 5.6 ต้องใช้ Claude Code 2.1.354 ขึ้นไป คือ SDK 0.3.354 ขึ้นไป
+- SDK 0.3.337 ที่ pin ไว้มี method ที่ step 8a ต้องใช้ครบ แต่ไม่มี model ใหม่: วัดกับ API ปลอมในเครื่อง `supportedModels()` ของ 0.3.337 แปลง opus และ sonnet เป็น version 5.5 ส่วนของ 0.3.358 เป็น version 5.6 step 8a จึงยังเริ่มด้วย SDK ใหม่ใน commit ของมันเอง (ข้อ 1)
+- รายการของ `supportedModels()` ตาม login: กับ SDK 0.3.358 และ credential ปลอม API key กับ OAuth token ได้รายการเดียวกัน ต่างกันแค่แถว `default` และลำดับ ยังไม่ได้ลองกับ login จริงของ user (ข้อ 12)
+- type ของ SDK 0.3.337 มี window `seven_day_overage_included` ใน `rateLimitType` และ field `isUsingOverage`, `overageEnabled`, `utilization`, `surpassedThreshold` และ `errorCode: "credits_required"` ใน `SDKRateLimitInfo` ของ `rate_limit_event` ยังไม่รู้ว่า Claude Code ส่งอันไหนเมื่อใช้ส่วนของ Fable ไปเท่าไร (ข้อ 13)
 - `query.supportedModels()` ตอบโดยไม่ส่ง request ไปที่ model และบอกแค่ version ใหม่สุดของแต่ละตระกูล: opus (`claude-opus-5-6`), fable (`claude-fable-5-2`), sonnet (`claude-sonnet-5-6`), haiku (`claude-haiku-5-5`) และแถว `default` แต่ละแถวมี `resolvedModel`, `supportedEffortLevels` และ `supportsAutoMode` version เก่า เช่น `claude-opus-5-5` ไม่อยู่ในรายการ แต่ยังรันด้วย ID ได้
 - `query.setModel()` เปลี่ยน model ของ session ที่เปิดอยู่และคง effort ไว้ ถ้าให้ ID เต็มจะส่ง request เล็กหนึ่งครั้งเพื่อตรวจก่อน เอกสารบอกว่า ID ที่ไม่มีให้ถูกปฏิเสธตรงนั้น ส่วน session ที่เริ่มด้วย ID ผิดล้มตอน request แรกเท่านั้น
 - cache ของ prompt แยกตาม model หลังเปลี่ยน request ถัดไปอ่านทั้งบทสนทนาโดยไม่มี cache
@@ -750,15 +753,28 @@ task เป็น `idle` เมื่อไม่มี session ทำงาน�
 8. **ค่าใช้จ่ายตาม model ที่ตอบจริง**: คิดราคาทุก message ตาม `message.model` ของมันเอง เมื่อ Claude Code ย้าย session เอง app อัปเดต model ของ session และแสดงใน transcript และ `models.yaml` มีราคาของปลายทาง (Opus 4.8 สำหรับ Fable มี Opus 5 และ Fable 5.1 ด้วย ราคาจาก [pricing](https://platform.claude.com/docs/en/about-claude/pricing)) model ที่ไม่มีราคาไม่นับเป็น $0 เพราะ cap ของ budget จะไม่หยุดมัน: ใช้ราคาสูงสุดใน `models.yaml` และทำเครื่องหมายว่าเป็นค่าประมาณจนกว่า user จะใส่ราคาจริง
 9. **อนุมัติอัตโนมัติ**: ที่ที่อาศัย auto mode ของ Claude Code เสนอให้เฉพาะ model ที่มี `supportsAutoMode` การเปลี่ยนไป model ที่ไม่มีปิดอนุมัติอัตโนมัติและบอกเหตุผล
 
+คำตอบของ user ต่อคำถามที่เปิดไว้ตอนวางแผน (2026-12-27):
+
+10. **`config/models.yaml` ของ user ได้ model ที่ขาด**: ตอน app เริ่ม app เพิ่ม entry ของ seed (`apps/app/assets/models.yaml`) ที่ไฟล์ยังไม่มี ไม่แก้ entry ที่มีอยู่แล้ว และเขียนลง log ว่าเพิ่มอะไร comment และลำดับของไฟล์อยู่ตามเดิม entry ที่ app เพิ่มมี comment บอกว่า app เพิ่มเมื่อไร user จึงแยกออกจากของตัวเองได้
+11. **ID ที่ใช้อยู่แต่ `supportedModels()` ไม่มี** (`claude-opus-5-5` และ `claude-sonnet-5-5` ใน agent และ setting ของ user) นับเป็น ID ที่ user เพิ่มเอง และตรวจครั้งเดียว ถ้าตรวจไม่ได้ (offline หรือชน limit) เก็บไว้ตามเดิมแล้วตรวจทีหลัง สิ่งที่ใช้ได้วันนี้จึงไม่ได้ warning
+12. **รายการในโหมด API key**: วัดก่อน (ดู "สิ่งที่ตรวจแล้ว") ถ้า login จริงของ user ได้รายการเดียวกัน ใช้รายการเดียวพอ การอ่านรายการไม่ส่ง request ไปที่ model app อ่านรายการจาก query ที่ไม่ได้ระบุ model เพราะ session ที่เริ่มด้วย model เก่าได้ model นั้นเป็นแถวเพิ่ม
+13. **extra usage**: ยอมให้ paid credit หนึ่ง message ตามที่เป็นมาตั้งแต่ P1 ข้างสวิตช์ Fable ใน Settings บอกว่ามีแค่การปิด usage credits ใน claude.ai (Settings > Usage) ที่กันได้ทั้งหมด step 8a วัดด้วย API ปลอมว่า Claude Code ส่ง field ไหนของ `rate_limit_event` (ดู "สิ่งที่ตรวจแล้ว") ถ้ามี event ที่บอกว่าใช้ส่วนของ Fable ไปเท่าไร app หยุดก่อน message ที่จะเสียเงิน ไม่ใช่หลังจากนั้น
+14. **แถว `default` ของ `supportedModels()`** ไม่ขึ้นใน picker เพราะมันคือตระกูลหนึ่งในรายการอยู่แล้ว
+
 **ที่โค้ดหรือ doc นี้ตัดสินไว้แล้ว และยังเป็นแบบเดิม** (อ่านจากโค้ดที่ f8b70a9):
 
 - Planner effort มีแค่ `xhigh` และ `high` ("Defaults & configuration", `PlannerEffort`) picker ของ Planner จึงเสนอสองค่านี้เท่าที่ model รองรับ
 - task เก็บ model ของ Planner ไว้ตอนสร้าง (`tasks.planner_model`) ทุก revise ใช้ค่าเดิม ค่านี้เป็น ID เต็มหลังแปลงตามข้อ 3
-- ราคาตาม `message.model` มีอยู่แล้ว (`findPricedModel()`: ID ตรงตัว แล้ว ID ที่ยาวที่สุดที่เป็น prefix แล้ว model ของ session) สิ่งที่ใหม่คือราคาของ model ที่ไม่รู้จัก ซึ่งวันนี้เก็บเป็น $0 พร้อม warn ใน log
-- extra usage: app interrupt หลัง message แรกที่ใช้ extra usage จึงใช้ paid credit ได้ไม่เกิน 1 message ต่อครั้ง ("Token management") ข้อ 7 ไม่ได้เปลี่ยนข้อนี้
+- ราคาตาม `message.model` มีอยู่แล้ว (`findPricedModel()`: ID ตรงตัว แล้ว ID ที่ยาวที่สุดที่เป็น prefix แล้ว model ของ session)
+- extra usage: app interrupt หลัง message แรกที่ใช้ extra usage จึงใช้ paid credit ได้ไม่เกิน 1 message ต่อครั้ง ("Token management") ข้อ 7 ไม่ได้เปลี่ยนข้อนี้ ข้อ 13 เพิ่มการหยุดก่อนเมื่อมี event ที่บอกล่วงหน้า
 - auto mode กับ model ที่ไม่มี: Claude Code เริ่มเป็น `default` โดยไม่มี error และ app ปิดสวิตช์หลังเห็น mode ใน `init` ("ความต่างของ SDK" ข้อ 28) ข้อ 9 เพิ่มการตรวจก่อนเริ่ม
-- `config/models.yaml` ถูกเขียนจาก `apps/app/assets/models.yaml` เฉพาะเมื่อยังไม่มีไฟล์ ไฟล์ที่มีอยู่แล้วไม่ได้ราคาของ model ใหม่เอง
+- `config/models.yaml` ถูกเขียนทั้งไฟล์จาก `apps/app/assets/models.yaml` เฉพาะเมื่อยังไม่มีไฟล์
 - window ของ limit ที่ app รู้จักวันนี้: `five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet` ยังไม่รู้ว่า Fable มี window ของตัวเองหรือไม่
+
+**ที่โค้ดทำวันนี้แต่ไม่อยู่ต่อ** (ข้อความก่อนหน้านี้บอกว่าอยู่ต่อ คำตัดสินของ user ชนะ):
+
+- model ที่ไม่มีราคาเก็บเป็น $0 พร้อม warn ใน log: ไม่อยู่ต่อ แม้มี warn เพราะ cap ของ budget จะไม่หยุดมัน ได้ราคาสูงสุดใน `models.yaml` และเครื่องหมายว่าเป็นค่าประมาณ (ข้อ 8)
+- ไฟล์ `config/models.yaml` ที่มีอยู่แล้วไม่ได้ model ใหม่เอง: ไม่อยู่ต่อ app เพิ่มตัวที่ขาดตอนเริ่ม (ข้อ 10)
 
 **Done when**: เลือก Opus 5.6 และ Sonnet 5.6 ได้ในทุกที่ของข้อ 4 และรันได้; `claude-opus-5-5` ที่พิมพ์เองใช้ได้ และ ID ผิดถูกปฏิเสธพร้อมข้อความที่ชัดเจน; เปลี่ยนจาก Sonnet เป็น Opus ใน session เดียวแล้ว ledger มีทั้งสอง; ไม่มีอะไรเริ่ม Fable ได้ระหว่างที่สวิตช์ปิด; model ที่แต่งขึ้นในคำตอบปลอมของ `supportedModels()` ขึ้นในทุก picker โดยไม่แก้โค้ด
 
@@ -780,16 +796,26 @@ task เป็น `idle` เมื่อไม่มี session ทำงาน�
 8. **ลบได้แค่ user**: ไม่มี harness tool สำหรับลบ และ endpoint ใช้ login และการตรวจ Origin เดียวกับที่เหลือ Claude Code ต้องไม่ลบเองด้วย: มันลบ transcript ที่เก่ากว่า `cleanupPeriodDays` (ค่าเริ่มต้น 30 วัน) จึงให้ทุก session ค่าที่สูงมากผ่าน option `settings` ของ SDK SDK 0.3.358 รับค่านี้ และ transcript อายุ 40 วันในโฟลเดอร์ session ของมันเองยัง resume ได้ ข้อนี้จึงเป็นแค่การกันไว้ก่อน
 9. **แท็บอื่นที่เปิดอยู่** ตามทันทีผ่าน WebSocket แท็บที่แสดง task ที่ถูกลบไปที่ New task และบอกเหตุผล
 
+คำตอบของ user ต่อคำถามที่เปิดไว้ตอนวางแผน (2026-12-27):
+
+10. **checkbox "ลบ task เหล่านี้ด้วย"** อยู่ในทั้งสอง dialog ของ workspace (ย้ายไปถังขยะ และลบถาวร) ปิดเป็นค่าเริ่มต้น dialog ที่ย้ายไปถังขยะบอกว่า task ที่ลบไปด้วยไม่กลับมาเมื่อกู้คืน หลังลบถาวร task ที่เก็บไว้ยังเปิดอ่านได้ มีป้ายว่าเป็นของ workspace ที่ถูกลบแล้ว และลบทีละ task ได้
+11. **การลบที่ไม่สำเร็จ**: task กลับมาใน rail พร้อมบรรทัดสีแดงที่บอกชื่อไฟล์ และเมนูของมันมี "ลองอีกครั้ง" จนกว่าจะลบสำเร็จ task เปิดอ่านได้แต่คุยต่อหรือ resume ไม่ได้ เพราะ transcript ของมันอาจหายไปแล้ว
+
 **ที่โค้ดหรือ doc นี้ตัดสินไว้แล้ว และยังเป็นแบบเดิม** (อ่านจากโค้ดที่ f8b70a9):
 
-- `usage.task_id` และ `usage.session_id` เป็น `ON DELETE SET NULL` แถวของ task ที่ถูกลบจึงจะเสียชื่อ task และ agent ไป ข้อ 1 ต้องเก็บชื่อ task (และ agent เพื่อให้ยอดตาม agent ของ P4 ไม่เปลี่ยน) ไว้ในแถวก่อนลบ หน้า Usage วันนี้มีแค่ยอดของวันและ limit ของ plan ยอดตาม task มากับ P4
+- `usage.task_id` และ `usage.session_id` เป็น `ON DELETE SET NULL` หน้า Usage วันนี้มีแค่ยอดของวันและ limit ของ plan ยอดตาม task มากับ P4
 - `tasks.workspace_id` ไม่มี `ON DELETE`, `restores` ถูกลบตาม workspace (`ON DELETE CASCADE`) และ `workspaces.name` เป็น UNIQUE แถวของ workspace ในถังขยะจึงต้องอยู่ต่อ (task ของมันยังอ่านได้ตามข้อ 3) โดยไม่กันชื่อของ workspace ใหม่
 - จุดย้อนไฟล์อยู่ที่ `/sessions/snapshots/<ชื่อ workspace>` ตามชื่อ ใน mount อื่น (`sessions/`) จึงย้ายไปกับโฟลเดอร์ใน rename เดียวกันไม่ได้ ต้องย้ายไปที่พักของมันเองใน `/sessions/snapshots/` ซึ่งเป็น rename ครั้งเดียวเหมือนกัน
 - ชื่อ workspace ต้องขึ้นต้นด้วยตัวอักษรหรือตัวเลข (`WORKSPACE_NAME_RE`) ชื่อถังขยะที่ขึ้นต้นด้วย `.` จึงไม่มีทางเป็น workspace ได้
 - โฟลเดอร์ของ Planner คือ `/sessions/planner-<task id>`
-- วันนี้ option `settings` ไปถึงแค่ session ของ Claude (สำหรับ `autoMode`) session บน Ollama ไม่ได้เลย ข้อ 8 ต้องให้ทุก session รวม Planner และ session บน Ollama ส่วน `managedSettings` ทิ้ง `cleanupPeriodDays` ไปเงียบๆ (type ของ SDK 0.3.337) จึงใช้แทนไม่ได้
+- `managedSettings` ทิ้ง `cleanupPeriodDays` ไปเงียบๆ (type ของ SDK 0.3.337) จึงใช้แทน option `settings` ไม่ได้
 - ไฟล์แนบยังไม่มี phase ไหนทำ และ "วางแผน" บอกแค่ `.harness/uploads/` ข้อ 1 กำหนดโฟลเดอร์ย่อยต่อ task ไว้ให้ตอนที่ทำ
 - `GET /api/workspaces/:name/snapshots` บอกไว้แล้วว่า session ของจุดหนึ่งว่างได้เมื่อ session ถูกลบ และ app เรียก turn ของ session ที่หายไปแล้วว่า "a session that is gone" ในข้อความแจ้งหลังย้อนไฟล์
+
+**ที่โค้ดทำวันนี้แต่ไม่อยู่ต่อ** (ข้อความก่อนหน้านี้บอกว่าอยู่ต่อ คำตัดสินของ user ชนะ):
+
+- แถวใน `usage` ของ task ที่ถูกลบเสียชื่อ task และ agent ไป เพราะ `ON DELETE SET NULL`: ไม่อยู่ต่อ หลังลบ แถวยังมีชื่อ task และ agent (agent ด้วยเพื่อให้ยอดตาม agent ของ P4 ไม่เปลี่ยน) หน้า Usage จึงยังแสดงค่าใช้จ่ายใต้ชื่อนั้น (ข้อ 1) migration เก็บสองค่านี้ไว้ในแถวก่อนลบ
+- option `settings` ไปถึงแค่ session ของ Claude (สำหรับ `autoMode`) session บน Ollama ไม่ได้เลย: ไม่อยู่ต่อ ทุก session รวม Planner และ session บน Ollama ได้ `cleanupPeriodDays` (ข้อ 8)
 
 **Done when**: task ที่ลบแล้วหายไปจาก rail, database และ disk ขณะที่ไฟล์ของมันใน workspace และค่าใช้จ่ายยังอยู่; kill app หรือ runner กลางการลบแล้ว restart ไม่มีอะไรค้างครึ่งทาง; workspace ไปถังขยะแล้วกลับมาพร้อมจุดย้อนไฟล์; workspace ใหม่ที่ชื่อเดียวกันเริ่มโดยไม่มีจุดย้อนไฟล์เลย; การลบระหว่าง turn ถูกปฏิเสธ
 
