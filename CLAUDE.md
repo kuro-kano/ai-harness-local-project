@@ -21,4 +21,4 @@ If this conversation continues from a compaction summary:
    Decisions not in DESIGN.md: <list>
 
 ## When you stop
-When you stop, end your report with a handoff prompt for the next session in this format.
+When you stop work on a phase, end your report with a handoff prompt for the next session in this format. That means: a step is committed and waits for my check, the context was compacted, or you need a decision from me before you can go on. Answers to questions, reviews and audits do not need one.
