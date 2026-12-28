@@ -109,7 +109,7 @@ describe('live transcript', () => {
       { type: 'report', key: 'w4', status: 'blocked' },
     ];
     const workers = ['w1', 'w2', 'w3', 'w4'].map((key, i) => session({ id: `s-${key}`, role: 'worker', key, agent: ['coder', 'researcher', 'writer', 'reviewer'][i], parentId: 's1', costUsd: 0.5 + i }));
-    const withWorkers = () => ({ ...taskDetail(), sessions: [session(), ...workers] });
+    const withWorkers = () => taskDetail({}, { sessions: [session(), ...workers] });
 
     it('are rows like a Bash call, one for each, in order, and never their tags', async () => {
       const { transcript } = await openTask([event(1, 'harness.message', { text: reports, origin: 'worker', from })], { 'GET /tasks/t1': withWorkers });
@@ -172,7 +172,7 @@ describe('live transcript', () => {
     const final = '# แก้ login แล้ว\n\n- **w1 coder**: แก้ `auth.ts` แล้ว\n- w2: ตรวจแล้ว ไม่มีปัญหา\n\nเหลือ deploy อย่างเดียว';
     const work = [ask(1, 'Fix the login', true), said(2, 'ให้ w1 แก้ และ w2 ตรวจ'), report(3, 'w1', 'done', 'Fixed the login.'), said(4, 'w1 เสร็จแล้ว รอ w2'), report(5, 'w2', 'partial', 'Reviewed most of it.'), said(6, final)];
     const workers = [session({ id: 's-w1', role: 'worker', key: 'w1', agent: 'coder', parentId: 's1', status: 'idle' }), session({ id: 's-w2', role: 'worker', key: 'w2', agent: 'reviewer', parentId: 's1', status: 'idle' })];
-    const detail = () => ({ ...taskDetail({ status: 'idle' }), sessions: [session({ status: 'idle' }), ...workers] });
+    const detail = () => taskDetail({ status: 'idle' }, { sessions: [session({ status: 'idle' }), ...workers] });
     const open = (stored: SessionEventDto[]) => openTask(stored, { 'GET /tasks/t1': detail });
     const rowsOf = (result: ReturnType<typeof within>) => within(result.getByRole('list', { name: 'worker ที่ส่ง report ในรอบนี้' })).getAllByRole('button');
 
@@ -629,7 +629,8 @@ describe('what a session is doing', () => {
     let status: 'waiting' | 'idle' = 'waiting';
     const { transcript, refresh } = await openTask([init, ...answered(2, tests)], { 'GET /tasks/t1': () => taskDetail({ status }) });
     await transcript.findByRole('button', { name: /Run the tests/ });
-    expect(mainNode()).toHaveTextContent(/^main coderรอคุณ$/);
+    // The card that it waits at, as app says.
+    expect(mainNode()).toHaveTextContent(/^main coderรอคุณอนุมัติ$/);
     expect(transcript.queryByRole('status')).not.toBeInTheDocument();
     status = 'idle';
     await refresh();

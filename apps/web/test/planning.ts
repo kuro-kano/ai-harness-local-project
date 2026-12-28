@@ -46,6 +46,7 @@ export const planning = (planner: Partial<PlannerDto> = {}, plans: PlanVersionDt
     ...base,
     task: { ...base.task, status: 'planning' },
     sessions: [],
+    nodes: [],
     planner: { state: 'drafting', model: 'claude-opus-5-5', effort: 'xhigh', startedAt: Date.now(), lastDraft: null, costUsd: 0.24, ...planner },
     plans,
   };

@@ -583,6 +583,8 @@ export const SessionNode = z.object({
   key: WorkerKey,
   /** Null for a worker that has no session yet: there is no transcript to open. */
   sessionId: z.string().nullable(),
+  /** The agent that runs it, or would: the session's, else the plan's, else its newest card's. */
+  agent: z.string(),
   state: NodeState,
 });
 export type SessionNode = z.infer<typeof SessionNode>;

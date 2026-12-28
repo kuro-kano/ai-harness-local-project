@@ -1,4 +1,4 @@
-import type { SessionDto, SessionEventDto, TaskDetail } from '@harness/shared';
+import type { NodeState, SessionDto, SessionEventDto, SessionNode, TaskDetail } from '@harness/shared';
 
 /** Stored events and tasks for the transcript and card tests. */
 export const event = (seq: number, type: string, payload: unknown): SessionEventDto => ({ seq, type, payload, createdAt: 1_765_000_000_000 + seq });
@@ -44,7 +44,26 @@ export const session = (overrides: Partial<SessionDto> = {}): SessionDto => ({
   ...overrides,
 });
 
-export const taskDetail = (sessionOverrides: Partial<SessionDto> = {}, overrides: Partial<TaskDetail> = {}): TaskDetail => ({
+/** What app says about the nodes of these sessions when a test does not say: nobody waits for a report, a lock or a slot of its own. */
+export const nodesOf = (sessions: readonly SessionDto[]): SessionNode[] =>
+  sessions.map((s) => ({ key: s.role === 'main' ? 'main' : (s.key ?? 'w'), sessionId: s.id, agent: s.agent, state: fixtureState(s) }));
+
+function fixtureState(s: SessionDto): NodeState {
+  switch (s.status) {
+    case 'running':
+      return { kind: 'working' };
+    case 'queued':
+      return { kind: 'queued', hold: 'slot' };
+    case 'waiting':
+      return { kind: 'approval', card: 'tool' };
+    case 'limited':
+      return { kind: 'limit', resetsAt: s.limit?.resetsAt ?? null };
+    default:
+      return { kind: 'status' };
+  }
+}
+
+export const taskDetail = (sessionOverrides: Partial<SessionDto> = {}, overrides: Partial<TaskDetail> = {}): TaskDetail => withNodes({
   task: {
     id: 't1',
     title: 'แก้ README',
@@ -55,7 +74,6 @@ export const taskDetail = (sessionOverrides: Partial<SessionDto> = {}, overrides
     workspace: { id: 'w1', name: 'demo' },
   },
   sessions: [session(sessionOverrides)],
-  nodes: [],
   pendingApprovals: [],
   planner: { state: 'skipped', model: null, effort: 'xhigh', startedAt: null, lastDraft: null, costUsd: 0 },
   plans: [
@@ -85,4 +103,6 @@ export const taskDetail = (sessionOverrides: Partial<SessionDto> = {}, overrides
   planValidation: { agents: [{ name: 'writer', role: 'both' }], modelIds: ['claude-sonnet-5-5'], maxWorkers: 5, taskBudgetCapUsd: 2 },
   costUsd: 0.25,
   ...overrides,
-});
+}, overrides.nodes);
+
+const withNodes = (detail: Omit<TaskDetail, 'nodes'>, nodes?: SessionNode[]): TaskDetail => ({ ...detail, nodes: nodes ?? nodesOf(detail.sessions) });

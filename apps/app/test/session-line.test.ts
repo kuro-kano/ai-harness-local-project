@@ -94,25 +94,25 @@ describe('the nodes', () => {
     await boot();
     const { taskId, main } = await startTask([{}, { key: 'w2', run: 'manual' }, { key: 'w3', run: 'manual' }]);
     expect(await nodes(taskId)).toEqual([
-      { key: 'main', sessionId: main, state: WORKING },
-      { key: 'w1', sessionId: null, state: NOT_STARTED },
-      { key: 'w2', sessionId: null, state: NOT_STARTED },
-      { key: 'w3', sessionId: null, state: NOT_STARTED },
+      { key: 'main', sessionId: main, agent: 'coder', state: WORKING },
+      { key: 'w1', sessionId: null, agent: 'reader', state: NOT_STARTED },
+      { key: 'w2', sessionId: null, agent: 'reader', state: NOT_STARTED },
+      { key: 'w3', sessionId: null, agent: 'reader', state: NOT_STARTED },
     ]);
 
     await spawn(main, 'x1', { brief: 'Check the docs.', agent: 'reader' });
-    expect((await nodes(taskId)).at(-1)).toEqual({ key: 'x1', sessionId: null, state: { kind: 'card', planned: false } });
+    expect((await nodes(taskId)).at(-1)).toEqual({ key: 'x1', sessionId: null, agent: 'reader', state: { kind: 'card', planned: false } });
     await spawn(main, 'w2');
     await spawn(main, 'w3');
     const w1 = await spawn(main, 'w1');
     await play(main, SUCCESS, IDLE);
     // Main is idle, and the task waits for the user: main's line names the cards, oldest first.
     expect(await nodes(taskId)).toEqual([
-      { key: 'main', sessionId: main, state: { kind: 'cards', cards: [{ key: 'x1', planned: false }, { key: 'w2', planned: true }, { key: 'w3', planned: true }] } },
-      { key: 'w1', sessionId: w1, state: WORKING },
-      { key: 'w2', sessionId: null, state: { kind: 'card', planned: true } },
-      { key: 'w3', sessionId: null, state: { kind: 'card', planned: true } },
-      { key: 'x1', sessionId: null, state: { kind: 'card', planned: false } },
+      { key: 'main', sessionId: main, agent: 'coder', state: { kind: 'cards', cards: [{ key: 'x1', planned: false }, { key: 'w2', planned: true }, { key: 'w3', planned: true }] } },
+      { key: 'w1', sessionId: w1, agent: 'reader', state: WORKING },
+      { key: 'w2', sessionId: null, agent: 'reader', state: { kind: 'card', planned: true } },
+      { key: 'w3', sessionId: null, agent: 'reader', state: { kind: 'card', planned: true } },
+      { key: 'x1', sessionId: null, agent: 'reader', state: { kind: 'card', planned: false } },
     ]);
 
     await decide(taskId, 'x1', 'refuse');
@@ -122,11 +122,11 @@ describe('the nodes', () => {
     const w3 = h.ctx.db.select().from(sessions).where(eq(sessions.key, 'w3')).get()!.id;
     expect(await nodes(taskId)).toEqual([
       // Woken by the answers.
-      { key: 'main', sessionId: main, state: WORKING },
-      { key: 'w1', sessionId: w1, state: WORKING },
-      { key: 'w2', sessionId: null, state: { kind: 'refused', planned: true } },
-      { key: 'w3', sessionId: w3, state: WORKING },
-      { key: 'x1', sessionId: null, state: { kind: 'refused', planned: false } },
+      { key: 'main', sessionId: main, agent: 'coder', state: WORKING },
+      { key: 'w1', sessionId: w1, agent: 'reader', state: WORKING },
+      { key: 'w2', sessionId: null, agent: 'reader', state: { kind: 'refused', planned: true } },
+      { key: 'w3', sessionId: w3, agent: 'reader', state: WORKING },
+      { key: 'x1', sessionId: null, agent: 'reader', state: { kind: 'refused', planned: false } },
     ]);
 
     // Asked again, the card wins over the refusal.

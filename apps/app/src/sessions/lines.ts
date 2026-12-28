@@ -116,7 +116,8 @@ export class SessionLines {
     };
     const workers = rows.filter((row) => row.role === 'worker' && row.key !== null);
     const opened = this.#opened(taskId);
-    const planned = plannedWorkers(taskId).map((w) => w.key);
+    const plan = plannedWorkers(taskId);
+    const planned = plan.map((w) => w.key);
     // Outside the plan, by when each first came: its first card, or its session.
     const came = new Map<string, number>();
     for (const { key, at } of [...opened, ...workers.map((w) => ({ key: w.key!, at: w.createdAt }))]) {
@@ -126,11 +127,12 @@ export class SessionLines {
 
     const nodes = [...planned, ...outside].map((key): SessionNode => {
       const worker = workers.find((w) => w.key === key);
-      if (worker) return { key, sessionId: worker.id, state: this.#worker(worker, task) };
-      return { key, sessionId: null, state: this.#notStarted(key, task, opened) };
+      if (worker) return { key, sessionId: worker.id, agent: worker.agent, state: this.#worker(worker, task) };
+      const agent = plan.find((w) => w.key === key)?.agent ?? opened.filter((one) => one.key === key).at(-1)?.agent ?? '';
+      return { key, sessionId: null, agent, state: this.#notStarted(key, task, opened) };
     });
     const busy = nodes.filter(({ sessionId, state }) => AT_WORK.includes(state.kind) || (state.kind === 'status' && workers.find((w) => w.id === sessionId)?.status === 'idle'));
-    return [{ key: 'main', sessionId: main.id, state: this.#main(main, task, busy.map((node) => node.key)) }, ...nodes];
+    return [{ key: 'main', sessionId: main.id, agent: main.agent, state: this.#main(main, task, busy.map((node) => node.key)) }, ...nodes];
   }
 
   /**
@@ -241,10 +243,10 @@ export class SessionLines {
   }
 }
 
-const OPENED = PlanDeltaRequest.pick({ key: true, planned: true });
+const OPENED = PlanDeltaRequest.pick({ key: true, agent: true, planned: true });
 /** The user's answer "ไม่อนุมัติ" or "ไม่เริ่ม" (`ApprovalDecision`). A card that was withdrawn is `expired`. */
 const REFUSED = z.object({ kind: z.literal('plan_delta'), decision: z.literal('refuse') });
-type Opened = { key: string; planned: boolean; refused: boolean; at: number };
+type Opened = { key: string; agent: string; planned: boolean; refused: boolean; at: number };
 
 const isDelta = (card: PendingApproval): card is DeltaCard => card.kind === 'plan_delta';
 const keysOf = (missing: readonly Missing[], why: Missing['why']) => missing.flatMap((on) => (on.why === why ? [on.key] : []));
