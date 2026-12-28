@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gt, lte, sql } from 'drizzle-orm';
 import { HARNESS_EVENT, PlannerError, SessionError, SessionLimit, plannerStateOf, validatePlan } from '@harness/shared';
-import type { LastDraft, PlanValidationContext, PlanVersionDto, PlannerDto, PlannerStatus, SessionDto, SessionStatus, TaskDetail, TaskListItem } from '@harness/shared';
+import type { LastDraft, PlanValidationContext, PlanVersionDto, PlannerDto, PlannerStatus, SessionDto, SessionNode, SessionStatus, TaskDetail, TaskListItem } from '@harness/shared';
 import type { AgentsService } from '../agents/service.ts';
 import type { Db } from '../db/client.ts';
 import { plannerTurns, plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
@@ -18,6 +18,8 @@ export type TasksServiceDeps = {
   agents: Pick<AgentsService, 'ready'>;
   models: Pick<ModelsService, 'load'>;
   settings: Pick<SettingsService, 'get'>;
+  /** What each node of the session line says (`SessionManager.nodesOf`). */
+  lines: { nodesOf(taskId: string): SessionNode[] };
 };
 
 /** Read side of tasks for the rail and the Task view. SessionManager creates and changes them. */
@@ -156,6 +158,7 @@ export class TasksService {
         workspace: task.workspace?.id ? { id: task.workspace.id, name: task.workspace.name } : null,
       },
       sessions: sessionDtos,
+      nodes: this.#deps.lines.nodesOf(id),
       pendingApprovals: this.#deps.approvals.pendingForTask(id),
       planner: this.#planner(t, planRows.some((p) => p.status === 'proposed'), turns),
       plans: planDtos,

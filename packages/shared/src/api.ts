@@ -535,6 +535,58 @@ export const SessionDto = z.object({
 });
 export type SessionDto = z.infer<typeof SessionDto>;
 
+/** A worker's Plan delta card. `planned`: a worker of the plan set to "รอฉันกด", which the card starts. */
+export const NodeCard = z.object({ key: WorkerKey, planned: z.boolean() });
+export type NodeCard = z.infer<typeof NodeCard>;
+
+/**
+ * What a node of the session line says (DESIGN.md "Session line"): what the session does, else why it waits,
+ * the first reason that applies. Data, which the web puts into words. App works it out whenever it is read
+ * and tells the browser when it changes; nothing of it is stored.
+ */
+export const NodeState = z.discriminatedUnion('kind', [
+  /** In a turn, or beginning one. The web says what it does, from its transcript ("Session กำลังทำอะไร"). */
+  z.object({ kind: z.literal('working') }),
+  /** A card of the session's own waits for the user. */
+  z.object({ kind: z.literal('approval'), card: z.enum(['tool', 'question', 'budget']) }),
+  /** Main: the Plan delta cards that wait for the user, oldest first. Main is idle meanwhile, the task `waiting`. */
+  z.object({ kind: z.literal('cards'), cards: z.array(NodeCard).min(1) }),
+  /** A worker without a session: its Plan delta card waits for the user. */
+  z.object({ kind: z.literal('card'), planned: z.boolean() }),
+  /** A worker without a session: the user refused its card. */
+  z.object({ kind: z.literal('refused'), planned: z.boolean() }),
+  /** A new worker in the queue, held: workers it waits for reported `blocked`, or the user did not start them. */
+  z.object({ kind: z.literal('held'), blocked: z.array(WorkerKey), refused: z.array(WorkerKey) }),
+  /** In the queue for the reports of these workers. */
+  z.object({ kind: z.literal('depends_on'), keys: z.array(WorkerKey).min(1) }),
+  /** The plan's usage limit: a new worker in the queue, or a session that is `limited`. Null: the reset time is not known. */
+  z.object({ kind: z.literal('limit'), resetsAt: z.number().nullable() }),
+  /** In the queue for the write lock: a session of this task has it (`key`, "main" for main), else another task or a restore. */
+  z.object({ kind: z.literal('lock'), key: WorkerKey.nullable() }),
+  /** In the queue for anything else (DESIGN.md "Worker, คิว และ write lock", the queue table). */
+  z.object({ kind: z.literal('queued'), hold: z.enum(['runner', 'own_turn', 'ollama', 'slot']) }),
+  /** In the plan, or its card was withdrawn, and main has not asked for it (again). */
+  z.object({ kind: z.literal('not_started') }),
+  /** A worker that asked main something and has no answer yet. */
+  z.object({ kind: z.literal('asked') }),
+  /** A worker that reported, with how. */
+  z.object({ kind: z.literal('reported'), status: Report.shape.status }),
+  /** Main: waits for the reports of these workers. Held workers are not among them: nothing runs for them. */
+  z.object({ kind: z.literal('waits_for'), keys: z.array(WorkerKey).min(1) }),
+  /** Nothing beyond the session's status: idle, done, error or interrupted. */
+  z.object({ kind: z.literal('status') }),
+]);
+export type NodeState = z.infer<typeof NodeState>;
+
+export const SessionNode = z.object({
+  /** "main", or the worker's key. */
+  key: WorkerKey,
+  /** Null for a worker that has no session yet: there is no transcript to open. */
+  sessionId: z.string().nullable(),
+  state: NodeState,
+});
+export type SessionNode = z.infer<typeof SessionNode>;
+
 /**
  * The latest draft that ended (DESIGN.md "Planner"): with a plan, stopped or failed. With a plan
  * waiting (state `waiting`), `stopped` or `failed` is a revision that did not finish, which the plan
@@ -599,6 +651,11 @@ export const TaskDetail = z.object({
     workspace: z.object({ id: z.string(), name: z.string() }).nullable(),
   }),
   sessions: z.array(SessionDto),
+  /**
+   * The session line after the Planner: main, every worker of the approved plan (also those that have not
+   * started), then the workers outside it in the order their cards opened. Empty before main exists.
+   */
+  nodes: z.array(SessionNode),
   /** Oldest first. */
   pendingApprovals: z.array(PendingApproval),
   planner: PlannerDto,

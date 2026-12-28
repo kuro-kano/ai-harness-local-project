@@ -26,6 +26,8 @@ export type TurnsDeps = {
   waitsForReport: (sessionId: string) => void;
   /** It is the turn of a session that waited: it has the lock and a slot from now on. */
   begin: (sessionId: string) => void;
+  /** After every look at the queue, whether it let anybody in or not: why a session waits may have changed. */
+  checked?: () => void;
   /** How often to look again while something waits. */
   checkMs?: number;
 };
@@ -161,13 +163,23 @@ export class Turns {
     });
   }
 
+  /** Why each session that is `queued` waits, as `check` acts on it. Null: it begins now. */
+  holds(): Map<string, Hold | null> {
+    return this.#next(this.#queued());
+  }
+
   /** Why a session that is `queued` waits. Null when it begins now. */
   holdOf(sessionId: string): Hold | null {
-    return this.#next(this.#queued()).get(sessionId) ?? null;
+    return this.holds().get(sessionId) ?? null;
   }
 
   /** Lets everybody begin who may. After every change, and every 30 seconds while somebody waits. */
   check(): void {
+    this.#check();
+    this.#deps.checked?.();
+  }
+
+  #check(): void {
     clearTimeout(this.#timer);
     if (!this.#ready) return;
     const queued = this.#queued();

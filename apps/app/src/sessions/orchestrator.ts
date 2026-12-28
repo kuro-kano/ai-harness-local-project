@@ -516,6 +516,16 @@ export class Orchestrator {
     return this.#missing(worker).map((on) => on.key);
   }
 
+  /** The same, with why each has no report that the worker can use. For its line in the session line. */
+  missingFor(worker: Row): Missing[] {
+    return this.#missing(worker);
+  }
+
+  /** The workers of the plan that the user approved, as they edited it, in its order. */
+  plannedWorkers(taskId: string): readonly PlanWorker[] {
+    return this.#plan(taskId)?.plan.workers ?? [];
+  }
+
   /**
    * Looked at whenever the queue is: a worker that a report `blocked` holds is told to main in app's own
    * voice, once for each such report (DESIGN.md "Worker, คิว และ write lock").

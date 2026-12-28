@@ -84,6 +84,11 @@ export class PlanLimitsService {
     return row.status === 'rejected' || (toPercent(row.utilization) ?? 0) >= settings.get('limits.five_hour_pause_pct');
   }
 
+  /** When a window resets, as the last session reported it. Null when nobody knows. */
+  resetsAt(window: PlanLimitWindow): number | null {
+    return this.#deps.db.select({ resetsAt: planLimits.resetsAt }).from(planLimits).where(eq(planLimits.window, window)).get()?.resetsAt ?? null;
+  }
+
   #store(window: PlanLimitWindow, { status, utilization, resetsAt }: WindowInfo): void {
     const { db } = this.#deps;
     const before = db.select().from(planLimits).where(eq(planLimits.window, window)).get();

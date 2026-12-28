@@ -55,6 +55,7 @@ export const taskDetail = (sessionOverrides: Partial<SessionDto> = {}, overrides
     workspace: { id: 'w1', name: 'demo' },
   },
   sessions: [session(sessionOverrides)],
+  nodes: [],
   pendingApprovals: [],
   planner: { state: 'skipped', model: null, effort: 'xhigh', startedAt: null, lastDraft: null, costUsd: 0 },
   plans: [

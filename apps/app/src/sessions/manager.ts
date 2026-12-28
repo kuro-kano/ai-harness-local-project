@@ -42,6 +42,7 @@ import type {
   SessionEndedParams,
   SessionErrorCode,
   SessionEventsResponse,
+  SessionNode,
   SessionRole,
   SessionStatus,
   ToolResultFile,
@@ -73,6 +74,7 @@ import type { UsageService } from '../services/usage.ts';
 import type { WorkspacesService } from '../services/workspaces.ts';
 import type { Calls } from './calls.ts';
 import { buildSessionConfig, buildSnapshot, sessionAuth, sessionMode, unexpectedTools } from './config-builder.ts';
+import { SessionLines } from './lines.ts';
 import { asSdkMessage, isRecord, storedMessage, turnOutcome } from './messages.ts';
 import type { SdkMessage } from './messages.ts';
 import { Orchestrator } from './orchestrator.ts';
@@ -161,7 +163,7 @@ export type SessionManagerDeps = {
   mcp: Pick<McpService, 'pick'>;
   agents: Pick<AgentsService, 'forSession' | 'ready'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
-  runner: Pick<RunnerHub, 'request' | 'hello'>;
+  runner: Pick<RunnerHub, 'request' | 'hello' | 'onChange'>;
   hub: Pick<EventsHub, 'broadcast'>;
   events: SessionEventsService;
   status: SessionStatusService;
@@ -171,7 +173,7 @@ export type SessionManagerDeps = {
   budget: Pick<BudgetService, 'decide' | 'check' | 'raiseCard'>;
   health: Pick<HealthService, 'checkOllama' | 'reportSession' | 'reportTools'>;
   usage: Pick<UsageService, 'record' | 'taskTotal'>;
-  planLimits: Pick<PlanLimitsService, 'holdNewWorkers' | 'record'>;
+  planLimits: Pick<PlanLimitsService, 'holdNewWorkers' | 'record' | 'resetsAt'>;
   restores: Pick<RestoresService, 'since'>;
   mailbox: MailboxService;
   /** How long after a limit's reset a session continues by itself. */
@@ -195,6 +197,8 @@ export class SessionManager implements SessionTraffic {
   readonly #turns: Turns;
   readonly #orchestrator: Orchestrator;
   readonly #rounds: Rounds;
+  readonly #lines: SessionLines;
+  readonly #offRunner: () => void;
 
   constructor(deps: SessionManagerDeps) {
     this.#deps = deps;
@@ -216,6 +220,7 @@ export class SessionManager implements SessionTraffic {
       waitsFor: (worker) => this.#orchestrator.waitsFor(worker),
       waitsForReport: (id) => this.#orchestrator.tellIfHeld(id),
       begin: (id) => void this.#begin(id),
+      checked: () => this.#lines.watch(),
       checkMs: deps.queueCheckMs,
     });
     this.#rounds = new Rounds({
@@ -225,9 +230,20 @@ export class SessionManager implements SessionTraffic {
       waitsFor: (worker) => this.#orchestrator.waitsFor(worker),
       holdsMail: (row) => this.#orchestrator.holdsMail(row),
     });
+    this.#lines = new SessionLines({
+      ...deps,
+      plannedWorkers: (taskId) => this.#orchestrator.plannedWorkers(taskId),
+      missing: (worker) => this.#orchestrator.missingFor(worker),
+      holds: () => this.#turns.holds(),
+      writersIn: (workspaceId) => this.#turns.writersIn(workspaceId),
+    });
+    // Without the runner every session in the queue waits for it: the browser hears it at once, not at the next look.
+    this.#offRunner = deps.runner.onChange(() => this.#lines.watch());
   }
 
   close(): void {
+    this.#offRunner();
+    this.#lines.close();
     this.#turns.close();
     for (const timer of this.#resumeTimers.values()) clearTimeout(timer);
     this.#resumeTimers.clear();
@@ -595,6 +611,11 @@ export class SessionManager implements SessionTraffic {
   /** The sessions that may be changing files in a workspace now, also those of other tasks. */
   writersIn(workspaceId: string): Row[] {
     return this.#turns.writersIn(workspaceId);
+  }
+
+  /** What each node of a task's session line says, for the browser (DESIGN.md "Session line"). */
+  nodesOf(taskId: string): SessionNode[] {
+    return this.#lines.served(taskId);
   }
 
   /** Holds the write lock of a workspace for a restore. Null when a session has it, or when the runner has not said yet. */
