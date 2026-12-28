@@ -77,16 +77,18 @@ describe('live transcript', () => {
     expect(transcript.queryByText('คุณ')).not.toBeInTheDocument();
   });
 
-  it('shows my answer to a Plan delta card as one line in Thai, not what main read', async () => {
+  it('shows my answer to a Plan delta card as one line in Thai, not what main read, and so a card that was withdrawn', async () => {
     const { transcript } = await openTask([
       event(1, 'harness.message', { text: 'The user approved worker w3 (coder). It has started.', origin: 'harness', approval: { key: 'w3', agent: 'coder', outcome: 'approved' } }),
       event(2, 'harness.message', { text: 'The user refused worker w4 (coder).', origin: 'harness', approval: { key: 'w4', agent: 'coder', outcome: 'refused', reason: 'ทำเอง' } }),
       event(3, 'harness.message', { text: 'The user refused worker w5 (writer).', origin: 'harness', approval: { key: 'w5', agent: 'writer', outcome: 'refused' } }),
+      event(4, 'harness.message', { text: 'The request for worker w6 (coder) was withdrawn, so w6 has not started.', origin: 'harness', approval: { key: 'w6', agent: 'coder', outcome: 'withdrawn' } }),
     ]);
     expect(await transcript.findByText(/ คุณอนุมัติ w3 coder แล้ว$/)).toBeInTheDocument();
     expect(transcript.getByText(/ คุณไม่อนุมัติ w4 coder: ทำเอง$/)).toBeInTheDocument();
     expect(transcript.getByText(/ คุณไม่อนุมัติ w5 writer$/)).toBeInTheDocument();
-    expect(transcript.queryByText(/The user/)).not.toBeInTheDocument();
+    expect(transcript.getByText(/ ถอนคำขอ w6 coder แล้ว w6 ยังไม่เริ่ม$/)).toBeInTheDocument();
+    expect(transcript.queryByText(/The user|The request/)).not.toBeInTheDocument();
   });
 
   describe('reports and questions of workers', () => {

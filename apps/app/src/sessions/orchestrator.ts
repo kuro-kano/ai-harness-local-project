@@ -7,10 +7,11 @@ import type { Db } from '../db/client.ts';
 import { harnessCalls, plans, sessions, tasks } from '../db/schema.ts';
 import { HttpError } from '../http-error.ts';
 import type { ApprovalsService } from '../services/approvals.ts';
+import { ridesAlong } from '../services/mailbox.ts';
 import type { MailboxService, MailRow, WorkerReport } from '../services/mailbox.ts';
 import type { SessionEventsService } from '../services/session-events.ts';
 import type { SessionStatusService } from '../services/session-status.ts';
-import { REPORT_REMINDER, blockedReport, deltaResultText, heldNotice, mailMessage, missingText, partialReport } from './protocol.ts';
+import { REPORT_REMINDER, blockedReport, deltaResultText, heldNotice, mailMessage, missingText, partialReport, withdrawnText } from './protocol.ts';
 import type { Missing } from './protocol.ts';
 import type { Hold } from './queue.ts';
 
@@ -293,11 +294,22 @@ export class Orchestrator {
     this.#deps.cardsChanged(main.taskId);
   }
 
-  /** Stop task and Done take the cards back (decision 6). Stop means stop, so main is not woken to hear it. */
+  /**
+   * Stop task and Done take the cards back (decision 6). Stop means stop, so main is not woken to hear it:
+   * it hears with the next message that it gets anyway, and until then its round has no result, since
+   * main's last word is most likely that it waits for the card.
+   */
   withdrawCards(taskId: string): void {
+    const { approvals, db, mailbox } = this.#deps;
     const cards = this.#cards(taskId);
     if (cards.length === 0) return;
-    this.#deps.approvals.expire(cards);
+    db.transaction(() => {
+      approvals.expire(cards);
+      for (const { sessionId, request } of cards) {
+        const { key, agent } = request;
+        mailbox.add({ taskId, from: null, to: sessionId, type: 'withdrawn', body: { key, agent, outcome: 'withdrawn', text: withdrawnText(request) } });
+      }
+    });
     this.#deps.cardsChanged(taskId);
   }
 
@@ -388,12 +400,14 @@ export class Orchestrator {
 
   /**
    * What waits for a session: what others say to it as one message, then what app says about workers that
-   * are held, which is not to be taken for words of a worker. `rows` are what is in it.
+   * are held, which is not to be taken for words of a worker, then the answers to cards. `rows` are what is
+   * in it. What only rides along (`ridesAlong`) comes last, and only when something else goes out: more
+   * mail, or another message (`along`).
    */
-  mailFor(sessionId: string): { message: HarnessMessageEvent; rows: MailRow[] }[] {
+  mailFor(sessionId: string, along = false): { message: HarnessMessageEvent; rows: MailRow[] }[] {
     const { mailbox } = this.#deps;
     const waiting = mailbox.waiting(sessionId);
-    const rows = waiting.filter((row) => row.type !== 'held' && row.type !== 'approval_result');
+    const rows = waiting.filter((row) => row.type !== 'held' && row.type !== 'approval_result' && !ridesAlong(row));
     const worker = rows.some((row) => row.type === 'brief') ? this.#row(sessionId) : undefined;
     const reports = (worker ? this.#dependsOn(worker) : []).flatMap((key) => {
       const on = this.#worker(worker!.taskId, key);
@@ -403,14 +417,12 @@ export class Orchestrator {
     const message = mailMessage(rows, (id) => this.#row(id)?.key ?? 'worker', reports);
     const held = this.#heldMail(waiting);
     const results = waiting.flatMap((row) => (row.type === 'approval_result' ? [row] : []));
-    return [
+    const mail = [
       ...(message ? [{ message, rows }] : []),
       ...(held.length > 0 ? [{ message: { origin: 'harness' as const, text: heldNotice(held) }, rows: held.map(({ row }) => row) }] : []),
-      ...results.map((row) => {
-        const { text, ...approval } = row.body;
-        return { message: { origin: 'harness' as const, text, approval }, rows: [row] };
-      }),
+      ...results.map((row) => approvalMail(row)),
     ];
+    return along || mail.length > 0 ? [...mail, ...waiting.filter(ridesAlong).map((row) => approvalMail(row))] : [];
   }
 
   /** The workers among what waits for main that are still held. The others have started, or were stopped, meanwhile. */
@@ -522,6 +534,12 @@ export class Orchestrator {
   #workerAgents(): { name: string; description: string }[] {
     return this.#deps.agents.ready().flatMap(({ name, frontmatter }) => (canRunAs(frontmatter.role, 'worker') ? [{ name, description: frontmatter.description.trim().replace(/\s+/gu, ' ') }] : []));
   }
+}
+
+/** App's words about a Plan delta card, with what main's transcript shows of them as one line. */
+function approvalMail(row: Extract<MailRow, { type: 'approval_result' | 'withdrawn' }>): { message: HarnessMessageEvent; rows: MailRow[] } {
+  const { text, ...approval } = row.body;
+  return { message: { origin: 'harness', text, approval }, rows: [row] };
 }
 
 const HELD = {

@@ -395,11 +395,14 @@ export const HARNESS_EVENT = {
   /** In main's transcript: the task came to rest, and this text of main is the result of its round (DESIGN.md "ผลของงาน"). */
   result: 'harness.result',
 } as const;
-/** What became of a Plan delta card, for the one line that main's transcript shows of app's message about it. */
+/**
+ * What became of a Plan delta card, for the one line that main's transcript shows of app's message about it.
+ * `withdrawn`: Stop task or Done took it back, which main hears with the next message that it gets anyway.
+ */
 export const PlanDeltaResult = z.object({
   key: WorkerKey,
   agent: AgentName,
-  outcome: z.enum(['approved', 'refused']),
+  outcome: z.enum(['approved', 'refused', 'withdrawn']),
   /** What the user wrote with a refusal. */
   reason: z.string().optional(),
 });

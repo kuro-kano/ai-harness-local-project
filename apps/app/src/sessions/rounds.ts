@@ -4,6 +4,7 @@ import type { SessionStatus } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { events, sessions, tasks } from '../db/schema.ts';
 import type { ApprovalsService } from '../services/approvals.ts';
+import { ridesAlong } from '../services/mailbox.ts';
 import type { MailboxService } from '../services/mailbox.ts';
 import type { SessionEventsService } from '../services/session-events.ts';
 
@@ -85,7 +86,7 @@ export class Rounds {
     if (AT_WORK.includes(session.status) || inTurn(session.id)) return false;
     // What waits for a session that the user stopped goes with the next message or Resume.
     if (holdsMail(session)) return true;
-    return events.unsent(session.id).length === 0 && mailbox.waiting(session.id).length === 0;
+    return events.unsent(session.id).length === 0 && mailbox.waiting(session.id).every(ridesAlong);
   }
 
   /** It has not been sent its brief, and waits for reports that may never come (DESIGN.md "report `blocked` พัก worker ที่รอมันอยู่"). */
@@ -95,11 +96,11 @@ export class Rounds {
 
   /**
    * The seq of main's text that is the result, or null. None after a round that was stopped, interrupted or
-   * ended in an error, also of a worker that has not reported since; then main's last word is most likely
-   * that it waits.
+   * ended in an error, also of a worker that has not reported since, and none while main has not heard that
+   * a card of its round was withdrawn: then main's last word is most likely that it waits.
    */
   #result(taskId: string, main: Row): number | null {
-    if (main.status !== 'idle') return null;
+    if (main.status !== 'idle' || this.#deps.mailbox.waiting(main.id).some(ridesAlong)) return null;
     const workers = this.#sessions(taskId).filter((s) => s.role === 'worker');
     if (workers.some((w) => w.status === 'interrupted' || (w.status === 'error' && !this.#reportedSince(w)))) return null;
     return this.#lastText(main.id, this.#deps.events.last(main.id, HARNESS_EVENT.message)?.seq ?? 0);

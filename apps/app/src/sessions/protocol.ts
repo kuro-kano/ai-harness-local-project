@@ -85,6 +85,10 @@ export function deltaResultText({ key, agent }: { key: string; agent: string }, 
   return `The user refused worker ${key} (${agent}).${why}\nDo not ask for this work again unless the user asks for it.`;
 }
 
+/** App's own words to main about a card that Stop task or Done took back. They go with the next message that main gets anyway. */
+export const withdrawnText = ({ key, agent }: { key: string; agent: string }) =>
+  `The request for worker ${key} (${agent}) was withdrawn, so ${key} has not started. Call spawn_worker again if it is still needed.`;
+
 /** The content of a report as main reads it. The web reads it back with `reportParts()`. */
 function reportText(key: string, { status, summary, artifacts, open_issues }: WorkerReport): string {
   const content = [summary.trim(), ...reportList(REPORT_ARTIFACTS, artifacts), ...reportList(REPORT_OPEN_ISSUES, open_issues)].join('\n\n');
@@ -109,7 +113,7 @@ export function mailMessage(rows: readonly MailRow[], keyOf: (sessionId: string)
   if (fromWorkers.length > 0) return { origin: 'worker', text: fromWorkers.map((m) => m.text).join('\n\n'), from: fromWorkers.map((m) => m.from) };
 
   const toWorker = rows.flatMap((row) =>
-    row.type !== 'report' && row.type !== 'question' && row.type !== 'held' && row.type !== 'approval_result' ? [{ from: row.from, type: row.type, text: row.body.text }] : [],
+    row.type !== 'report' && row.type !== 'question' && row.type !== 'held' && row.type !== 'approval_result' && row.type !== 'withdrawn' ? [{ from: row.from, type: row.type, text: row.body.text }] : [],
   );
   const fromMain = toWorker.filter((m) => m.from !== null);
   if (fromMain.length > 0) {

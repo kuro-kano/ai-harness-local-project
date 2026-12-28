@@ -1038,8 +1038,8 @@ export class SessionManager implements SessionTraffic {
     const { approvals, calls, db, events, mailbox, status } = this.#deps;
     this.#requireRunner();
     const row = this.#row(id);
-    const mail = this.#orchestrator.mailFor(id);
     const waited = events.unsent(id);
+    const mail = this.#orchestrator.mailFor(id, message !== null || waited.length > 0);
     if (mail.length === 0 && message === null && waited.length === 0 && row.sdkSessionId !== null) {
       // What it waited for has gone out already.
       if (this.#inTurn(row) && !joins) status.set(id, 'idle');

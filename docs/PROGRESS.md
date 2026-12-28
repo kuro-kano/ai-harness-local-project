@@ -190,6 +190,11 @@ Order since 2026-12-25 (the user): 6a, then 7, 8, 8a, 8b and 9, one step per ses
     - [x] The 500 ms guard in both directions, also for sessions whose cards have gone; no Ctrl+Enter, because of the reason field; focus never moves onto its buttons (decision 7)
     - [x] The decision reaches main as mail of type `approval_result`, in app's voice and without `isSynthetic`, which resumes an idle-closed main; main's transcript shows one Thai line (decision 8)
     - [x] Answering and withdrawing run `Rounds.check` and update the task's status (`cardsChanged`); `openCard` does too, for commit b. The decision has no `beginsRound` (decision 9)
+  - [x] Commit 1 of the session of 2026-12-28, after the user's review of commit a: what a withdrawn card leaves behind
+    - [x] A round whose card was withdrawn gets no result until something new reaches main in it. `Rounds.check` may still run and finds none; a result that an earlier round has stays
+    - [x] The next message that goes to main for another reason carries one line in app's voice, in English: the request for K was withdrawn, K has not started, spawn_worker again if it is still needed. It never wakes main, is no waiting mail for the at-rest check, begins no round, shows as one Thai line, and survives a restart of app
+    - [x] Tests: Stop and Done while only the card waits; continuing the task after each; a restart of app in between
+    - Files: `packages/shared/src/api.ts` (`outcome: 'withdrawn'`), `apps/app/src/db/schema.ts` (mail type `withdrawn`, no migration: the column has no check), `services/mailbox.ts` (`ridesAlong`), `sessions/orchestrator.ts`, `sessions/protocol.ts` (`withdrawnText`), `sessions/rounds.ts`, `sessions/manager.ts`, `apps/web/src/lib/message-text.ts`; tests `apps/app/test/plan-delta.test.ts`, `apps/web/test/live.test.tsx`; `docs/DESIGN.md`
   - [ ] Commit b, `spawn_worker` outside the plan
     - [ ] Refused at once with the reason, no card, in plan mode too: no agent (with the list of worker agents), an unknown agent, an agent that cannot be a worker, a bad key, no brief. Over `workers.max_per_plan` or the task's cap: the card with a warning (decision 1). The test "starts nothing that needs the user, and names the agents when one is missing" in `apps/app/test/workers.test.ts` changes with it
     - [ ] A second call for the same key while the card waits changes nothing and gets `pending_approval` again; `list_workers` says it waits for approval (decision 2)
@@ -273,7 +278,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 - Planned on 2026-12-25, not built: steps 8a (free choice of models) and 8b (deleting tasks and workspaces), as sections of DESIGN.md marked "ยังไม่ได้ทำ". The user's answers to their open questions are in DESIGN.md since 2026-12-27 (8a decisions 10 to 14, 8b decisions 10 and 11).
 - Step 6a is done: the user's browser check passed (reported on 2026-12-27).
 - Done in the session of 2026-12-27: the docs commits about 8a, 8b and step 7; the change to step 6a (an open row holds back only the fold); step 7 commit a (the card).
-- In progress: step 7. Commits b (`spawn_worker` outside the plan) and c ("รอฉันกด" workers and main's protocol) are next; the browser check of step 7 waits for them.
+- In progress: step 7, session of 2026-12-28: commit 1 (a withdrawn card), then commits b (`spawn_worker` outside the plan) and c ("รอฉันกด" workers and main's protocol); the browser check of step 7 waits for them.
 - Next after that: step 8. Order: 7, 8, 8a, 8b, 9, one step per session.
 - Open:
   - New SDK version: the write lock goes by `command_lifecycle`, which nothing documents. When the contract tests "the end of a turn, which the write lock waits for" fail, do not take that version before this is solved.
@@ -701,3 +706,12 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
   - The model label is written by app into the card when it makes it, so the web needs no list of models for it.
 - Broken on purpose: 25 changes, one at a time (auto-accept from the request, the reason, the brief, the first answer closing the card, the delivery, the withdrawal, the task status, Stop, Done, the round check, the status refresh, the two mail filters together, the comment in the brief, the switch of a planned worker, the switch on Ollama, Ctrl+Enter, the shared hold for its own session only, for sessions on screen only, started for one session only, an empty reason sent, a call marked as waiting, Resume taken away, the English line, the reason left out of the line, a second press while the answer is on its way). Each made a test fail. Each mail filter alone changes nothing that can be seen, because Resume takes back the rows of every message that did not go out.
 - Tests: typecheck and lint pass; 1,530 tests pass in 73 files (20 new). Not seen in a browser: nothing creates the card yet.
+- The user's review of commit a (2026-12-28): approved what it settled from the code, except that a withdrawal made main's last text the result. Commit 1 below replaces that point.
+
+### Step 7, commit 1: what a withdrawn card leaves behind (2026-12-28)
+
+- Files: see the checklist entry.
+- How: `withdrawCards()` stores, with the expiry of each card, a mailbox row `withdrawn` for main in the same transaction. `ridesAlong()` names such rows: `mailFor(id, along)` gives them only when other mail or a message goes out (`#send` passes whether a message or an unsent event goes), last among the mail and so in front of that message; `Rounds` does not count them as mail on its way, and finds no result while one waits for main. The message has `approval: { outcome: 'withdrawn' }`, which the web shows as "ถอนคำขอ K agent แล้ว K ยังไม่เริ่ม".
+- Settled from the code, not asked: the line goes in front of the next message, like all mail that waits, so in the web it is the last line of the round that was stopped and has no result; the text does not say whether Stop or Done withdrew it; one line per card.
+- Broken on purpose: 7 changes, one at a time (no rule against the result, the line counted as mail on its way, the line wakes main, it never rides along, no row at a withdrawal, the line behind the message, the Thai line). Each made a test fail.
+- Tests: typecheck and lint pass; 1,533 tests pass in 73 files (3 new, 1 changed).

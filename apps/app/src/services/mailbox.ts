@@ -12,9 +12,17 @@ export type Mail =
   | { type: 'report'; body: WorkerReport }
   | { type: 'held'; body: { worker: string } }
   /** The user's answer to a Plan delta card: `text` for main, the rest for the line in its transcript. */
-  | { type: 'approval_result'; body: PlanDeltaResult & { text: string } };
-/** `from` is null for what app says in its own voice: the reminder of a missing report, `held` and `approval_result`. */
+  | { type: 'approval_result'; body: PlanDeltaResult & { text: string } }
+  /** A Plan delta card that Stop task or Done took back. Only ever goes along with another message (`ridesAlong`). */
+  | { type: 'withdrawn'; body: PlanDeltaResult & { outcome: 'withdrawn'; text: string } };
+/** `from` is null for what app says in its own voice: the reminder of a missing report, `held`, `approval_result` and `withdrawn`. */
 export type MailRow = Mail & { id: string; from: string | null; to: string; createdAt: number };
+
+/**
+ * A line that goes to its receiver only with the next message that it gets for another reason: it never
+ * wakes the receiver, and is not on its way to it (DESIGN.md "Plan delta card", decision 6).
+ */
+export const ridesAlong = (row: MailRow): row is Extract<MailRow, { type: 'withdrawn' }> => row.type === 'withdrawn';
 
 type Between = { worker: string; main: string };
 

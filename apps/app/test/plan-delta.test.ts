@@ -199,9 +199,9 @@ describe('the Plan delta card', () => {
     expect((await post(`/tasks/${taskId}/stop`)).status).toBe(200);
     expect(pending(taskId)).toEqual([]);
     expect((await approve(card)).code).toBe('approval_expired');
-    // Nothing goes on by itself any more: main's last word is the result.
+    // Nothing goes on by itself any more, but main's last word is that it waits: no result.
     expect(taskStatus()).toBe('idle');
-    expect(results(main)).toHaveLength(1);
+    expect(results(main)).toEqual([]);
 
     const second = openCard(main, { key: 'w4' });
     expect((await post(`/tasks/${taskId}/done`)).status).toBe(200);
@@ -210,6 +210,7 @@ describe('the Plan delta card', () => {
     await settle();
     expect(sends(main)).toEqual([]);
     expect(keyed('w3')).toEqual([]);
+    expect(undelivered()).toEqual(['withdrawn', 'withdrawn']);
   });
 
   it('leaves the card when the worker cannot start, so that the user can still refuse it', async () => {
@@ -252,6 +253,84 @@ describe('the answer', () => {
     const REFUSED = ["The user refused worker w3 (coder). The user's reason: ทำเอง", false];
     expect(sends(main).slice(1).map((s) => [s.message.split('\n')[0], s.synthetic ?? false])).toEqual([['<worker_report key="w1" status="done">', true], REFUSED, REFUSED, ['go on', false]]);
     expect(undelivered()).toEqual([]);
+  });
+});
+
+describe('a withdrawn card', () => {
+  const withdrawn = (key = 'w3') => `The request for worker ${key} (coder) was withdrawn, so ${key} has not started. Call spawn_worker again if it is still needed.`;
+  const line = (key = 'w3') => ({ origin: 'harness', text: withdrawn(key), approval: { key, agent: 'coder', outcome: 'withdrawn' } });
+  const resultSeqs = (id: string) => results(id).map((e) => (e.payloadJson as { seq: number }).seq);
+
+  it('leaves its round without a result, keeps the one of an earlier round, and goes with the next message, which begins a round', async () => {
+    await boot();
+    const { taskId, main } = await startTask();
+    await post(`/sessions/${main}/messages`, { text: 'Check it.' });
+    await turn(main, says('# ตรวจแล้ว'));
+    const first = resultSeqs(main);
+    expect(first).toHaveLength(1);
+
+    // The next round asks for a worker, and the user stops the task while only the card waits.
+    await post(`/sessions/${main}/messages`, { text: 'Add the tests.' });
+    openCard(main);
+    await turn(main, says('# รอคุณอนุมัติ w3'));
+    expect((await post(`/tasks/${taskId}/stop`)).status).toBe(200);
+    await settle();
+    expect([row(main).status, taskStatus(), resultSeqs(main), undelivered()]).toEqual(['idle', 'idle', first, ['withdrawn']]);
+    // Nothing wakes main for it, also not a runner that connects again.
+    runner = await connectRunner(h);
+    await settle();
+    expect([sends(main), resultSeqs(main), undelivered()]).toEqual([[], first, ['withdrawn']]);
+
+    // The task is at rest, so the user's message begins a round. The line goes in front of it.
+    await post(`/sessions/${main}/messages`, { text: 'Go on without it.' });
+    expect(sends(main)).toEqual([{ message: withdrawn() }, { message: 'Go on without it.' }]);
+    expect(messages(main).slice(-2)).toEqual([line(), { origin: 'user', text: 'Go on without it.', beginsRound: true }]);
+    expect(undelivered()).toEqual([]);
+    await turn(main, says('# ทำต่อโดยไม่มี w3'));
+    expect(resultSeqs(main)).toHaveLength(2);
+  });
+
+  it('outlives a restart of app after Done, and goes with the message that opens the task again', async () => {
+    await boot();
+    const { taskId, main } = await startTask();
+    openCard(main);
+    openCard(main, { key: 'w4' });
+    await turn(main, says('# รอคุณอนุมัติ w3 และ w4'));
+    expect((await post(`/tasks/${taskId}/done`)).status).toBe(200);
+    expect([taskStatus(), results(main), undelivered()]).toEqual(['done', [], ['withdrawn', 'withdrawn']]);
+
+    const { root } = h;
+    await h.close();
+    await boot({}, root);
+    await settle();
+    // App looks at every open task once the runner has said who is in a turn: still no result, and nobody is woken.
+    expect([results(main), sends(main), undelivered()]).toEqual([[], [], ['withdrawn', 'withdrawn']]);
+
+    await post(`/sessions/${main}/messages`, { text: 'Go on.' });
+    expect(sends(main)).toEqual([{ message: withdrawn('w3') }, { message: withdrawn('w4') }, { message: 'Go on.' }]);
+    expect(messages(main).slice(-3)).toEqual([line('w3'), line('w4'), { origin: 'user', text: 'Go on.', beginsRound: true }]);
+    expect(taskStatus()).toBe('running');
+    await turn(main, says('# ทำต่อแล้ว'));
+    expect(results(main)).toHaveLength(1);
+  });
+
+  it('goes with Resume of a main that Stop task interrupted, and only then may its round have a result', async () => {
+    await boot();
+    const { taskId, main } = await startTask();
+    await post(`/sessions/${main}/messages`, { text: 'Add the tests.' });
+    await play(main, { ...INIT, session_id: `sdk-${main}` });
+    openCard(main);
+    await post(`/tasks/${taskId}/stop`);
+    await play(main, IDLE);
+    expect([row(main).status, results(main), undelivered()]).toEqual(['interrupted', [], ['withdrawn']]);
+
+    expect((await post(`/sessions/${main}/resume`)).status).toBe(200);
+    expect(sends(main).slice(-2).map((s) => s.message.split('\n')[0])).toEqual([withdrawn(), 'The session was interrupted. Continue where you left off.']);
+    // App's own messages begin no round.
+    expect(messages(main).at(-2)).toEqual(line());
+    expect(messages(main).at(-1)).not.toHaveProperty('beginsRound');
+    await turn(main, says('# ทำต่อแล้ว'));
+    expect(results(main)).toHaveLength(1);
   });
 });
 
