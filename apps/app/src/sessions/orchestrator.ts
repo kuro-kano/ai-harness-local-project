@@ -56,7 +56,7 @@ export type NewWorker = {
 export type OrchestratorDeps = {
   db: Db;
   agents: Pick<AgentsService, 'forSession' | 'ready'>;
-  approvals: Pick<ApprovalsService, 'create' | 'expire' | 'pendingForSession' | 'pendingForTask' | 'resolve'>;
+  approvals: Pick<ApprovalsService, 'create' | 'expire' | 'pendingForSession' | 'pendingForTask' | 'resolve' | 'updateRequest'>;
   events: Pick<SessionEventsService, 'last' | 'lastText' | 'unsent'>;
   mailbox: MailboxService;
   models: Pick<ModelsService, 'has' | 'label'>;
@@ -196,6 +196,7 @@ export class Orchestrator {
     const main = worker.parentId;
     if (!main) throw new Error(`worker ${worker.id} has no main session`);
     const answer = store(() => this.#deps.mailbox.add({ taskId: worker.taskId, from: worker.id, to: main, ...mail }));
+    if (mail.type === 'report') this.#refreshCards(worker.taskId);
     this.#deps.deliver(main);
     return answer;
   }
@@ -277,8 +278,42 @@ export class Orchestrator {
     // A second call changes nothing (decision 2).
     if (this.cardFor(main.taskId, key)) return { kind: 'card', request: null };
     if (!approved || !planned) return this.#outside(main, { key, brief, agent });
-    if (planned.run === 'manual') return refuse(`The plan says that the user starts ${key}, which is not possible yet. Go on without it, and say so in your answer.`);
+    if (planned.run === 'manual') return this.#manual(main, planned, approved, brief);
     return { kind: 'start', planned, approved };
+  }
+
+  /**
+   * A worker that the plan marks "รอฉันกด" (decision 4): the same card as a start button, with the brief that
+   * main may have refined, the switch as the user set it on the Plan card, and the workers that it still
+   * waits for. What can never start is refused at once, as for a worker outside the plan.
+   */
+  #manual(main: Row, planned: PlanWorker, approved: { autoAccept: readonly string[]; budgetCapUsd: number }, brief: string | undefined): Decision {
+    const { key, agent, model } = planned;
+    try {
+      this.#deps.agents.forSession(agent, 'worker');
+    } catch (error) {
+      if (error instanceof HttpError) return { kind: 'answer', answer: refused(`${key} cannot start. ${error.message}`) };
+      throw error;
+    }
+    const provider = this.#deps.models.has(model, 'ollama') ? 'ollama' : 'anthropic';
+    const budgetUsd = Math.min(planned.budget_usd, approved.budgetCapUsd);
+    return {
+      kind: 'card',
+      request: {
+        key,
+        agent,
+        model,
+        modelLabel: this.#deps.models.label(model),
+        effort: provider === 'ollama' ? null : planned.effort,
+        provider,
+        budgetUsd,
+        brief: brief ?? planned.brief,
+        planned: true,
+        autoAccept: approved.autoAccept.includes(key),
+        waitsFor: this.#missingOf(main.taskId, key, []).map((on) => on.key),
+        warnings: this.#warnings(main.taskId, { key, budgetUsd, planned: true }),
+      },
+    };
   }
 
   /** A worker outside the plan: what it would start, for the card, or why it cannot start at all. */
@@ -428,6 +463,8 @@ export class Orchestrator {
       const reason = decision.message ?? null;
       db.transaction(() => {
         approvals.resolve(card.id, decision);
+        // Like a report `blocked`, it holds the workers that wait for it (`#missingOf`): the queue tells main, and
+        // `mailFor` puts that into the message of the refusal.
         tell({ key, agent, outcome: 'refused', ...(reason !== null && { reason }), text: deltaResultText(card.request, { approved: false, reason }) });
       });
     } else {
@@ -504,31 +541,58 @@ export class Orchestrator {
     mailbox.add({ taskId, from: null, to: parentId!, type: 'held', body: { worker: key! } }, told);
   }
 
-  /** The newest report `blocked` that keeps a worker in the queue. */
+  /** The newest report `blocked`, or refusal of the user to start a worker, that keeps a worker in the queue. */
   #heldBy(worker: Row): MailRow | null {
     if (worker.status !== 'queued' || !worker.parentId) return null;
-    const reports = this.#missing(worker).flatMap(({ key, why }) => (why === 'blocked' ? [this.#deps.mailbox.lastReport(this.#worker(worker.taskId, key)!.id)!] : []));
-    return reports.sort((a, b) => (a.id < b.id ? 1 : -1))[0] ?? null;
+    const holds = this.#missing(worker).flatMap(({ key, why }): MailRow[] => {
+      if (why === 'blocked') return [this.#deps.mailbox.lastReport(this.#worker(worker.taskId, key)!.id)!];
+      return why === 'refused' ? [this.#deps.mailbox.lastDecision(worker.taskId, key)!] : [];
+    });
+    return holds.sort((a, b) => (a.id < b.id ? 1 : -1))[0] ?? null;
+  }
+
+  #missing(worker: Row): Missing[] {
+    const [, ...again] = this.#deps.mailbox.briefs(worker.id);
+    return this.#missingOf(worker.taskId, worker.key!, again);
   }
 
   /**
    * A report `done` or `partial` is what a dependent worker waits for, and one that is `blocked` only when
-   * main has called spawn_worker again after it. The last report counts.
+   * main has called spawn_worker again after it (`again`: the briefs after the first). The last report
+   * counts. The user's refusal to start a worker is taken like a report `blocked` of it (decision 4), until
+   * the user starts it after all.
    */
-  #missing(worker: Row): Missing[] {
+  #missingOf(taskId: string, key: string, again: readonly MailRow[]): Missing[] {
     const { mailbox } = this.#deps;
-    const [, ...again] = mailbox.briefs(worker.id);
-    return this.#dependsOn(worker).flatMap((key): Missing[] => {
-      const on = this.#worker(worker.taskId, key);
-      if (!on) return [{ key, why: 'not_started' }];
-      const report = mailbox.lastReport(on.id);
-      if (!report) return [{ key, why: 'at_work' }];
-      return report.body.status !== 'blocked' || again.some((brief) => brief.id > report.id) ? [] : [{ key, why: 'blocked' }];
+    const skipped = (hold: MailRow) => again.some((brief) => brief.id > hold.id);
+    return this.#dependsOn(taskId, key).flatMap((on): Missing[] => {
+      const worker = this.#worker(taskId, on);
+      if (!worker) {
+        if (this.cardFor(taskId, on)) return [{ key: on, why: 'approval' }];
+        const decision = mailbox.lastDecision(taskId, on);
+        if (decision?.body.outcome !== 'refused') return [{ key: on, why: 'not_started' }];
+        return skipped(decision) ? [] : [{ key: on, why: 'refused' }];
+      }
+      const report = mailbox.lastReport(worker.id);
+      if (!report) return [{ key: on, why: 'at_work' }];
+      return report.body.status !== 'blocked' || skipped(report) ? [] : [{ key: on, why: 'blocked' }];
     });
   }
 
-  #dependsOn({ taskId, key }: Row): readonly string[] {
+  #dependsOn(taskId: string, key: string | null): readonly string[] {
     return this.#plan(taskId)?.plan.workers.find((w) => w.key === key)?.depends_on ?? [];
+  }
+
+  /**
+   * Keeps what the cards of "รอฉันกด" workers say they wait for in step with the reports (DESIGN.md "Plan
+   * delta card", decision 4), so that what the user reads is what pressing the button does.
+   */
+  #refreshCards(taskId: string): void {
+    for (const card of this.#cards(taskId)) {
+      if (!card.request.planned) continue;
+      const waitsFor = this.#missingOf(taskId, card.request.key, []).map((on) => on.key);
+      if (!isDeepStrictEqual(waitsFor, card.request.waitsFor)) this.#deps.approvals.updateRequest(card, { ...card.request, waitsFor });
+    }
   }
 
   /** For main, in a sentence. */
@@ -544,7 +608,8 @@ export class Orchestrator {
     const planned = this.#plan(main.taskId)?.plan.workers ?? [];
     for (const { key, agent, run } of planned) {
       if (started.some((worker) => worker.key === key)) continue;
-      lines.push(`- ${key}: ${agent}, ${asked(key) ? APPROVAL : `not started${run === 'manual' ? ' (the user starts it)' : ''}.`}`);
+      const refusedBy = run === 'manual' && this.#deps.mailbox.lastDecision(main.taskId, key)?.body.outcome === 'refused';
+      lines.push(`- ${key}: ${agent}, ${asked(key) ? APPROVAL : refusedBy ? 'not started: the user did not start it.' : `not started${run === 'manual' ? ' (the user starts it from the card that spawn_worker opens)' : ''}.`}`);
     }
     for (const { request } of cards) if (!planned.some((w) => w.key === request.key)) lines.push(`- ${request.key}: ${request.agent}, ${APPROVAL}`);
     return lines.length > 0 ? `Workers of this task:\n${lines.join('\n')}` : 'This task has no workers.';
@@ -573,27 +638,29 @@ export class Orchestrator {
     const waiting = mailbox.waiting(sessionId);
     const rows = waiting.filter((row) => row.type !== 'held' && row.type !== 'approval_result' && !ridesAlong(row));
     const worker = rows.some((row) => row.type === 'brief') ? this.#row(sessionId) : undefined;
-    const reports = (worker ? this.#dependsOn(worker) : []).flatMap((key) => {
+    const reports = (worker ? this.#dependsOn(worker.taskId, worker.key) : []).flatMap((key) => {
       const on = this.#worker(worker!.taskId, key);
       const report = on && mailbox.lastReport(on.id);
       return report ? [{ key, report: report.body }] : [];
     });
     const message = mailMessage(rows, (id) => this.#row(id)?.key ?? 'worker', reports);
-    const held = this.#heldMail(waiting);
     const results = waiting.flatMap((row) => (row.type === 'approval_result' ? [row] : []));
+    // Workers that a refusal of the user holds are named in the message of that refusal.
+    const [byRefusal, held] = partition(this.#heldMail(waiting), ({ hold }) => results.some((row) => row.id === hold.id));
     const mail = [
       ...(message ? [{ message, rows }] : []),
       ...(held.length > 0 ? [{ message: { origin: 'harness' as const, text: heldNotice(held) }, rows: held.map(({ row }) => row) }] : []),
-      ...results.map((row) => approvalMail(row)),
+      ...results.map((row) => approvalMail(row, byRefusal.filter(({ hold }) => hold.id === row.id))),
     ];
     return along || mail.length > 0 ? [...mail, ...waiting.filter(ridesAlong).map((row) => approvalMail(row))] : [];
   }
 
-  /** The workers among what waits for main that are still held. The others have started, or were stopped, meanwhile. */
-  #heldMail(waiting: readonly MailRow[]): { row: MailRow; key: string; missing: Missing[] }[] {
-    const held = waiting.flatMap((row) => {
+  /** The workers among what waits for main that are still held, and what holds each. The others have started, or were stopped, meanwhile. */
+  #heldMail(waiting: readonly MailRow[]): Held[] {
+    const held = waiting.flatMap((row): Held[] => {
       const worker = row.type === 'held' ? this.#workers(this.#row(row.to)!.taskId).find(({ key }) => key === row.body.worker) : undefined;
-      return worker && this.#heldBy(worker) ? [{ row, key: worker.key!, missing: this.#missing(worker) }] : [];
+      const hold = worker && this.#heldBy(worker);
+      return hold ? [{ row, key: worker.key!, missing: this.#missing(worker), hold }] : [];
     });
     this.#deps.mailbox.remove(waiting.filter((row) => row.type === 'held' && !held.some((one) => one.row === row)));
     return held;
@@ -652,6 +719,7 @@ export class Orchestrator {
 
     const report = (body: WorkerReport) => {
       mailbox.add({ taskId: worker.taskId, from: sessionId, to: worker.parentId!, type: 'report', body });
+      this.#refreshCards(worker.taskId);
       deliver(worker.parentId!);
     };
     if (worker.status === 'error') return report(blockedReport(SessionError.safeParse(events.last(sessionId, HARNESS_EVENT.error)?.payload).data ?? null));
@@ -703,10 +771,18 @@ export class Orchestrator {
 /** In list_workers: a worker whose card waits (decision 2). */
 const APPROVAL = "waits for the user's approval.";
 
-/** App's words about a Plan delta card, with what main's transcript shows of them as one line. */
-function approvalMail(row: Extract<MailRow, { type: 'approval_result' | 'withdrawn' }>): { message: HarnessMessageEvent; rows: MailRow[] } {
+/** A worker that waits in the queue for a report that a report `blocked` or the user's refusal keeps away. */
+type Held = { row: MailRow; key: string; missing: Missing[]; hold: MailRow };
+
+/** App's words about a Plan delta card, with what main's transcript shows of them as one line, and the workers that a refusal holds. */
+function approvalMail(row: Extract<MailRow, { type: 'approval_result' | 'withdrawn' }>, held: readonly Held[] = []): { message: HarnessMessageEvent; rows: MailRow[] } {
   const { text, ...approval } = row.body;
-  return { message: { origin: 'harness', text, approval }, rows: [row] };
+  if (held.length === 0) return { message: { origin: 'harness', text, approval }, rows: [row] };
+  return { message: { origin: 'harness', text: `${text}\n${heldNotice(held)}`, approval: { ...approval, held: held.map(({ key }) => key) } }, rows: [row, ...held.map((one) => one.row)] };
+}
+
+function partition<T>(list: readonly T[], test: (item: T) => boolean): [T[], T[]] {
+  return [list.filter(test), list.filter((item) => !test(item))];
 }
 
 const HELD = {

@@ -381,7 +381,8 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
    - **อนุมัติแล้วเริ่มจริง**: การอนุมัติการ์ดที่มีคำเตือนเริ่ม worker หรือใส่เข้าคิว ไม่มีการตรวจ `workers.max_per_plan` ทีหลังที่ปฏิเสธซ้ำ ส่วน budget cap ยังหยุด session เหมือนเดิม
 2. **สิ่งที่อ่านคือสิ่งที่เริ่ม**: การ์ดแสดง key, agent, model, effort, budget และ brief ทั้งหมด brief เป็นข้อความธรรมดา ไม่ render เป็น Markdown เพราะ Markdown ซ่อน comment และปลายทางของลิงก์ ระหว่างที่การ์ดรอ `spawn_worker` ของ key เดียวกันอีกครั้งไม่เปลี่ยนการ์ดและไม่เปิดใบที่สอง: main ได้ `pending_approval` อีกครั้ง และ `list_workers` บอกว่า worker นั้นรออนุมัติ
 3. **อนุมัติอัตโนมัติเริ่มเป็นปิดบนการ์ด** และมีแค่ user ที่เปิดได้ `spawn_worker` ไม่มี field สำหรับมัน อนุมัติอัตโนมัติของ main ไม่ตอบการ์ดนี้ และ main ตั้ง agent อื่นให้ worker ที่ user อนุมัติแล้วไม่ได้
-4. **worker "รอฉันกด"** ได้การ์ดเดียวกันเป็นปุ่มเริ่ม การ์ดบอกว่า worker อยู่ในแผน แสดง brief ที่มันจะได้ (รวมเมื่อ main ปรับ brief) และสวิตช์อนุมัติอัตโนมัติตามที่ user ตั้งไว้ใน Plan card และบอกชื่อ worker ที่มันยังรอ การกดก่อนเวลาแค่ใส่ worker เข้าคิว: `depends_on`, concurrency และ write lock ยังมีผล protocol ของ main บอกว่า worker แบบนี้ก็เริ่มด้วย `spawn_worker` ไม่อย่างนั้น main รอ user ขณะที่ user รอการ์ด
+4. **worker "รอฉันกด"** ได้การ์ดเดียวกันเป็นปุ่มเริ่ม การ์ดบอกว่า worker อยู่ในแผน แสดง brief ที่มันจะได้ (รวมเมื่อ main ปรับ brief) และสวิตช์อนุมัติอัตโนมัติตามที่ user ตั้งไว้ใน Plan card และบอกชื่อ worker ที่มันยังรอ การกดก่อนเวลาแค่ใส่ worker เข้าคิว: `depends_on`, concurrency และ write lock ยังมีผล protocol ของ main บอกว่า worker แบบนี้ก็เริ่มด้วย `spawn_worker` ไม่อย่างนั้น main รอ user ขณะที่ user รอการ์ด (ทำแล้วใน P3 step 7 รายชื่อที่มันยังรอในการ์ดตามทันเมื่อ report มาถึง)
+   - **"ไม่เริ่ม" พัก worker ที่รอมันอยู่** (ตัดสินใจ 2026-12-28 ทำแล้วใน P3 step 7): การปฏิเสธ worker K นับเหมือน report `blocked` ของ K worker ที่มี K ใน `depends_on` ทั้งที่อยู่ในคิวแล้วและที่ main เรียกทีหลังถูกพักตามกฎเดิม ("report `blocked` พัก worker ที่รอมันอยู่") และไม่นับว่ายังมีงานเมื่อดูว่า task หยุดนิ่งหรือยัง ข้อความเรื่องการปฏิเสธบอกชื่อตัวที่ถูกพักในข้อความเดียวกัน และบอกเหมือนแจ้งเตือนเดิมว่าเรียก `spawn_worker(key)` ของตัวนั้นอีกครั้งเพื่อเริ่มเลย ในที่นี้โดยไม่มี report ของ K transcript ของ main ต่อท้ายบรรทัดภาษาไทยด้วยชื่อตัวที่ถูกพัก ถ้า user อนุมัติ K ทีหลัง (main เรียกมันอีกเมื่อ user ขอ) การพักจบ และตัวที่รอก็รอ report ของ K ตามปกติ ระหว่างที่การ์ดของ K รอ ตัวที่รอมันไม่ถูกพัก แต่บอก main ว่า K รอ user อนุมัติ
 5. **Plan mode: การ์ดเดียว ไม่ใช่สองใบหรือไม่มีเลย** เมื่อ app ตอบ `permission.request` ของ runner เองเพราะการ์ดนี้จะตามมา call นั้นจบได้แค่ที่การ์ดหรือที่การปฏิเสธ ไม่จบที่ worker ที่เริ่มแล้ว แม้แผนเปลี่ยนระหว่างนั้น การ์ดของ plan mode ที่ยังมีอยู่ (worker ในแผนที่ "เริ่มเอง" และ `message_worker`) ได้ป้ายภาษาไทยแทน "ขอใช้ mcp__harness__..." ("ขอเริ่ม worker K" และ "ขอส่งข้อความถึง K")
    - **app ตัดสินตอนที่ถูกถาม** (ทำแล้วใน P3 step 7): `permission.request` ของ `spawn_worker` จาก main ผ่านการตัดสินเดียวกับ call เอง ถ้าจะขึ้นการ์ด app สร้างการ์ดพร้อม `toolUseId` แล้วตอบ allow ถ้าการ์ดของ key นั้นรออยู่แล้ว app ตอบ allow ถ้าจะถูกปฏิเสธ app ตอบ deny พร้อมเหตุผล (และผลข้างเคียงเดียวกัน เช่นนับว่า main รู้เรื่อง worker ที่ถูกพักแล้ว) และถ้าจะทำให้ worker เริ่ม ขึ้น Approval card ตามปกติ
    - **call ที่ app ปล่อยเพราะการ์ดจบที่การ์ดเสมอ** (ตัดสินใจ 2026-12-28): app เก็บคำตอบ `pending_approval` ของ call นั้นใน `harness_calls` ด้วย `toolUseId` ตั้งแต่ตอนที่ตอบ allow ทั้งสองกรณี ไม่ใช่แค่ call ที่สร้างการ์ด `harness.call` ที่ตามมาจึงได้คำตอบนั้นแม้ user ตอบการ์ดไปก่อนแล้ว (อนุมัติหรือปฏิเสธ) แผนเปลี่ยน หรือ app restart ระหว่างนั้น เพราะคำตอบของ user ถึง main เป็นข้อความของมันเอง call นั้นไม่เปิดการ์ดใบที่สองและไม่เริ่ม worker ตัวที่สอง
@@ -400,6 +401,7 @@ Done when: ใน task ที่ข้าม Planner main ขอ worker กา�
   - **มี worker รออยู่แล้วตอนที่ report มา**: เป็นข้อความแยกต่อท้าย report ทันที ไม่มี flag `synthetic` เหมือนแจ้งเตือนหลังย้อนไฟล์ ("Workers on hold: …") ข้อความเดียวบอกทุกตัวที่ถูกพัก
   - **main เรียก `spawn_worker` ของ worker ที่ถูกพัก**: อยู่ในคำตอบของ tool และไม่มีข้อความแยก
   - บอกครั้งเดียวต่อ report `blocked` หนึ่งอัน ลองใหม่แล้ว `blocked` อีกก็บอกอีก worker ที่ user กด Resume ให้กลับเข้าคิวก็นับ
+  - การที่ user กด "ไม่เริ่ม" บนการ์ดของ worker "รอฉันกด" นับเหมือน report `blocked` ของมัน (ข้อ 4 ของ "Plan delta card") แจ้งเตือนอยู่ในข้อความเรื่องการปฏิเสธ
   - เป็นแถวชนิด `held` ใน `mailbox` ที่เก็บแค่ key ของ worker ข้อความเขียนตอนส่ง ถ้า main ถูกหยุดอยู่ มันจึงไปพร้อมข้อความถัดไป และไม่พูดถึงตัวที่เริ่มหรือถูกหยุดไปแล้วระหว่างนั้น
 - **เริ่มเลยได้เมื่อ main ได้ยินเรื่องนี้แล้วเท่านั้น**: `spawn_worker` ครั้งแรกหลัง report `blocked` หรือที่สวนทางกับ report ได้คำอธิบายและไม่เริ่มอะไร เรียกซ้ำก่อนมี report ใดๆ ไม่ข้าม `depends_on` และ `brief` ของ call ที่ถูกปฏิเสธไม่ถูกเก็บ
 - **เริ่มเลยข้ามเฉพาะตัวที่ `blocked`** ตัวที่ยังไม่ส่ง report ยังต้องรอ และถ้าตัวนั้น `blocked` ทีหลัง worker ถูกพักอีกและ main ได้รู้อีก
@@ -427,7 +429,7 @@ Done when: ใน task ที่ข้าม Planner main ขอ worker กา�
 - worker ติดค้าง report เมื่อแถวล่าสุดระหว่างมันกับ main เป็นของ main ข้อความที่ user พิมพ์ถึง worker เองไม่นับ ยกเว้นหลัง report `blocked` ที่ app เขียนเพราะ error: เมื่อ worker ทำต่อแล้ว main ได้รู้ผล
 - `spawn_worker` key เดิมไม่สร้าง session ที่สอง tool บอกสถานะและให้ใช้ `message_worker` แทน
 - brief ของ worker เป็นแถวใน `mailbox` ที่ยังไม่ส่ง จนถึงคิวของ worker นั้น ข้อความจาก main ระหว่างรอไปพร้อม brief
-- worker นอกแผนขึ้น Plan delta card (ทำแล้วใน P3 step 7) ส่วน worker "รอฉันกด" ยังถูกปฏิเสธพร้อมเหตุผลจนถึง commit c ของ step 7
+- worker นอกแผนและ worker "รอฉันกด" ขึ้น Plan delta card (ทำแล้วใน P3 step 7)
 
 **Write lock**: ทีละ session ต่อ workspace ถือไว้ตลอด turn นับข้าม task และรวม main ด้วย ใช้กับ session ที่เขียนได้ คือมี `Write`, `Edit`, `NotebookEdit` หรือ `Bash`
 
@@ -1704,11 +1706,12 @@ Approved workers:
 - Use message_worker(key, text) for follow-ups and to answer questions from workers.
 - Workers that edit files run one at a time; the others run in parallel.
 - Never leave a process running after a Bash command ends: stop anything you start with & in the same command.
+- A worker that the plan marks manual is also started with spawn_worker(key) when its work is due: the user starts it from the card that this opens. Do not wait for the user to start it by themselves.
 - When a report arrives while other workers are still busy, tell the user in one or two Thai sentences what it says.
 - When the work is finished or cannot go on, answer in Thai: first a Markdown heading of one short line that says the outcome itself, not a title such as Summary; then one list item per worker that reported, one line each, starting with its key and a colon; then what is left to do or decide, if anything. The user can open every report, so do not repeat it. A simple question gets a plain answer without this form.
 ```
 
-สองบรรทัดสุดท้ายแทน "When the task is complete, give the user a concise final answer in Thai." ตั้งแต่ P3 step 6a (ดู "ผลของงาน") main ที่มีอยู่แล้วใช้ protocol เดิมจาก snapshot ต่อไป และหน้าเว็บแสดงข้อความของมันได้ไม่ว่ารูปแบบไหน
+สองบรรทัดสุดท้ายแทน "When the task is complete, give the user a concise final answer in Thai." ตั้งแต่ P3 step 6a (ดู "ผลของงาน") main ที่มีอยู่แล้วใช้ protocol เดิมจาก snapshot ต่อไป และหน้าเว็บแสดงข้อความของมันได้ไม่ว่ารูปแบบไหน บรรทัดเรื่อง worker ที่แผนตั้งเป็น manual (เหนือสองบรรทัดนั้น) เพิ่มใน P3 step 7 (ข้อ 4 ของ "Plan delta card") และมีผลกับ main ที่เริ่มหลังจากนั้นเท่านั้นเช่นกัน
 
 ### Harness protocol (worker)
 

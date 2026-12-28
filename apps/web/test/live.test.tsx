@@ -83,12 +83,15 @@ describe('live transcript', () => {
       event(2, 'harness.message', { text: 'The user refused worker w4 (coder).', origin: 'harness', approval: { key: 'w4', agent: 'coder', outcome: 'refused', reason: 'ทำเอง' } }),
       event(3, 'harness.message', { text: 'The user refused worker w5 (writer).', origin: 'harness', approval: { key: 'w5', agent: 'writer', outcome: 'refused' } }),
       event(4, 'harness.message', { text: 'The request for worker w6 (coder) was withdrawn, so w6 has not started.', origin: 'harness', approval: { key: 'w6', agent: 'coder', outcome: 'withdrawn' } }),
+      event(5, 'harness.message', { text: 'The user refused worker w7 (coder).\nWorkers on hold: …', origin: 'harness', approval: { key: 'w7', agent: 'coder', outcome: 'refused', held: ['w8', 'w9'] } }),
     ]);
     expect(await transcript.findByText(/ คุณอนุมัติ w3 coder แล้ว$/)).toBeInTheDocument();
     expect(transcript.getByText(/ คุณไม่อนุมัติ w4 coder: ทำเอง$/)).toBeInTheDocument();
     expect(transcript.getByText(/ คุณไม่อนุมัติ w5 writer$/)).toBeInTheDocument();
     expect(transcript.getByText(/ ถอนคำขอ w6 coder แล้ว w6 ยังไม่เริ่ม$/)).toBeInTheDocument();
-    expect(transcript.queryByText(/The user|The request/)).not.toBeInTheDocument();
+    // The workers that a refusal holds (decision 4).
+    expect(transcript.getByText(/ คุณไม่อนุมัติ w7 coder \(w8, w9 ที่รอ w7 จึงยังไม่เริ่ม\)$/)).toBeInTheDocument();
+    expect(transcript.queryByText(/The user|The request|Workers on hold/)).not.toBeInTheDocument();
   });
 
   describe('reports and questions of workers', () => {

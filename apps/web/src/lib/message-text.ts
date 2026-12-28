@@ -7,9 +7,12 @@ import type { FromMain, FromWorker, PlanDeltaResult } from '@harness/shared';
  * App's word to main about the user's answer to a Plan delta card, as one line (DESIGN.md "Plan delta card",
  * decision 8), or about a card that Stop task or Done took back (decision 6).
  */
-export function approvalText({ key, agent, outcome, reason }: PlanDeltaResult): string {
+export function approvalText({ key, agent, outcome, reason, held }: PlanDeltaResult): string {
   if (outcome === 'withdrawn') return `ถอนคำขอ ${key} ${agent} แล้ว ${key} ยังไม่เริ่ม`;
-  return outcome === 'approved' ? `คุณอนุมัติ ${key} ${agent} แล้ว` : `คุณไม่อนุมัติ ${key} ${agent}${reason ? `: ${reason}` : ''}`;
+  if (outcome === 'approved') return `คุณอนุมัติ ${key} ${agent} แล้ว`;
+  // The workers that wait for it, which do not start now (decision 4).
+  const waiting = held && held.length > 0 ? ` (${held.join(', ')} ที่รอ ${key} จึงยังไม่เริ่ม)` : '';
+  return `คุณไม่อนุมัติ ${key} ${agent}${reason ? `: ${reason}` : ''}${waiting}`;
 }
 
 export function harnessText(text: string): string {

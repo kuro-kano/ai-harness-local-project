@@ -411,6 +411,8 @@ export const PlanDeltaResult = z.object({
   outcome: z.enum(['approved', 'refused', 'withdrawn']),
   /** What the user wrote with a refusal. */
   reason: z.string().optional(),
+  /** With a refusal: the workers that wait for this one, which do not start now (DESIGN.md "Plan delta card", decision 4). */
+  held: z.array(WorkerKey).optional(),
 });
 export type PlanDeltaResult = z.infer<typeof PlanDeltaResult>;
 

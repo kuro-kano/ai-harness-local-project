@@ -101,6 +101,13 @@ export class MailboxService {
     return row ? (toMail(row) as Extract<MailRow, { type: 'report' }>) : null;
   }
 
+  /** The user's newest answer to a Plan delta card about this worker of the task. */
+  lastDecision(taskId: string, key: string): Extract<MailRow, { type: 'approval_result' }> | null {
+    const rows = this.#db.select().from(mailbox).where(and(eq(mailbox.taskId, taskId), eq(mailbox.type, 'approval_result'))).orderBy(desc(mailbox.id)).all();
+    const row = rows.find((one) => (one.bodyJson as PlanDeltaResult).key === key);
+    return row ? (toMail(row) as Extract<MailRow, { type: 'approval_result' }>) : null;
+  }
+
   /** What main gave a worker to start with, oldest first. More than one: main has started it again. */
   briefs(worker: string): (MailRow & { body: { text: string } })[] {
     const rows = this.#db.select().from(mailbox).where(and(eq(mailbox.toSession, worker), eq(mailbox.type, 'brief'))).orderBy(asc(mailbox.id)).all();

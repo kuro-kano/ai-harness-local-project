@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { REPORT_SUMMARY_MAX_WORDS, countWords, reportParts, splitWorkerMail } from '@harness/shared';
 import type { MailRow, WorkerReport } from '../src/services/mailbox.ts';
-import { blockedReport, mailMessage, mainProtocol, partialReport, workerProtocol } from '../src/sessions/protocol.ts';
+import { blockedReport, mailMessage, mainProtocol, missingText, partialReport, workerProtocol } from '../src/sessions/protocol.ts';
 
 /** What main and its workers read from the harness: the texts alone. */
 
@@ -18,6 +18,22 @@ function designBlock(heading: string): string {
   expect(block).toBeDefined();
   return block!;
 }
+
+describe('why a worker waits', () => {
+  it('takes a worker that the user did not start as one that reported blocked, and names one whose card waits', () => {
+    expect(missingText('w4', [{ key: 'w1', why: 'refused' }])).toBe(
+      'The user did not start w1, so w4 does not start. Call spawn_worker for w4 again to start it anyway, without the report of w1, with a new brief if you pass one.',
+    );
+    expect(missingText('w4', [{ key: 'w1', why: 'blocked' }, { key: 'w2', why: 'refused' }, { key: 'w3', why: 'approval' }])).toBe(
+      'w1 reported blocked, so w4 does not start. Make w1 try again with message_worker: w4 starts by itself after a report that is done or partial. ' +
+        'The user did not start w2, so w4 does not start. Or call spawn_worker for w4 again to start it anyway, without the report of w2, with a new brief if you pass one. ' +
+        "Either way it also waits for the report of w3. w3 waits for the user's approval.",
+    );
+    expect(missingText('w4', [{ key: 'w1', why: 'at_work' }, { key: 'w2', why: 'approval' }, { key: 'w3', why: 'approval' }])).toBe(
+      "it waits for the report of w1, w2 and w3. w2 and w3 wait for the user's approval.",
+    );
+  });
+});
 
 describe('the protocol blocks', () => {
   it('are those of DESIGN.md, with the placeholders filled', () => {

@@ -28,6 +28,7 @@ ${listed.join('\n') || '(none)'}
 - Use message_worker(key, text) for follow-ups and to answer questions from workers.
 - Workers that edit files run one at a time; the others run in parallel.
 ${NO_PROCESS_LEFT}
+- A worker that the plan marks manual is also started with spawn_worker(key) when its work is due: the user starts it from the card that this opens. Do not wait for the user to start it by themselves.
 - When a report arrives while other workers are still busy, tell the user in one or two Thai sentences what it says.
 - When the work is finished or cannot go on, answer in Thai: first a Markdown heading of one short line that says the outcome itself, not a title such as Summary; then one list item per worker that reported, one line each, starting with its key and a colon; then what is left to do or decide, if anything. The user can open every report, so do not repeat it. A simple question gets a plain answer without this form.`;
 }
@@ -47,26 +48,37 @@ ${NO_PROCESS_LEFT}
 export const REPORT_REMINDER =
   'Your turn ended without a report. If the work is finished or you cannot go on, call submit_report now. If missing information blocks you, call ask_parent.';
 
-/** A worker whose report another one waits for, and why it is not there. */
-export type Missing = { key: string; why: 'not_started' | 'at_work' | 'blocked' };
+/**
+ * A worker whose report another one waits for, and why it is not there. `refused`: the user did not start
+ * it from its card, which holds the workers that wait for it as a report `blocked` does. `approval`: its
+ * card waits for the user.
+ */
+export type Missing = { key: string; why: 'not_started' | 'approval' | 'at_work' | 'blocked' | 'refused' };
 
 const and = (keys: readonly string[]) => [keys.slice(0, -1).join(', '), keys.at(-1)!].filter(Boolean).join(' and ');
 
 /** Why a worker does not start that waits for the reports of others, and what main can do about it. */
 export function missingText(worker: string, missing: readonly Missing[]): string {
   const keys = (why: Missing['why']) => missing.flatMap((on) => (on.why === why ? [on.key] : []));
-  const [blocked, atWork, notStarted] = [keys('blocked'), keys('at_work'), keys('not_started')];
-  const others = [...notStarted, ...atWork];
+  const [blocked, refused, approval, atWork, notStarted] = [keys('blocked'), keys('refused'), keys('approval'), keys('at_work'), keys('not_started')];
+  const others = [...notStarted, ...approval, ...atWork];
+  const without = refused.length > 0 ? ` without the report of ${and(refused)},` : '';
   return [
     ...(blocked.length > 0
       ? [
           `${and(blocked)} reported blocked, so ${worker} does not start.`,
           `Make ${and(blocked)} try again with message_worker: ${worker} starts by itself after a report that is done or partial.`,
-          `Or call spawn_worker for ${worker} again to start it anyway, with a new brief if you pass one.${others.length > 0 ? ` Either way it also waits for the report of ${and(others)}.` : ''}`,
         ]
-      : atWork.length > 0
-        ? [`it waits for the report of ${and(atWork)}.`]
+      : []),
+    ...(refused.length > 0 ? [`The user did not start ${and(refused)}, so ${worker} does not start.`] : []),
+    ...(blocked.length + refused.length > 0
+      ? [
+          `${blocked.length > 0 ? 'Or call' : 'Call'} spawn_worker for ${worker} again to start it anyway,${without} with a new brief if you pass one.${others.length > 0 ? ` Either way it also waits for the report of ${and(others)}.` : ''}`,
+        ]
+      : atWork.length + approval.length > 0
+        ? [`it waits for the report of ${and([...atWork, ...approval])}.`]
         : []),
+    ...(approval.length > 0 ? [`${and(approval)} ${approval.length > 1 ? 'wait' : 'waits'} for the user's approval.`] : []),
     ...notStarted.map((key) => `${key} has not been started. Call spawn_worker for it too.`),
   ].join(' ');
 }
