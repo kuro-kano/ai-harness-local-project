@@ -108,7 +108,7 @@ describe('the Plan delta card', () => {
     expect(sendsAll(w3!.id)).toEqual([{ message: CARD.brief }]);
     // In app's own voice, without the flag, and it begins no round.
     expect(sends(main)).toEqual([{ message: APPROVED }]);
-    expect(messages(main).at(-1)).toEqual({ origin: 'harness', text: APPROVED, approval: { key: 'w3', agent: 'coder', outcome: 'approved' } });
+    expect(messages(main).at(-1)).toEqual({ origin: 'harness', text: APPROVED, approval: { key: 'w3', agent: 'coder', planned: false, outcome: 'approved' } });
     expect(pending(taskId)).toEqual([]);
     // The system prompt of main is the one it started with.
     expect(starts(main)).toHaveLength(1);
@@ -129,7 +129,7 @@ describe('the Plan delta card', () => {
     await settle();
     const text = "The user refused worker w3 (coder). The user's reason: Not now: the tests come with the next task.\nDo not ask for this work again unless the user asks for it.";
     expect(sends(main)).toEqual([{ message: text }]);
-    expect(messages(main).at(-1)).toEqual({ origin: 'harness', text, approval: { key: 'w3', agent: 'coder', outcome: 'refused', reason: 'Not now: the tests come with the next task.' } });
+    expect(messages(main).at(-1)).toEqual({ origin: 'harness', text, approval: { key: 'w3', agent: 'coder', planned: false, outcome: 'refused', reason: 'Not now: the tests come with the next task.' } });
     expect(keyed('w3')).toEqual([]);
     expect(pending(taskId)).toEqual([]);
 
@@ -272,7 +272,7 @@ describe('the answer', () => {
 
 describe('a withdrawn card', () => {
   const withdrawn = (key = 'w3') => `The request for worker ${key} (coder) was withdrawn, so ${key} has not started. Call spawn_worker again if it is still needed.`;
-  const line = (key = 'w3') => ({ origin: 'harness', text: withdrawn(key), approval: { key, agent: 'coder', outcome: 'withdrawn' } });
+  const line = (key = 'w3') => ({ origin: 'harness', text: withdrawn(key), approval: { key, agent: 'coder', planned: false, outcome: 'withdrawn' } });
   const resultSeqs = (id: string) => results(id).map((e) => (e.payloadJson as { seq: number }).seq);
 
   it('leaves its round without a result, keeps the one of an earlier round, and goes with the next message, which begins a round', async () => {
@@ -632,7 +632,7 @@ describe('a "รอฉันกด" worker', () => {
     const HELD_W2 = 'w2: The user did not start w1, so w2 does not start. Call spawn_worker for w2 again to start it anyway, without the report of w1, with a new brief if you pass one.';
     const text = `The user refused worker w1 (coder). The user's reason: ไม่ต้องแก้\nDo not ask for this work again unless the user asks for it.\nWorkers on hold:\n- ${HELD_W2}`;
     expect(sends(main).at(-1)).toEqual({ message: text });
-    expect(messages(main).at(-1)).toEqual({ origin: 'harness', text, approval: { key: 'w1', agent: 'coder', outcome: 'refused', reason: 'ไม่ต้องแก้', held: ['w2'] } });
+    expect(messages(main).at(-1)).toEqual({ origin: 'harness', text, approval: { key: 'w1', agent: 'coder', planned: true, outcome: 'refused', reason: 'ไม่ต้องแก้', held: ['w2'] } });
     // Only w2's brief waits, in the queue.
     expect(undelivered()).toEqual(['brief']);
     // The worker on hold is no work going on: the round has its result.

@@ -143,6 +143,27 @@ describe('stored events', () => {
   });
 });
 
+describe('a message that app changed', () => {
+  const ask = (seq: number, text: string, unsent?: true): SessionEventDto => event(seq, 'harness.message', { text, origin: 'user', ...(unsent && { unsent }) });
+
+  it('takes the new payload of a seq that it has, where it stands and with the time that it shows', () => {
+    const before = applyEvents(EMPTY_TRANSCRIPT, [ask(1, 'first', true), event(2, 'harness.progress', { key: 'w1', text: 'half' })]);
+    const after = applyEvents(before, [{ ...ask(1, 'first'), createdAt: 1_799_999_999_999 }]);
+    expect(after.items.map((item) => [item.kind, item.key, item.at])).toEqual([
+      ['message', '1', 1_765_000_000_001],
+      ['progress', '2', 1_765_000_000_002],
+    ]);
+    expect(after.items[0]).not.toHaveProperty('unsent');
+    expect(after.items[1]).toMatchObject({ worker: 'w1', text: 'half' });
+    expect(after.lastSeq).toBe(2);
+  });
+
+  it('changes only messages: an event of another type that it has is not added again', () => {
+    const before = applyEvents(EMPTY_TRANSCRIPT, [ask(1, 'first'), event(2, 'harness.progress', { key: 'w1', text: 'half' })]);
+    expect(applyEvents(before, [event(2, 'harness.progress', { key: 'w1', text: 'other' })]).items).toEqual(before.items);
+  });
+});
+
 describe('changes', () => {
   /** "+x", "-x", " x" and "@x". */
   const show = (...args: Parameters<typeof changeOf>) => changeOf(...args)?.lines.map((l) => ({ add: '+', del: '-', context: ' ', hunk: '@' })[l.type] + l.text);

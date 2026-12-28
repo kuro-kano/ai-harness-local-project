@@ -400,6 +400,8 @@ export const HARNESS_EVENT = {
   snapshotFailed: 'harness.snapshot_failed',
   /** In main's transcript: the task came to rest, and this text of main is the result of its round (DESIGN.md "ผลของงาน"). */
   result: 'harness.result',
+  /** In main's transcript: a worker's report_progress. It never goes to main (DESIGN.md "Report และคำถามของ worker"). */
+  progress: 'harness.progress',
 } as const;
 /**
  * What became of a Plan delta card, for the one line that main's transcript shows of app's message about it.
@@ -409,6 +411,8 @@ export const PlanDeltaResult = z.object({
   key: WorkerKey,
   agent: AgentName,
   outcome: z.enum(['approved', 'refused', 'withdrawn']),
+  /** A worker of the plan that the user starts ("รอฉันกด"): the line uses the words of the card's buttons. Left out by decisions from before it. */
+  planned: z.boolean().optional(),
   /** What the user wrote with a refusal. */
   reason: z.string().optional(),
   /** With a refusal: the workers that wait for this one, which do not start now (DESIGN.md "Plan delta card", decision 4). */
@@ -445,6 +449,10 @@ export const HarnessMessageEvent = z.discriminatedUnion('origin', [
 export type HarnessMessageEvent = z.infer<typeof HarnessMessageEvent>;
 export const HarnessNotRunEvent = z.object({ toolUseId: z.string(), toolName: z.string() });
 export type HarnessNotRunEvent = z.infer<typeof HarnessNotRunEvent>;
+
+/** What a worker said with report_progress (`key`), as main's transcript shows it. Plain text: the worker wrote it. */
+export const HarnessProgressEvent = z.object({ key: WorkerKey, text: z.string() });
+export type HarnessProgressEvent = z.infer<typeof HarnessProgressEvent>;
 
 /** `seq`: the assistant event of main whose text is the result. It stays the result until a message reaches main in the same round. */
 export const HarnessResultEvent = z.object({ seq: z.number().int().positive() });

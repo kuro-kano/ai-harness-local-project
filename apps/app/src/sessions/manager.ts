@@ -1087,8 +1087,9 @@ export class SessionManager implements SessionTraffic {
         // What it went out with the first time still holds.
         event.payload = sentOnce(again ? payload : event.payload);
         events.amend(id, event.seq, event.payload);
-        // The user has seen the others already.
-        if (added.delete(event)) events.announce(event);
+        // The browser sees a new one for the first time, and one that waited go out: its "รอส่ง" goes away.
+        added.delete(event);
+        events.announce(event);
       };
       return { event, synthetic: (payload as HarnessMessage).origin === 'worker', taken };
     });
@@ -1156,6 +1157,8 @@ export class SessionManager implements SessionTraffic {
       events.amend(id, event.seq, event.payload);
       return message.text;
     });
+    // The browser has the newest message already. Those of `out` it hears of when they are taken.
+    if (newest) events.announce({ ...newest, sessionId: id });
     // Not `seq`: the next message gets that of one that was taken back.
     const ids = out.map(({ event }) => String(event.id));
     if (!begun || out.length === 0) {

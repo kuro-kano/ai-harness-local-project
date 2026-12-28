@@ -123,6 +123,26 @@ describe('a worker of the plan', () => {
     expect(sends(keyed('w1')[0]!.id)).toEqual([{ message: 'Write the fix in src/a.ts.' }]);
   });
 
+  it('tells of its progress in a line of main\'s transcript, once, which never goes to main', async () => {
+    await boot();
+    const { main } = await startTask();
+    const w1 = await spawn(main);
+    await turn(main);
+    expect(status(main)).toBe('idle');
+    await play(w1, { ...INIT, session_id: 'sdk-w' });
+    const before = { sends: sends(main), messages: messages(main), mail: h.ctx.db.select().from(mailbox).all().length };
+    const call = newId();
+    expect(await use(w1, 'report_progress', { text: 'Half of it: **a.ts** done.' }, call)).toEqual({ content: 'ok' });
+    // The runner asks again after a reconnect.
+    expect(await use(w1, 'report_progress', { text: 'Half of it: **a.ts** done.' }, call)).toEqual({ content: 'ok' });
+    await settle();
+    const lines = h.ctx.db.select().from(events).where(eq(events.sessionId, main)).all().filter((e) => e.type === 'harness.progress');
+    expect(lines.map((e) => e.payloadJson)).toEqual([{ key: 'w1', text: 'Half of it: **a.ts** done.' }]);
+    // Main does not hear of it, nor wake for it: no message, no mail, no turn.
+    expect({ sends: sends(main), messages: messages(main), mail: h.ctx.db.select().from(mailbox).all().length }).toEqual(before);
+    expect(status(main)).toBe('idle');
+  });
+
   it('asks main, waits for the answer, and is asked for nothing meanwhile', async () => {
     await boot();
     const { main } = await startTask();

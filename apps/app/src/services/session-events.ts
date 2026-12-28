@@ -37,7 +37,8 @@ export class SessionEventsService {
     });
   }
 
-  announce(event: StoredEvent): void {
+  /** Also for an event that the browser has already: it takes the new payload of a `seq` that it knows. */
+  announce(event: Pick<StoredEvent, 'sessionId' | 'seq' | 'type' | 'payload'>): void {
     this.#hub.broadcast({ type: 'session.event', sessionId: event.sessionId, seq: event.seq, eventType: event.type, payload: event.payload });
   }
 

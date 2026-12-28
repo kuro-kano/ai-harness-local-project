@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { outsideRefusal } from '@harness/shared';
 import type { SessionEventDto, WsEvent } from '@harness/shared';
+import { UNSENT_AFTER_MS } from '@/components/transcript.tsx';
 import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
 import { useUi } from '@/stores/ui.ts';
 import { assistant, calls as answered, created, event, session, taskDetail, textBlock, thinkingBlock, toolBlock, toolResult, updated } from './events.ts';
@@ -70,6 +71,8 @@ describe('live transcript', () => {
     ]);
     expect(await transcript.findByText('Read the code.')).toBeInTheDocument();
     for (const who of ['brief จาก main', 'คำตอบจาก main', 'ข้อความจาก main', 'report จาก w1']) expect(transcript.getByText(who)).toBeInTheDocument();
+    // What main wrote is the block of a prompt, as in the sketch, under the label of its kind.
+    for (const text of ['Read the code.', 'Use SQLite.', 'And the tests.']) expect(transcript.getByText(text)).toSatisfy((pre: HTMLElement) => pre.tagName === 'PRE' && pre.classList.contains('code-block'));
     // Not one that app wrote: it stays text, so nothing is lost.
     expect(transcript.getByText('<worker_report>')).toBeInTheDocument();
     expect(transcript.getByText(/เตือนให้ส่ง report$/)).toBeInTheDocument();
@@ -84,6 +87,11 @@ describe('live transcript', () => {
       event(3, 'harness.message', { text: 'The user refused worker w5 (writer).', origin: 'harness', approval: { key: 'w5', agent: 'writer', outcome: 'refused' } }),
       event(4, 'harness.message', { text: 'The request for worker w6 (coder) was withdrawn, so w6 has not started.', origin: 'harness', approval: { key: 'w6', agent: 'coder', outcome: 'withdrawn' } }),
       event(5, 'harness.message', { text: 'The user refused worker w7 (coder).\nWorkers on hold: …', origin: 'harness', approval: { key: 'w7', agent: 'coder', outcome: 'refused', held: ['w8', 'w9'] } }),
+      // A "รอฉันกด" worker of the plan: the words of the card's buttons.
+      event(6, 'harness.message', { text: 'The user started worker d1 (coder).', origin: 'harness', approval: { key: 'd1', agent: 'coder', planned: true, outcome: 'approved' } }),
+      event(7, 'harness.message', { text: 'The user refused worker d2 (coder).', origin: 'harness', approval: { key: 'd2', agent: 'coder', planned: true, outcome: 'refused', reason: 'พรุ่งนี้', held: ['d3'] } }),
+      event(8, 'harness.message', { text: 'The user refused worker d4 (writer).', origin: 'harness', approval: { key: 'd4', agent: 'writer', planned: true, outcome: 'refused' } }),
+      event(9, 'harness.message', { text: 'The user approved worker x1 (coder).', origin: 'harness', approval: { key: 'x1', agent: 'coder', planned: false, outcome: 'approved' } }),
     ]);
     expect(await transcript.findByText(/ คุณอนุมัติ w3 coder แล้ว$/)).toBeInTheDocument();
     expect(transcript.getByText(/ คุณไม่อนุมัติ w4 coder: ทำเอง$/)).toBeInTheDocument();
@@ -91,6 +99,11 @@ describe('live transcript', () => {
     expect(transcript.getByText(/ ถอนคำขอ w6 coder แล้ว w6 ยังไม่เริ่ม$/)).toBeInTheDocument();
     // The workers that a refusal holds (decision 4).
     expect(transcript.getByText(/ คุณไม่อนุมัติ w7 coder \(w8, w9 ที่รอ w7 จึงยังไม่เริ่ม\)$/)).toBeInTheDocument();
+    expect(transcript.getByText(/ คุณกดเริ่ม d1 coder แล้ว$/)).toBeInTheDocument();
+    expect(transcript.getByText(/ คุณไม่ให้เริ่ม d2 coder: พรุ่งนี้ \(d3 ที่รอ d2 จึงยังไม่เริ่ม\)$/)).toBeInTheDocument();
+    expect(transcript.getByText(/ คุณไม่ให้เริ่ม d4 writer$/)).toBeInTheDocument();
+    // Outside the plan, and decisions stored before `planned` (w3 to w7), keep the old words.
+    expect(transcript.getByText(/ คุณอนุมัติ x1 coder แล้ว$/)).toBeInTheDocument();
     expect(transcript.queryByText(/The user|The request|Workers on hold/)).not.toBeInTheDocument();
   });
 
@@ -158,6 +171,7 @@ describe('live transcript', () => {
       const brief = `Review what w1 did.\n\n${block('worker_report', ' key="w1" status="done"', 'Fixed the login.')}`;
       const { transcript } = await openTask([event(1, 'harness.message', { text: brief, origin: 'main', type: 'brief' })], { 'GET /tasks/t1': withWorkers });
       expect(await transcript.findByText('Review what w1 did.')).toBeInTheDocument();
+      expect(transcript.getByText('Review what w1 did.').tagName).toBe('PRE');
       expect(transcript.getByText('brief จาก main')).toBeInTheDocument();
       expect(within(transcript.getByRole('list', { name: 'report ที่แนบมา' })).getByRole('button')).toHaveTextContent('w1coderFixed the login.เสร็จแล้ว');
       expect(document.body.textContent).not.toMatch(/<\/?worker_/u);
@@ -175,6 +189,39 @@ describe('live transcript', () => {
     const detail = () => taskDetail({ status: 'idle' }, { sessions: [session({ status: 'idle' }), ...workers] });
     const open = (stored: SessionEventDto[]) => openTask(stored, { 'GET /tasks/t1': detail });
     const rowsOf = (result: ReturnType<typeof within>) => within(result.getByRole('list', { name: 'worker ที่ส่ง report ในรอบนี้' })).getAllByRole('button');
+    const progress = (seq: number, key: string, text: string) => event(seq, 'harness.progress', { key, text });
+
+    describe('what a worker says with report_progress', () => {
+      it('is one muted line of plain text in its round, which folds with the round and counts as a step', async () => {
+        const { transcript, user } = await open([ask(1, 'Fix the login', true), said(2, 'ให้ w1 แก้'), progress(3, 'w1', 'Read **half** of <b>it</b>'), said(4, '# แก้แล้ว'), recorded(5, 4)]);
+        expect(await transcript.findByRole('article', { name: 'ผลของงาน' })).toBeInTheDocument();
+        expect(transcript.queryByText(/แจ้งความคืบหน้า/u)).not.toBeInTheDocument();
+        await user.click(transcript.getByRole('button', { name: 'ระหว่างทาง 2 ขั้นตอน' }));
+        const line = transcript.getByText(/^w1 แจ้งความคืบหน้า \d\d:\d\d: Read \*\*half\*\* of <b>it<\/b>$/u);
+        expect(line.closest('p')).toHaveClass('text-muted');
+        expect(line.querySelector('b, strong')).toBeNull();
+      });
+
+      it('after the result takes nothing back: it is no message to main', async () => {
+        const { transcript, user } = await open([...work, recorded(7, 6), progress(8, 'w2', 'One more file.')]);
+        expect(await transcript.findByRole('article', { name: 'ผลของงาน' })).toBeInTheDocument();
+        // What comes after the result goes into the last fold.
+        expect(transcript.queryByText(/แจ้งความคืบหน้า/u)).not.toBeInTheDocument();
+        await user.click(transcript.getByRole('button', { name: 'ระหว่างทาง w1 coder, w2 reviewer' }));
+        expect(transcript.getByText(/^w2 แจ้งความคืบหน้า \d\d:\d\d: One more file\.$/u)).toBeInTheDocument();
+      });
+
+      it('comes live, and is there after a reload', async () => {
+        const { transcript, unmount } = await open([ask(1, 'Fix the login', true), said(2, 'ให้ w1 แก้')]);
+        expect(await transcript.findByText('ให้ w1 แก้')).toBeInTheDocument();
+        FakeSocket.last.connect();
+        FakeSocket.last.event(progress(3, 'w1', 'Half of it.'));
+        expect(await transcript.findByText(/^w1 แจ้งความคืบหน้า \d\d:\d\d: Half of it\.$/u)).toBeInTheDocument();
+        unmount();
+        const again = await open([ask(1, 'Fix the login', true), said(2, 'ให้ w1 แก้'), progress(3, 'w1', 'Half of it.')]);
+        expect(await again.transcript.findByText(/^w1 แจ้งความคืบหน้า \d\d:\d\d: Half of it\.$/u)).toBeInTheDocument();
+      });
+    });
 
     it('ends as in the sketch: the work in one row, the headline, a row for each worker with the line of main, and the rest', async () => {
       const { transcript, user } = await open([...work, recorded(7, 6)]);
@@ -986,5 +1033,84 @@ describe('the undo screen', () => {
     FakeSocket.last.send({ type: 'session.updated', taskId: 't1', sessionId: 's1' });
     expect(await screen.findByText('b.ts')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'ย้อน 1 ไฟล์' })).toBeEnabled();
+  });
+});
+
+describe('a message that the session does not have yet', () => {
+  afterEach(() => vi.useRealTimers());
+  const ask = (seq: number, text: string, unsent?: true) => event(seq, 'harness.message', { text, origin: 'user', ...(unsent && { unsent }) });
+  const mark = (transcript: ReturnType<typeof within>) => transcript.queryByText('รอส่ง');
+
+  it('in the queue it says รอส่ง next to its time once it has waited a second, until the runner takes it', async () => {
+    const { transcript } = await openTask([said(1, 'Hi')]);
+    expect(await transcript.findByText('Hi')).toBeInTheDocument();
+    FakeSocket.last.connect();
+    const { pass } = stopTheClock();
+    FakeSocket.last.event(ask(2, 'and the docs', true));
+    expect(transcript.getByText('and the docs')).toBeInTheDocument();
+    await pass(UNSENT_AFTER_MS - 1);
+    expect(mark(transcript)).toBeNull();
+    await pass(1);
+    expect(mark(transcript)!.parentElement).toHaveTextContent(/^คุณ \d\d:\d\dรอส่ง$/u);
+    // App tells of the change with the same seq.
+    FakeSocket.last.event(ask(2, 'and the docs'));
+    expect(mark(transcript)).toBeNull();
+    expect(transcript.getAllByText('and the docs')).toHaveLength(1);
+  });
+
+  it('one that goes out at once never shows it', async () => {
+    const { transcript } = await openTask([said(1, 'Hi')]);
+    expect(await transcript.findByText('Hi')).toBeInTheDocument();
+    FakeSocket.last.connect();
+    const { pass } = stopTheClock();
+    FakeSocket.last.event(ask(2, 'and the docs', true));
+    expect(mark(transcript)).toBeNull();
+    await pass(300);
+    expect(mark(transcript)).toBeNull();
+    FakeSocket.last.event(ask(2, 'and the docs'));
+    await pass(5 * UNSENT_AFTER_MS);
+    expect(transcript.getByText('and the docs')).toBeInTheDocument();
+    expect(mark(transcript)).toBeNull();
+  });
+
+  it('after a reload one that still waits says so at once, and loses it live', async () => {
+    const { transcript } = await openTask([said(1, 'Hi'), ask(2, 'and the docs', true)]);
+    expect(await transcript.findByText('and the docs')).toBeInTheDocument();
+    expect(mark(transcript)).toBeInTheDocument();
+    FakeSocket.last.connect();
+    FakeSocket.last.event(ask(2, 'and the docs'));
+    expect(mark(transcript)).toBeNull();
+  });
+
+  it('a second tab that reads the transcript while the message goes out ends without it', async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // What app had stored when this tab asked.
+    const stored = [said(1, 'Hi'), ask(2, 'and the docs', true)];
+    const { transcript } = await openTask([], {
+      'GET /sessions/s1/events': async (req: { path: string }) => {
+        await gate;
+        const after = Number(new URLSearchParams(req.path.split('?')[1]).get('after'));
+        return { events: stored.filter((e) => e.seq > after), hasMore: false };
+      },
+    });
+    FakeSocket.last.connect();
+    FakeSocket.last.event(ask(2, 'and the docs'));
+    release();
+    expect(await transcript.findByText('and the docs')).toBeInTheDocument();
+    expect(mark(transcript)).toBeNull();
+  });
+
+  it("main's says so too; app's own lines and the mail of workers never do", async () => {
+    const { transcript } = await openTask([
+      event(1, 'harness.message', { text: 'Write the README.', origin: 'plan', planVersion: 1, unsent: true }),
+      event(2, 'harness.message', { text: 'Read the code.', origin: 'main', type: 'brief', unsent: true }),
+      event(3, 'harness.message', { text: 'Budget raised to $2.00. Continue.', origin: 'harness', unsent: true }),
+      event(4, 'harness.message', { text: 'w1 is done.', origin: 'worker', from: [{ type: 'report', key: 'w1', status: 'done' }], unsent: true }),
+    ]);
+    expect(await transcript.findByText('w1 is done.')).toBeInTheDocument();
+    expect(transcript.getAllByText('รอส่ง').map((one) => one.parentElement?.querySelector('strong')?.textContent)).toEqual(['prompt จากแผน v1', 'brief จาก main']);
   });
 });

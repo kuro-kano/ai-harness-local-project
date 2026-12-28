@@ -8,6 +8,7 @@ import type {
   HarnessCallParams,
   HarnessCallResult,
   HarnessMessageEvent,
+  HarnessProgressEvent,
   PendingApproval,
   PermissionResult,
   Plan,
@@ -25,7 +26,7 @@ import type { ApprovalsService } from '../services/approvals.ts';
 import { ridesAlong } from '../services/mailbox.ts';
 import type { MailboxService, MailRow, WorkerReport } from '../services/mailbox.ts';
 import type { ModelsService } from '../services/models.ts';
-import type { SessionEventsService } from '../services/session-events.ts';
+import type { SessionEventsService, StoredEvent } from '../services/session-events.ts';
 import type { SessionStatusService } from '../services/session-status.ts';
 import type { SettingsService } from '../services/settings.ts';
 import type { UsageService } from '../services/usage.ts';
@@ -57,7 +58,7 @@ export type OrchestratorDeps = {
   db: Db;
   agents: Pick<AgentsService, 'forSession' | 'ready'>;
   approvals: Pick<ApprovalsService, 'create' | 'expire' | 'pendingForSession' | 'pendingForTask' | 'resolve' | 'updateRequest'>;
-  events: Pick<SessionEventsService, 'last' | 'lastText' | 'unsent'>;
+  events: Pick<SessionEventsService, 'announce' | 'last' | 'lastText' | 'store' | 'unsent'>;
   mailbox: MailboxService;
   models: Pick<ModelsService, 'has' | 'label'>;
   settings: Pick<SettingsService, 'get'>;
@@ -173,9 +174,17 @@ export class Orchestrator {
         this.#deps.deliver(worker.id);
         return answer;
       }
-      case 'report_progress':
-        // The call is in the worker's transcript, which is where the user sees it.
-        return ok('ok');
+      case 'report_progress': {
+        // A line in main's transcript, once, also when the call comes again. It never goes to main: it wakes
+        // nobody, begins no round and takes no result back (DESIGN.md "Report และคำถามของ worker").
+        const { text } = args as { text: string };
+        const lines: StoredEvent[] = [];
+        const answer = act(ok('ok'), () => {
+          if (session.parentId && session.key) lines.push(this.#deps.events.store(session.parentId, HARNESS_EVENT.progress, { key: session.key, text } satisfies HarnessProgressEvent));
+        });
+        for (const line of lines) this.#deps.events.announce(line);
+        return answer;
+      }
       case 'ask_parent': {
         const { question } = args as { question: string };
         return this.#toMain(session, { type: 'question', body: { text: question } }, (effect) => act(ok('sent, end your turn'), effect));
@@ -457,7 +466,7 @@ export class Orchestrator {
     const { approvals, db, mailbox } = this.#deps;
     const main = this.#row(card.sessionId);
     if (!main) throw new HttpError(404, 'approval_not_found', 'No such card.');
-    const { key, agent } = card.request;
+    const { key, agent, planned } = card.request;
     const tell = (body: Extract<MailRow, { type: 'approval_result' }>['body']) => mailbox.add({ taskId: main.taskId, from: null, to: main.id, type: 'approval_result', body });
     if (decision.decision === 'refuse') {
       const reason = decision.message ?? null;
@@ -465,7 +474,7 @@ export class Orchestrator {
         approvals.resolve(card.id, decision);
         // Like a report `blocked`, it holds the workers that wait for it (`#missingOf`): the queue tells main, and
         // `mailFor` puts that into the message of the refusal.
-        tell({ key, agent, outcome: 'refused', ...(reason !== null && { reason }), text: deltaResultText(card.request, { approved: false, reason }) });
+        tell({ key, agent, planned, outcome: 'refused', ...(reason !== null && { reason }), text: deltaResultText(card.request, { approved: false, reason }) });
       });
     } else {
       const { request } = card;
@@ -483,7 +492,7 @@ export class Orchestrator {
           approvals.resolve(card.id, decision);
           if (this.#worker(main.taskId, key)) throw new HttpError(409, 'worker_started', `${key} has started already.`);
         },
-        after: (worker, hold) => tell({ key, agent, outcome: 'approved', text: deltaResultText(request, { approved: true, started: this.#startAnswer(worker, hold).content }) }),
+        after: (worker, hold) => tell({ key, agent, planned, outcome: 'approved', text: deltaResultText(request, { approved: true, started: this.#startAnswer(worker, hold).content }) }),
       });
     }
     this.#deps.deliver(main.id);
@@ -502,8 +511,8 @@ export class Orchestrator {
     db.transaction(() => {
       approvals.expire(cards);
       for (const { sessionId, request } of cards) {
-        const { key, agent } = request;
-        mailbox.add({ taskId, from: null, to: sessionId, type: 'withdrawn', body: { key, agent, outcome: 'withdrawn', text: withdrawnText(request) } });
+        const { key, agent, planned } = request;
+        mailbox.add({ taskId, from: null, to: sessionId, type: 'withdrawn', body: { key, agent, planned, outcome: 'withdrawn', text: withdrawnText(request) } });
       }
     });
     this.#deps.cardsChanged(taskId);

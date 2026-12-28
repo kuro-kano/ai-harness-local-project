@@ -160,6 +160,37 @@ describe('the write lock', () => {
     expect(statuses(main, w2)).toEqual(['idle', 'running']);
   });
 
+  it('tells every browser when a message that waited goes out, with the seq that it knows: its "รอส่ง" goes away', async () => {
+    await boot();
+    const { main } = await startTask([{}, { key: 'w2' }]);
+    const [{ id: w1 }, { id: w2 }] = [await spawn(main), await spawn(main, 'w2')];
+    await play(main, SUCCESS, IDLE);
+    expect(statuses(main, w1, w2)).toEqual(['idle', 'running', 'queued']);
+    await post(`/sessions/${main}/messages`, { text: 'and the docs' });
+    const seen = recordBroadcasts(h);
+    const message = (id: string, text: string) =>
+      h.ctx.db.select().from(events).where(eq(events.sessionId, id)).all().find((e) => e.type === 'harness.message' && (e.payloadJson as { text: string }).text === text)!;
+    // The hub sends it to every tab.
+    const told = (id: string, text: string) => {
+      const { seq } = message(id, text);
+      return seen.filter((e) => e.type === 'session.event' && e.sessionId === id && e.seq === seq).map((e) => (e as { payload: unknown }).payload);
+    };
+    expect(message(main, 'and the docs').payloadJson).toMatchObject({ unsent: true });
+
+    await play(w1, init(w1));
+    await report(w1, 'Fixed.');
+    await play(w1, SUCCESS, IDLE);
+    expect(status(main)).toBe('running');
+    expect(told(main, 'and the docs')).toEqual([message(main, 'and the docs').payloadJson]);
+    expect(message(main, 'and the docs').payloadJson).not.toHaveProperty('unsent');
+
+    // The brief of w2 was stored with its session, and a browser read it as one that waits.
+    await turn(main);
+    expect(status(w2)).toBe('running');
+    expect(told(w2, 'Write the fix.')).toEqual([message(w2, 'Write the fix.').payloadJson]);
+    expect(message(w2, 'Write the fix.').payloadJson).not.toHaveProperty('unsent');
+  });
+
   it('is nothing to a worker that cannot write', async () => {
     await boot();
     const { main } = await startTask([{ agent: 'reader' }]);

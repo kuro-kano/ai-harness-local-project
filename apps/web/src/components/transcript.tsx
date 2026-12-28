@@ -1,4 +1,4 @@
-import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode, RefObject } from 'react';
 import { splitWorkerMail } from '@harness/shared';
 import type { HarnessMessageEvent, RestoreNotice, SessionDto, WorkerMailPart } from '@harness/shared';
@@ -217,21 +217,41 @@ function useStages(results: readonly { round: string; text: string }[], loading:
   return stages;
 }
 
-function Said({ who, at, children }: { who: string; at?: number; children: ReactNode }) {
+function Said({ who, at, unsent = false, children }: { who: string; at?: number; unsent?: boolean; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <div className="text-small text-muted">
         <strong className="font-semibold text-ink">{who}</strong> {at ? formatTime(at) : null}
+        {unsent && at ? <Unsent at={at} /> : null}
       </div>
       {children}
     </div>
   );
 }
 
+/** A message that goes out at once never shows the mark: the runner takes it within this. */
+export const UNSENT_AFTER_MS = 1000;
+
+/**
+ * "รอส่ง": the session does not have the message yet. Only once it has waited a while, counted from its time
+ * (which the browser gave a message that came live), and at most that long after it shows.
+ */
+function Unsent({ at }: { at: number }) {
+  const [shown, setShown] = useState(() => Date.now() - at >= UNSENT_AFTER_MS);
+  useEffect(() => {
+    if (shown) return;
+    const timer = setTimeout(() => setShown(true), Math.min(UNSENT_AFTER_MS, Math.max(0, at + UNSENT_AFTER_MS - Date.now())));
+    return () => clearTimeout(timer);
+  }, [at, shown]);
+  return shown ? <span className="ml-1.5">รอส่ง</span> : null;
+}
+
 const Plain = ({ text }: { text: string }) => <p className="m-0 text-body leading-[1.65] [overflow-wrap:anywhere] whitespace-pre-wrap">{text}</p>;
+/** What main wrote to a worker: a brief, a message or an answer, as the block of a prompt. */
+const Prompt = ({ text }: { text: string }) => <pre className="code-block px-4 py-3.5 [overflow-wrap:anywhere] whitespace-pre-wrap">{text}</pre>;
 
 /** A message in the order of its text: what was written as text, and a row for each block. */
-function MailParts({ parts, at, label }: { parts: readonly WorkerMailPart[]; at: number; label: string }) {
+function MailParts({ parts, at, label, Text = Plain }: { parts: readonly WorkerMailPart[]; at: number; label: string; Text?: typeof Plain }) {
   const rows: ReactNode[] = [];
   const out: ReactNode[] = [];
   const flush = () => {
@@ -246,7 +266,7 @@ function MailParts({ parts, at, label }: { parts: readonly WorkerMailPart[]; at:
     if (part.kind === 'block') rows.push(<WorkerBlockRow key={i} block={part.block} at={at} />);
     else {
       flush();
-      out.push(<Plain key={i} text={part.text} />);
+      out.push(<Text key={i} text={part.text} />);
     }
   });
   flush();
@@ -309,13 +329,22 @@ const Entry = memo(function Entry({ item, name, agent }: { item: Other; name: st
           </div>
         );
       }
+      // The user's and main's wait for the session, and say so; app's own lines and the mail of workers do not.
+      const Text = item.origin === 'main' ? Prompt : Plain;
       return (
-        <Said who={authorOf(item)} at={item.at}>
-          {parts.some((part) => part.kind === 'block') ? <MailParts parts={parts} at={item.at} label="report ที่แนบมา" /> : <Plain text={item.text} />}
+        <Said who={authorOf(item)} at={item.at} unsent={item.unsent === true && item.origin !== 'worker'}>
+          {parts.some((part) => part.kind === 'block') ? <MailParts parts={parts} at={item.at} label="report ที่แนบมา" Text={Text} /> : <Text text={item.text} />}
           {restored}
         </Said>
       );
     }
+    case 'progress':
+      // One line of plain text: a worker wrote it.
+      return (
+        <Note>
+          <span className="min-w-0 py-1.5 [overflow-wrap:anywhere]">{`${item.worker} แจ้งความคืบหน้า ${formatTime(item.at)}: ${item.text}`}</span>
+        </Note>
+      );
     case 'text':
       return (
         <Said who={name} at={item.at}>

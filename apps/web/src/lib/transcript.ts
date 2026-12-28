@@ -1,4 +1,14 @@
-import { HARNESS_EVENT, HarnessAutoAcceptEvent, HarnessMessageEvent, HarnessNotRunEvent, HarnessResultEvent, HarnessSnapshotFailedEvent, SessionError, SessionLimit } from '@harness/shared';
+import {
+  HARNESS_EVENT,
+  HarnessAutoAcceptEvent,
+  HarnessMessageEvent,
+  HarnessNotRunEvent,
+  HarnessProgressEvent,
+  HarnessResultEvent,
+  HarnessSnapshotFailedEvent,
+  SessionError,
+  SessionLimit,
+} from '@harness/shared';
 import type { SessionEventDto } from '@harness/shared';
 
 /**
@@ -29,6 +39,8 @@ export type TranscriptItem =
   | (Base & { kind: 'limited'; limit: SessionLimit })
   | (Base & { kind: 'auto-accept' } & HarnessAutoAcceptEvent)
   | (Base & { kind: 'snapshot-failed' } & HarnessSnapshotFailedEvent)
+  /** In main's transcript: what worker `worker` said with report_progress. Not a message: main never gets it. */
+  | (Base & { kind: 'progress'; worker: string; text: string })
   | (Base & { kind: 'note'; note: 'stopped' | 'compacted' });
 
 /** A content block that is still being written. */
@@ -59,17 +71,32 @@ const blocksOf = (message: unknown): Json[] => {
   return Array.isArray(content) ? content.filter(isRecord) : [];
 };
 
-/** Adds stored events. Those it already has only end what was being written. */
+/**
+ * Adds stored events. Those it already has only end what was being written, or bring the new payload of a
+ * message that app changed: one that waited has gone out (its `unsent` is gone).
+ */
 export function applyEvents(state: Transcript, events: readonly SessionEventDto[]): Transcript {
   const next = { ...state, items: [...state.items] };
   for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
     // The final block can arrive with the history before its last deltas arrive live.
     if (event.type === 'assistant') endPartial(next, event.payload);
-    if (event.seq <= next.lastSeq) continue;
+    if (event.seq <= next.lastSeq) {
+      if (event.type === HARNESS_EVENT.message) changeMessage(next, event);
+      continue;
+    }
     next.lastSeq = event.seq;
     addEvent(next, event);
   }
   return next;
+}
+
+/** Where it stands and the time that it shows stay as they were. */
+function changeMessage(t: Transcript, { seq, payload }: SessionEventDto): void {
+  const key = String(seq);
+  const i = t.items.findIndex((item) => item.key === key && item.kind === 'message');
+  const message = HarnessMessageEvent.safeParse(payload).data;
+  if (i < 0 || !message) return;
+  t.items[i] = { kind: 'message', key, at: t.items[i]!.at, ...message };
 }
 
 function addEvent(t: Transcript, { seq, type, payload, createdAt: at }: SessionEventDto): void {
@@ -98,6 +125,11 @@ function addEvent(t: Transcript, { seq, type, payload, createdAt: at }: SessionE
     case HARNESS_EVENT.snapshotFailed: {
       const failure = HarnessSnapshotFailedEvent.safeParse(payload).data;
       if (failure) t.items.push({ kind: 'snapshot-failed', key, at, ...failure });
+      return;
+    }
+    case HARNESS_EVENT.progress: {
+      const progress = HarnessProgressEvent.safeParse(payload).data;
+      if (progress) t.items.push({ kind: 'progress', key, at, worker: progress.key, text: progress.text });
       return;
     }
     case HARNESS_EVENT.result: {
