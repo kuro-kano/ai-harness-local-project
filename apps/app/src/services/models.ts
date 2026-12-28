@@ -44,6 +44,18 @@ export class ModelsService {
   }
 
   /**
+   * What the page calls a model (DESIGN.md "Plan delta card", decision 10): its label in models.yaml, else
+   * its ID, also when the file cannot be read. The one function for it, so no model ID is written in code.
+   */
+  label(id: string): string {
+    try {
+      return this.load().models.find((m) => m.id === id)?.label ?? id;
+    } catch {
+      return id;
+    }
+  }
+
+  /**
    * Adds `ollama:<name>` entries (DESIGN.md: the first-run wizard adds the chosen Ollama
    * models). Keeps the file's comments and layout; existing entries are left alone.
    * Returns the ids that were added.

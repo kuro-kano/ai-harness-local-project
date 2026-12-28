@@ -15,6 +15,7 @@ import {
   SessionLimit,
   canWrite,
   clipText,
+  harnessToolId,
   titleFromRequest,
 } from '@harness/shared';
 import type {
@@ -143,6 +144,8 @@ const WORKING: readonly SessionStatus[] = ['running', 'waiting', 'idle'];
 /** Statuses in which no new turn may start by itself. */
 const STOPPED: readonly SessionStatus[] = ['interrupted', 'done', 'limited'];
 
+const SPAWN_WORKER = harnessToolId('spawn_worker');
+
 export const RESUME_MESSAGE = 'The session was interrupted. Continue where you left off.';
 export const LIMIT_RESET_MESSAGE = 'The plan usage limit has reset. Continue where you left off.';
 const LIMIT_RESUME_DELAY_MS = 30_000;
@@ -154,7 +157,7 @@ export type SessionManagerDeps = {
   db: Db;
   log: Logger;
   settings: Pick<SettingsService, 'get'>;
-  models: Pick<ModelsService, 'has'>;
+  models: Pick<ModelsService, 'has' | 'label'>;
   mcp: Pick<McpService, 'pick'>;
   agents: Pick<AgentsService, 'forSession' | 'ready'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
@@ -167,7 +170,7 @@ export type SessionManagerDeps = {
   rules: Pick<PermissionRulesService, 'forAgent'>;
   budget: Pick<BudgetService, 'decide' | 'check' | 'raiseCard'>;
   health: Pick<HealthService, 'checkOllama' | 'reportSession' | 'reportTools'>;
-  usage: Pick<UsageService, 'record'>;
+  usage: Pick<UsageService, 'record' | 'taskTotal'>;
   planLimits: Pick<PlanLimitsService, 'holdNewWorkers' | 'record'>;
   restores: Pick<RestoresService, 'since'>;
   mailbox: MailboxService;
@@ -734,6 +737,9 @@ export class SessionManager implements SessionTraffic {
     if (!row?.configJson || !WORKING.includes(row.status)) {
       return Promise.resolve({ behavior: 'deny', message: 'The session was stopped.', interrupt: true });
     }
+    // In plan mode: one card, the Plan delta card, for a worker that only the user can start (DESIGN.md "Plan delta card", decision 5).
+    const early = row.configJson.harness === 'main' && params.toolName === SPAWN_WORKER ? this.#orchestrator.beforeRun(row, params.toolUseId, params.input) : null;
+    if (early) return Promise.resolve(early);
     const answer = this.#deps.calls.request(params, row.configJson.cwd, this.#requireRunner().sessionsDir);
     if (this.#deps.calls.hasPending(params.id)) this.#deps.status.set(params.id, 'waiting');
     return answer;

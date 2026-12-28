@@ -1,7 +1,22 @@
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { HARNESS_EVENT, HARNESS_TOOLS, REPORT_SUMMARY_MAX_WORDS, SessionError, canRunAs, countWords } from '@harness/shared';
-import type { AgentDefinition, ApprovalDecision, Effort, HarnessCallParams, HarnessCallResult, HarnessMessageEvent, PendingApproval, Plan, PlanDeltaRequest, Report, SessionStatus } from '@harness/shared';
+import type {
+  AgentDefinition,
+  ApprovalDecision,
+  Effort,
+  HarnessCallParams,
+  HarnessCallResult,
+  HarnessMessageEvent,
+  PendingApproval,
+  PermissionResult,
+  Plan,
+  PlanDeltaRequest,
+  PlanDeltaWarning,
+  PlanWorker,
+  Report,
+  SessionStatus,
+} from '@harness/shared';
 import type { AgentsService } from '../agents/service.ts';
 import type { Db } from '../db/client.ts';
 import { harnessCalls, plans, sessions, tasks } from '../db/schema.ts';
@@ -9,8 +24,11 @@ import { HttpError } from '../http-error.ts';
 import type { ApprovalsService } from '../services/approvals.ts';
 import { ridesAlong } from '../services/mailbox.ts';
 import type { MailboxService, MailRow, WorkerReport } from '../services/mailbox.ts';
+import type { ModelsService } from '../services/models.ts';
 import type { SessionEventsService } from '../services/session-events.ts';
 import type { SessionStatusService } from '../services/session-status.ts';
+import type { SettingsService } from '../services/settings.ts';
+import type { UsageService } from '../services/usage.ts';
 import { REPORT_REMINDER, blockedReport, deltaResultText, heldNotice, mailMessage, missingText, partialReport, withdrawnText } from './protocol.ts';
 import type { Missing } from './protocol.ts';
 import type { Hold } from './queue.ts';
@@ -41,7 +59,10 @@ export type OrchestratorDeps = {
   approvals: Pick<ApprovalsService, 'create' | 'expire' | 'pendingForSession' | 'pendingForTask' | 'resolve'>;
   events: Pick<SessionEventsService, 'last' | 'lastText' | 'unsent'>;
   mailbox: MailboxService;
+  models: Pick<ModelsService, 'has' | 'label'>;
+  settings: Pick<SettingsService, 'get'>;
   status: Pick<SessionStatusService, 'set' | 'refreshTask'>;
+  usage: Pick<UsageService, 'taskTotal'>;
   /** A Plan delta card has opened or closed: the task waits for the user, or may be at rest now. */
   cardsChanged(taskId: string): void;
   /** Returns once the session is stored. It begins to work in the background, now or when it is its turn. */
@@ -61,6 +82,19 @@ const CALLING: readonly SessionStatus[] = ['running', 'waiting', 'idle'];
 
 /** Stores an answer with what the call does. The answer may depend on that. */
 type Act = (answer: HarnessCallResult | (() => HarnessCallResult), effect?: () => void) => HarnessCallResult;
+/** Stores an answer, inside a transaction of the caller's. */
+type Store = (answer: HarnessCallResult) => void;
+
+/** What a call of spawn_worker comes to (`#decide`). */
+type Decision =
+  /** Main is told something, and nothing starts: a refusal. `effect` goes with the answer. */
+  | { kind: 'answer'; answer: HarnessCallResult; effect?: () => void }
+  /** Only the user can start it: the card to open, or null when one waits already. */
+  | { kind: 'card'; request: Omit<PlanDeltaRequest, 'toolUseId'> | null }
+  /** A worker that a report `blocked` holds, started anyway. */
+  | { kind: 'restart'; worker: Row }
+  /** A worker of the plan that starts by itself. */
+  | { kind: 'start'; planned: PlanWorker; approved: { autoAccept: readonly string[]; budgetCapUsd: number } };
 
 const ok = (content: string): HarnessCallResult => ({ content });
 const refused = (content: string): HarnessCallResult => ({ content, isError: true });
@@ -107,7 +141,7 @@ export class Orchestrator {
     if (!parsed.success) return refused(`The input of ${tool} is not valid: ${parsed.error.issues[0]?.message ?? ''}`);
     const args: unknown = parsed.data;
 
-    const store = (answer: HarnessCallResult) => void db.insert(harnessCalls).values({ sessionId, toolUseId, answerJson: answer }).run();
+    const store: Store = (answer) => void db.insert(harnessCalls).values({ sessionId, toolUseId, answerJson: answer }).run();
     /** Stores what the call does together with its answer, so that it never happens twice. */
     const act: Act = (answer, effect = () => {}) =>
       db.transaction(() => {
@@ -119,7 +153,7 @@ export class Orchestrator {
 
     switch (tool) {
       case 'spawn_worker':
-        return this.#spawn(session, args as MainArgs<'spawn_worker'>, { act, store });
+        return this.#spawn(session, args as MainArgs<'spawn_worker'>, { act, store, toolUseId });
       case 'list_workers':
         return ok(this.#list(session));
       case 'message_worker': {
@@ -127,6 +161,7 @@ export class Orchestrator {
         const worker = this.#worker(session.taskId, key);
         if (!worker) {
           const planned = this.#plan(session.taskId)?.plan.workers.some((w) => w.key === key);
+          if (this.cardFor(session.taskId, key)) return act(refused(`${key} has not started: it waits for the user's approval.`));
           return act(refused(planned ? `${key} has not started yet: call spawn_worker.` : `There is no worker ${key}.\n${this.#list(session)}`));
         }
         const type = mailbox.last({ worker: worker.id, main: sessionId })?.type === 'question' ? 'answer' : 'instruction';
@@ -168,45 +203,33 @@ export class Orchestrator {
   /**
    * Starts a worker of the approved plan, or puts it in the queue. Once more for one that a report
    * `blocked` holds starts it without that report, but only when main has been told that it is held:
-   * a call that crosses with the report gets the explanation instead. What needs the user's OK first is
-   * refused until its card is there (P3 step 7).
+   * a call that crosses with the report gets the explanation instead. A worker outside the plan gets a
+   * Plan delta card, and the call answers pending_approval at once (DESIGN.md "Plan delta card").
    */
-  async #spawn(main: Row, { key, brief, agent }: MainArgs<'spawn_worker'>, { act, store }: { act: Act; store: (answer: HarnessCallResult) => void }): Promise<HarnessCallResult> {
+  async #spawn(main: Row, args: MainArgs<'spawn_worker'>, { act, store, toolUseId }: { act: Act; store: Store; toolUseId: string }): Promise<HarnessCallResult> {
     const { mailbox } = this.#deps;
-    if (key === 'main') return act(refused('main is you. Choose another key.'));
-    const approved = this.#plan(main.taskId);
-    const planned = approved?.plan.workers.find((w) => w.key === key);
-    // Else main could put another agent behind the auto-accept that the user gave to this one.
-    if (planned && agent !== undefined) return act(refused(`${key} is in the approved plan, where its agent is ${planned.agent}. Call spawn_worker without agent.`));
-    const started = () => {
-      const worker = this.#worker(main.taskId, key);
-      return worker && `${key} ${worker.status === 'queued' ? 'is in the queue' : 'has started'} already. ${this.#describe(worker)} Use message_worker to give it more work.`;
-    };
-    const waits = this.#worker(main.taskId, key);
-    const blocked = waits && this.#heldBy(waits);
-    // Not while a message that may say so is still on its way.
-    if (blocked && mailbox.heldSince(main.id, key, blocked)?.told && this.#deps.events.unsent(main.id).length === 0) {
-      const briefs = mailbox.briefs(waits.id);
-      const text = brief ?? briefs.at(-1)!.body.text;
-      // The newer brief stands for main's word that the report is not needed (`#missing`), and takes the place of the older one.
-      return act(() => this.#startAnswer(waits, this.#deps.holdOf(waits.id)), () => {
-        mailbox.delivered(briefs);
-        mailbox.add({ taskId: main.taskId, from: main.id, to: waits.id, type: 'brief', body: { text } });
-      });
-    }
-    const already = started();
-    if (already) return act(refused(already), () => waits && this.#toldHeld(waits));
-    if (!approved || !planned) {
-      const agents = this.#workerAgents();
-      if (agent === undefined || !agents.some((a) => a.name === agent)) {
-        const why = agent === undefined ? `${key} is not in the approved plan.` : `There is no worker agent ${agent}.`;
-        const lines = agents.map((a) => `- ${a.name}: ${a.description}`);
-        return act(refused(`${why} Call spawn_worker again with a brief and one of these agents:\n${lines.join('\n') || '(none)'}`));
+    const { key, brief } = args;
+    const decision = this.#decide(main, args);
+    switch (decision.kind) {
+      case 'answer':
+        return act(decision.answer, decision.effect);
+      case 'card':
+        return this.#pending(main, key, decision.request, toolUseId, store);
+      case 'restart': {
+        const { worker } = decision;
+        const briefs = mailbox.briefs(worker.id);
+        const text = brief ?? briefs.at(-1)!.body.text;
+        // The newer brief stands for main's word that the report is not needed (`#missing`), and takes the place of the older one.
+        return act(() => this.#startAnswer(worker, this.#deps.holdOf(worker.id)), () => {
+          mailbox.delivered(briefs);
+          mailbox.add({ taskId: main.taskId, from: main.id, to: worker.id, type: 'brief', body: { text } });
+        });
       }
-      return act(refused(`Workers outside the approved plan cannot be started yet. Do the work of ${key} yourself only if you have the tools it needs. Otherwise tell the user what is needed.`));
+      case 'start':
+        break;
     }
-    if (planned.run === 'manual') return act(refused(`The plan says that the user starts ${key}, which is not possible yet. Go on without it, and say so in your answer.`));
 
+    const { planned, approved } = decision;
     let answer: HarnessCallResult | undefined;
     try {
       await this.#deps.startWorker({
@@ -219,7 +242,8 @@ export class Orchestrator {
         brief: brief ?? planned.brief,
         before: () => {
           // Main may call its tools at the same time, and the check above was some time ago.
-          if (this.#worker(main.taskId, key)) throw new HttpError(409, 'worker_started', started()!);
+          const worker = this.#worker(main.taskId, key);
+          if (worker) throw new HttpError(409, 'worker_started', this.#startedText(worker));
         },
         after: (worker, hold) => store((answer = this.#startAnswer(worker, hold))),
       });
@@ -229,6 +253,135 @@ export class Orchestrator {
       throw error;
     }
     return answer!;
+  }
+
+  /**
+   * What a call of spawn_worker comes to, worked out before anything is written, so that plan mode can
+   * answer Claude Code's question about the call with it (`beforeRun`). What can never start, even if the
+   * user approved it, is refused with the reason and no card (decision 1).
+   */
+  #decide(main: Row, { key, brief, agent }: MainArgs<'spawn_worker'>): Decision {
+    const { mailbox } = this.#deps;
+    const refuse = (content: string): Decision => ({ kind: 'answer', answer: refused(content) });
+    if (key === 'main') return refuse('main is you. Choose another key.');
+    const approved = this.#plan(main.taskId);
+    const planned = approved?.plan.workers.find((w) => w.key === key);
+    // Else main could put another agent behind the auto-accept that the user gave to this one.
+    if (planned && agent !== undefined) return refuse(`${key} is in the approved plan, where its agent is ${planned.agent}. Call spawn_worker without agent.`);
+    const worker = this.#worker(main.taskId, key);
+    const blocked = worker && this.#heldBy(worker);
+    // Not while a message that may say so is still on its way.
+    if (blocked && mailbox.heldSince(main.id, key, blocked)?.told && this.#deps.events.unsent(main.id).length === 0) return { kind: 'restart', worker };
+    // So no card ever opens for a key that has a worker.
+    if (worker) return { kind: 'answer', answer: refused(this.#startedText(worker)), effect: () => this.#toldHeld(worker) };
+    // A second call changes nothing (decision 2).
+    if (this.cardFor(main.taskId, key)) return { kind: 'card', request: null };
+    if (!approved || !planned) return this.#outside(main, { key, brief, agent });
+    if (planned.run === 'manual') return refuse(`The plan says that the user starts ${key}, which is not possible yet. Go on without it, and say so in your answer.`);
+    return { kind: 'start', planned, approved };
+  }
+
+  /** A worker outside the plan: what it would start, for the card, or why it cannot start at all. */
+  #outside(main: Row, { key, brief, agent }: MainArgs<'spawn_worker'>): Decision {
+    const refuse = (content: string): Decision => ({ kind: 'answer', answer: refused(content) });
+    const agents = () => this.#workerAgents().map((a) => `- ${a.name}: ${a.description}`).join('\n') || '(none)';
+    if (agent === undefined) return refuse(`${key} is not in the approved plan. Call spawn_worker again with a brief and one of these agents:\n${agents()}`);
+    let definition: AgentDefinition;
+    try {
+      definition = this.#deps.agents.forSession(agent, 'worker');
+    } catch (error) {
+      // No such agent, one that cannot be a worker, or one with errors in its AGENT.md.
+      if (error instanceof HttpError) return refuse(`${error.message} Call spawn_worker again with one of these agents:\n${agents()}`);
+      throw error;
+    }
+    if (brief === undefined) return refuse(`${key} is not in the approved plan, so it needs a brief: a worker starts with an empty context. Call spawn_worker again with key, brief and agent.`);
+    const { model } = definition;
+    const provider = this.#deps.models.has(model, 'ollama') ? 'ollama' : 'anthropic';
+    const budgetUsd = definition.budget_usd;
+    return {
+      kind: 'card',
+      request: {
+        key,
+        agent,
+        model,
+        modelLabel: this.#deps.models.label(model),
+        effort: provider === 'ollama' ? null : (definition.effort ?? null),
+        provider,
+        budgetUsd,
+        brief,
+        planned: false,
+        // Only the user turns it on, on the card (decision 3).
+        autoAccept: false,
+        waitsFor: [],
+        warnings: this.#warnings(main.taskId, { key, budgetUsd, planned: false }),
+      },
+    };
+  }
+
+  /**
+   * What the user is asked to decide anyway (decision 1). The cards that still wait count too, so that the
+   * second of two cards warns when both together go over. Starting a planned worker adds none to the plan.
+   */
+  #warnings(taskId: string, { key, budgetUsd, planned }: { key: string; budgetUsd: number; planned: boolean }): PlanDeltaWarning[] {
+    const { db, settings, usage } = this.#deps;
+    const others = this.#cards(taskId).filter((card) => card.request.key !== key);
+    const warnings: PlanDeltaWarning[] = [];
+    if (!planned) {
+      const known = new Set([...(this.#plan(taskId)?.plan.workers.map((w) => w.key) ?? []), ...this.#workers(taskId).map((w) => w.key!)]);
+      const waiting = new Set(others.map((card) => card.request.key).filter((other) => !known.has(other)));
+      const count = new Set([...known, ...waiting, key]).size;
+      const max = settings.get('workers.max_per_plan');
+      if (count > max) warnings.push({ kind: 'max_workers', max, count, waiting: waiting.size });
+    }
+    const capUsd = db.select({ cap: tasks.budgetCapUsd }).from(tasks).where(eq(tasks.id, taskId)).get()?.cap ?? 0;
+    const usedUsd = usage.taskTotal(taskId);
+    const waitingUsd = others.reduce((sum, card) => sum + card.request.budgetUsd, 0);
+    // In millionths of a dollar, so that 0.1 + 0.2 is not more than 0.3.
+    const micro = (usd: number) => Math.round(usd * 1e6);
+    if (micro(usedUsd) + micro(waitingUsd) + micro(budgetUsd) > micro(capUsd)) warnings.push({ kind: 'task_budget', capUsd, usedUsd, waitingUsd, budgetUsd });
+    return warnings;
+  }
+
+  /**
+   * The answer of a call that ends at a card: the one it opens, or the one that waits already. It is stored
+   * with the card, so that the same call never opens a second one.
+   */
+  #pending(main: Row, key: string, request: Omit<PlanDeltaRequest, 'toolUseId'> | null, toolUseId: string, store: Store): HarnessCallResult {
+    const answer = ok(`pending_approval: ${key} starts only if the user approves it. The decision arrives later as a message.`);
+    if (request) this.openCard(main, { ...request, toolUseId }, () => store(answer));
+    else store(answer);
+    return answer;
+  }
+
+  /**
+   * Plan mode (decision 5): Claude Code asks about each call of spawn_worker before it runs. A call that
+   * would open a card, or whose card waits already, is allowed here, and its answer pending_approval is
+   * stored now with the card: the call then ends at the card whatever comes in between, a change of the
+   * plan, the user's answer, a restart of app. A call that is refused anyway is denied with the reason,
+   * which main reads as it would the answer. Null: it would start a worker, and the user is asked as for
+   * any call.
+   */
+  beforeRun(main: Row, toolUseId: string, input: unknown): PermissionResult | null {
+    const { db } = this.#deps;
+    const verdict = ({ content, isError }: HarnessCallResult): PermissionResult => (isError ? { behavior: 'deny', message: content } : { behavior: 'allow' });
+    // Asked again after a reconnect.
+    const earlier = db.select().from(harnessCalls).where(and(eq(harnessCalls.sessionId, main.id), eq(harnessCalls.toolUseId, toolUseId))).get();
+    if (earlier) return verdict(earlier.answerJson);
+    const parsed = HARNESS_TOOLS.main.spawn_worker.input.safeParse(input);
+    if (!parsed.success) return { behavior: 'deny', message: `The input of spawn_worker is not valid: ${parsed.error.issues[0]?.message ?? ''}` };
+    const store: Store = (answer) => void db.insert(harnessCalls).values({ sessionId: main.id, toolUseId, answerJson: answer }).run();
+    const decision = this.#decide(main, parsed.data);
+    if (decision.kind === 'card') return verdict(this.#pending(main, parsed.data.key, decision.request, toolUseId, store));
+    if (decision.kind !== 'answer') return null;
+    db.transaction(() => {
+      decision.effect?.();
+      store(decision.answer);
+    });
+    return verdict(decision.answer);
+  }
+
+  #startedText(worker: Row): string {
+    return `${worker.key} ${worker.status === 'queued' ? 'is in the queue' : 'has started'} already. ${this.#describe(worker)} Use message_worker to give it more work.`;
   }
 
   /** Inside the transaction that stores it. */
@@ -248,9 +401,15 @@ export class Orchestrator {
     return this.#deps.approvals.pendingForTask(taskId).filter((card): card is DeltaCard => card.kind === 'plan_delta');
   }
 
-  /** A worker that only the user can start (DESIGN.md "Plan delta card"). It belongs to main, and no turn waits behind it. */
-  openCard(main: Row, request: PlanDeltaRequest): void {
-    this.#deps.approvals.create(main.id, 'plan_delta', request);
+  /**
+   * A worker that only the user can start (DESIGN.md "Plan delta card"). It belongs to main, and no turn
+   * waits behind it. `inside` runs in the same transaction: the answer of the call that asked.
+   */
+  openCard(main: Row, request: PlanDeltaRequest, inside: () => void = () => {}): void {
+    this.#deps.db.transaction(() => {
+      this.#deps.approvals.create(main.id, 'plan_delta', request);
+      inside();
+    });
     this.#deps.cardsChanged(main.taskId);
   }
 
@@ -379,10 +538,15 @@ export class Orchestrator {
 
   #list(main: Row): string {
     const started = this.#workers(main.taskId);
+    const cards = this.#cards(main.taskId);
+    const asked = (key: string) => cards.some((card) => card.request.key === key);
     const lines = started.map((worker) => `- ${worker.key}: ${this.#describe(worker)}`);
-    for (const { key, agent, run } of this.#plan(main.taskId)?.plan.workers ?? []) {
-      if (!started.some((worker) => worker.key === key)) lines.push(`- ${key}: ${agent}, not started${run === 'manual' ? ' (the user starts it)' : ''}.`);
+    const planned = this.#plan(main.taskId)?.plan.workers ?? [];
+    for (const { key, agent, run } of planned) {
+      if (started.some((worker) => worker.key === key)) continue;
+      lines.push(`- ${key}: ${agent}, ${asked(key) ? APPROVAL : `not started${run === 'manual' ? ' (the user starts it)' : ''}.`}`);
     }
+    for (const { request } of cards) if (!planned.some((w) => w.key === request.key)) lines.push(`- ${request.key}: ${request.agent}, ${APPROVAL}`);
     return lines.length > 0 ? `Workers of this task:\n${lines.join('\n')}` : 'This task has no workers.';
   }
 
@@ -535,6 +699,9 @@ export class Orchestrator {
     return this.#deps.agents.ready().flatMap(({ name, frontmatter }) => (canRunAs(frontmatter.role, 'worker') ? [{ name, description: frontmatter.description.trim().replace(/\s+/gu, ' ') }] : []));
   }
 }
+
+/** In list_workers: a worker whose card waits (decision 2). */
+const APPROVAL = "waits for the user's approval.";
 
 /** App's words about a Plan delta card, with what main's transcript shows of them as one line. */
 function approvalMail(row: Extract<MailRow, { type: 'approval_result' | 'withdrawn' }>): { message: HarnessMessageEvent; rows: MailRow[] } {

@@ -124,6 +124,16 @@ describe('approval card', () => {
     expect(tray.getByRole('article', { name: 'main coder ขอแก้ไฟล์' })).toHaveTextContent(/-old line \+new line.*นอก workspace: \/workspaces\/other\/a.txt/);
   });
 
+  it('names in Thai what a call of a harness tool in plan mode would do, not the tool', async () => {
+    const { tray } = await show([
+      toolCard({ toolName: 'mcp__harness__spawn_worker', input: { key: 'w1' }, alwaysRules: null }),
+      toolCard({ toolName: 'mcp__harness__message_worker', input: { key: 'w2', text: 'Also the docs.' }, alwaysRules: null }, 'a2'),
+    ]);
+    expect(tray.getByRole('article', { name: 'main coder ขอเริ่ม worker w1' })).toBeInTheDocument();
+    expect(tray.getByRole('article', { name: 'main coder ขอส่งข้อความถึง w2' })).toBeInTheDocument();
+    expect(tray.queryByText(/ขอใช้/u)).not.toBeInTheDocument();
+  });
+
   it('says why an answer was refused and lets the user try again', async () => {
     const { tray, user } = await show([toolCard()], { status: 'waiting' }, { 'POST /approvals/a1': () => errorResponse(409, 'runner_offline') });
     await user.click(tray.getByRole('button', ALLOW));
@@ -401,13 +411,24 @@ describe('Plan delta card', () => {
 
   it('warns of what is the user’s call, says what a worker of the plan waits for, and has no switch on Ollama', async () => {
     const warnings: PlanDeltaRequest['warnings'] = [
-      { kind: 'max_workers', max: 4, count: 5 },
-      { kind: 'task_budget', capUsd: 2, usedUsd: 1.8, budgetUsd: 0.4 },
+      { kind: 'max_workers', max: 4, count: 5, waiting: 0 },
+      { kind: 'task_budget', capUsd: 2, usedUsd: 1.8, waitingUsd: 0, budgetUsd: 0.4 },
     ];
-    const { tray } = await show([deltaCard({ warnings }), deltaCard({ key: 'w2', planned: true, autoAccept: true, waitsFor: ['w1'], provider: 'ollama', effort: null, modelLabel: 'qwen3:4b' }, 'a2')]);
-    const [outside, planned] = tray.getAllByRole('article').map((a) => within(a));
+    // The cards that still wait count too, and the text says so.
+    const both: PlanDeltaRequest['warnings'] = [
+      { kind: 'max_workers', max: 4, count: 5, waiting: 1 },
+      { kind: 'task_budget', capUsd: 2, usedUsd: 0.5, waitingUsd: 1.2, budgetUsd: 0.4 },
+    ];
+    const { tray } = await show([
+      deltaCard({ warnings }),
+      deltaCard({ key: 'w2', planned: true, autoAccept: true, waitsFor: ['w1'], provider: 'ollama', effort: null, modelLabel: 'qwen3:4b' }, 'a2'),
+      deltaCard({ key: 'w5', warnings: both }, 'a3'),
+    ]);
+    const [outside, planned, second] = tray.getAllByRole('article').map((a) => within(a));
     expect(outside!.getByText(/^task นี้จะมี worker 5 ตัว เกิน 4 ตัว/u)).toBeInTheDocument();
     expect(outside!.getByText(/^task ใช้ไปแล้ว \$1\.80 จาก cap \$2\.00 ถ้า w3 ใช้ budget \$0\.40 ครบจะเกิน cap/u)).toBeInTheDocument();
+    expect(second!.getByText(/^task นี้จะมี worker 5 ตัว รวม 1 ตัวที่ยังรอคุณอนุมัติ เกิน 4 ตัว/u)).toBeInTheDocument();
+    expect(second!.getByText(/^task ใช้ไปแล้ว \$0\.50 จาก cap \$2\.00 การ์ดอื่นที่ยังรอคุณขอ budget รวม \$1\.20 ถ้า w5 ใช้ budget \$0\.40 ครบจะเกิน cap/u)).toBeInTheDocument();
     expect(tray.getByRole('article', { name: 'main coder ขอเริ่ม w2' })).toBeInTheDocument();
     expect(planned!.getByText('w2 อยู่ในแผน ตั้งไว้ว่ารอคุณกดเริ่ม')).toBeInTheDocument();
     expect(planned!.getByText(/^ยังรอ report จาก w1 /u)).toBeInTheDocument();

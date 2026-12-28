@@ -42,7 +42,7 @@ export function ApprovalCard({
   return (
     <Card
       lamp="need"
-      title={`${who} ${askText(toolName)}`}
+      title={`${who} ${askText(toolName, input)}`}
       aside={formatTime(card.createdAt)}
       first={first}
       onPrimary={defaultToNo ? null : () => answer('allow_once')}

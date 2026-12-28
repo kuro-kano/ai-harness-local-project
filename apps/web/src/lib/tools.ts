@@ -73,7 +73,16 @@ const ASKS: Record<string, string> = {
   WebFetch: 'ขอเปิดเว็บ',
   WebSearch: 'ขอค้นเว็บ',
 };
-export const askText = (toolName: string) => ASKS[toolName] ?? `ขอใช้ ${toolName}`;
+/**
+ * The title of an approval card. Of the harness's own tools only spawn_worker and message_worker still ask,
+ * in plan mode, for a worker that would start or a message (DESIGN.md "Plan delta card", decision 5).
+ */
+export function askText(toolName: string, input: Record<string, unknown> = {}): string {
+  const own = HARNESS_TOOL.get(toolName);
+  if (own === 'spawn_worker') return `ขอเริ่ม worker ${str(input.key)}`.trim();
+  if (own === 'message_worker') return `ขอส่งข้อความถึง ${str(input.key) || 'worker'}`;
+  return ASKS[toolName] ?? `ขอใช้ ${own ? HARNESS_LABELS[own] : toolName}`;
+}
 
 const ICONS: Record<string, LucideIcon> = {
   Read: Search,

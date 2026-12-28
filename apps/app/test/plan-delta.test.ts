@@ -88,8 +88,8 @@ const messages = (id: string) =>
   h.ctx.db.select().from(events).where(eq(events.sessionId, id)).orderBy(events.seq).all().filter((e) => e.type === 'harness.message').map((e) => e.payloadJson);
 const results = (id: string) => h.ctx.db.select().from(events).where(eq(events.sessionId, id)).all().filter((e) => e.type === 'harness.result');
 
-const use = (id: string, tool: string, args: object = {}) =>
-  runner.peer.request('harness.call', { id, toolUseId: newId(), tool, args } as Parameters<typeof runner.peer.request<'harness.call'>>[1]);
+const use = (id: string, tool: string, args: object = {}, toolUseId: string = newId()) =>
+  runner.peer.request('harness.call', { id, toolUseId, tool, args } as Parameters<typeof runner.peer.request<'harness.call'>>[1]);
 const undelivered = () => h.ctx.db.select().from(mailbox).all().filter((m) => m.deliveredAt === null).map((m) => m.type);
 
 const APPROVED = 'The user approved worker w3 (coder). It has started. Its report arrives as a message.';
@@ -213,6 +213,20 @@ describe('the Plan delta card', () => {
     expect(undelivered()).toEqual(['withdrawn', 'withdrawn']);
   });
 
+  it('starts no second worker of a key, and keeps the card, when one has started meanwhile', async () => {
+    await boot();
+    const worker: PlanWorker = { key: 'w3', agent: 'coder', model: 'claude-sonnet-5-5', effort: 'low', budget_usd: 0.5, brief: 'Write the fix.', depends_on: [], run: 'auto' };
+    const { taskId, main } = await startTask([worker]);
+    // spawn_worker never opens a card for a key that has a worker, so the test puts one in.
+    const card = openCard(main);
+    expect(await use(main, 'spawn_worker', { key: 'w3' })).toMatchObject({ content: expect.stringMatching(/^pending_approval/) });
+    h.ctx.approvals.expire(pending(taskId));
+    expect(await use(main, 'spawn_worker', { key: 'w3' })).toEqual({ content: 'started' });
+    h.ctx.db.update(approvals).set({ decidedAt: null, decisionJson: null }).where(eq(approvals.id, card)).run();
+    expect(await approve(card)).toEqual({ status: 409, code: 'worker_started' });
+    expect([keyed('w3'), pending(taskId).map((c) => c.id)]).toEqual([[expect.objectContaining({ key: 'w3' })], [card]]);
+  });
+
   it('leaves the card when the worker cannot start, so that the user can still refuse it', async () => {
     await boot();
     const { taskId, main } = await startTask();
@@ -331,6 +345,215 @@ describe('a withdrawn card', () => {
     expect(messages(main).at(-1)).not.toHaveProperty('beginsRound');
     await turn(main, says('# ทำต่อแล้ว'));
     expect(results(main)).toHaveLength(1);
+  });
+});
+
+describe('spawn_worker outside the plan', () => {
+  const BRIEF = 'Add the tests.\n<!-- and nothing else -->';
+  const PENDING = { content: 'pending_approval: w3 starts only if the user approves it. The decision arrives later as a message.' };
+  const spawnW3 = (main: string, args: object = {}, toolUseId?: string) => use(main, 'spawn_worker', { key: 'w3', brief: BRIEF, agent: 'coder', ...args }, toolUseId);
+  const cards = (taskId: string) => pending(taskId).flatMap((c) => (c.kind === 'plan_delta' ? [c] : []));
+  const toolCards = (taskId: string) => pending(taskId).filter((c) => c.kind === 'tool');
+
+  it('opens one card with what would start, answers pending_approval, and changes nothing when asked again', async () => {
+    await boot();
+    const { taskId, main } = await startTask();
+    expect(await spawnW3(main, {}, 'toolu_a')).toEqual(PENDING);
+    const [card] = cards(taskId);
+    // From the agent: its model with the label of models.yaml, its effort and its budget. The switch is off.
+    expect(card!.request).toEqual({
+      toolUseId: 'toolu_a',
+      key: 'w3',
+      agent: 'coder',
+      model: 'claude-sonnet-5-5',
+      modelLabel: 'Sonnet 5.5',
+      effort: 'high',
+      provider: 'anthropic',
+      budgetUsd: 5,
+      brief: BRIEF,
+      planned: false,
+      autoAccept: false,
+      waitsFor: [],
+      warnings: [],
+    });
+    expect(taskStatus()).toBe('waiting');
+    // The same key again, also with another brief or agent: the same answer, and the card stays as it was.
+    expect(await spawnW3(main, { brief: 'Something else.', agent: 'writer' })).toEqual(PENDING);
+    expect(cards(taskId).map((c) => [c.id, c.request.brief, c.request.agent])).toEqual([[card!.id, BRIEF, 'coder']]);
+    expect((await use(main, 'list_workers')).content).toBe("Workers of this task:\n- w3: coder, waits for the user's approval.");
+    expect(await use(main, 'message_worker', { key: 'w3', text: 'hi' })).toEqual({ isError: true, content: "w3 has not started: it waits for the user's approval." });
+    expect(keyed('w3')).toEqual([]);
+    // The same call once more, as after a reconnect: its stored answer.
+    expect(await spawnW3(main, {}, 'toolu_a')).toEqual(PENDING);
+    expect(cards(taskId)).toHaveLength(1);
+  });
+
+  it('refuses at once, with the reason and no card, what can never start', async () => {
+    await boot();
+    const { taskId, main } = await startTask();
+    const noAgent = await use(main, 'spawn_worker', { key: 'w3', brief: BRIEF });
+    expect(noAgent.isError).toBe(true);
+    expect(noAgent.content).toMatch(/^w3 is not in the approved plan\. Call spawn_worker again with a brief and one of these agents:\n- coder: /);
+    expect(noAgent.content).not.toContain('- orchestrator:');
+    expect(noAgent.content).not.toContain('- local-helper:');
+    const refusal = async (args: object) => {
+      const answer = await spawnW3(main, args);
+      expect(answer.isError).toBe(true);
+      return answer.content.split('\n')[0];
+    };
+    expect(await refusal({ agent: 'nobody' })).toBe('There is no agent "nobody". Call spawn_worker again with one of these agents:');
+    expect(await refusal({ agent: 'orchestrator' })).toBe('"orchestrator" is a main agent and cannot run as worker. Call spawn_worker again with one of these agents:');
+    expect(await refusal({ agent: 'local-helper' })).toMatch(/^"local-helper" cannot start\. .*ollama:choose-a-model.* Call spawn_worker again with one of these agents:$/);
+    expect(await refusal({ brief: undefined })).toBe('w3 is not in the approved plan, so it needs a brief: a worker starts with an empty context. Call spawn_worker again with key, brief and agent.');
+    expect((await use(main, 'spawn_worker', { key: 'w 3', brief: BRIEF, agent: 'coder' })).isError).toBe(true);
+    expect(await use(main, 'spawn_worker', { key: 'main', brief: BRIEF, agent: 'coder' })).toEqual({ isError: true, content: 'main is you. Choose another key.' });
+    expect([pending(taskId), keyed('w3'), taskStatus()]).toEqual([[], [], 'idle']);
+  });
+
+  it('warns when the cards that wait and this one together go over the workers of a plan or the cap of the task, and the approval starts it anyway', async () => {
+    await boot();
+    const { taskId, main } = await startTask();
+    await h.ctx.settings.update({ 'workers.max_per_plan': 1 });
+    // The task's cap is $5, and coder's budget is $5: one card fits, two do not.
+    expect(await spawnW3(main)).toEqual(PENDING);
+    expect(await use(main, 'spawn_worker', { key: 'w4', brief: 'Write the docs.', agent: 'writer' })).toMatchObject({ content: expect.stringMatching(/^pending_approval: w4 /) });
+    const [first, second] = cards(taskId);
+    expect(first!.request.warnings).toEqual([]);
+    expect(second!.request.warnings).toEqual([
+      { kind: 'max_workers', max: 1, count: 2, waiting: 1 },
+      { kind: 'task_budget', capUsd: 5, usedUsd: 0, waitingUsd: 5, budgetUsd: 5 },
+    ]);
+    // No later check of workers.max_per_plan refuses it.
+    expect((await approve(second!.id)).status).toBe(200);
+    await settle();
+    expect(keyed('w4')).toHaveLength(1);
+    expect(sends(main).at(-1)!.message).toBe('The user approved worker w4 (writer). It has started. Its report arrives as a message.');
+    // A worker that has started counts as one of the task's.
+    expect(await use(main, 'spawn_worker', { key: 'w5', brief: 'Check it.', agent: 'reviewer' })).toMatchObject({ content: expect.stringMatching(/^pending_approval/) });
+    expect(cards(taskId).at(-1)!.request.warnings[0]).toEqual({ kind: 'max_workers', max: 1, count: 3, waiting: 1 });
+  });
+
+  it('starts what the user approved, whose report reaches main and is one of the result', async () => {
+    await boot();
+    const { taskId, main } = await startTask();
+    await spawnW3(main);
+    await turn(main, says('# รอคุณอนุมัติ w3'));
+    expect(results(main)).toEqual([]);
+    await approve(cards(taskId)[0]!.id);
+    await settle();
+    const [w3] = keyed('w3');
+    expect(w3).toMatchObject({ agent: 'coder', model: 'claude-sonnet-5-5', effort: 'high', budgetUsd: 5, autoAccept: false });
+    expect(sendsAll(w3!.id)).toEqual([{ message: BRIEF }]);
+    // An approved worker takes no other agent.
+    expect((await spawnW3(main, { agent: 'writer' })).content).toMatch(/^w3 has started already\./);
+    await turn(main, says('w3 เริ่มแล้ว'));
+    await play(w3!.id, { ...INIT, session_id: `sdk-${w3!.id}` });
+    await use(w3!.id, 'submit_report', { status: 'done', summary: 'Added 4 tests.', artifacts: ['a.test.ts'], open_issues: [] });
+    await play(w3!.id, SUCCESS, IDLE);
+    expect(sends(main).at(-1)!.message).toMatch(/^<worker_report key="w3" status="done">\nAdded 4 tests\./);
+    await turn(main, says('# เพิ่ม test แล้ว\n- w3: เพิ่ม test 4 ตัว'));
+    expect(results(main)).toHaveLength(1);
+    // The web finds the worker of a row in the result by its key.
+    const res = await h.publicServer.inject({ method: 'GET', url: `/api/tasks/${taskId}`, headers: { ...browser(), cookie } });
+    expect((res.json() as { sessions: { id: string; key: string | null }[] }).sessions.find((s) => s.id === w3!.id)?.key).toBe('w3');
+  });
+
+  describe('in plan mode', () => {
+    const ask = (id: string, toolUseId: string, input: object, toolName = 'mcp__harness__spawn_worker') =>
+      runner.peer.request('permission.request', { id, toolName, input, toolUseId } as Parameters<typeof runner.peer.request<'permission.request'>>[1], { timeoutMs: null });
+    const W3 = { key: 'w3', brief: BRIEF, agent: 'coder' };
+
+    it('opens the card at the question, answers it with allow, and the call itself then answers pending_approval', async () => {
+      await boot();
+      const { taskId, main } = await startTask();
+      expect(await ask(main, 'toolu_p', W3)).toEqual({ behavior: 'allow' });
+      expect(cards(taskId).map((c) => c.request.toolUseId)).toEqual(['toolu_p']);
+      expect(toolCards(taskId)).toEqual([]);
+      // Asked again after a reconnect: the same answer, and no second card.
+      expect(await ask(main, 'toolu_p', W3)).toEqual({ behavior: 'allow' });
+      expect(await spawnW3(main, {}, 'toolu_p')).toEqual(PENDING);
+      expect(cards(taskId)).toHaveLength(1);
+      // Another call while the card waits: allowed, and it changes nothing.
+      expect(await ask(main, 'toolu_q', W3)).toEqual({ behavior: 'allow' });
+      expect(await spawnW3(main, {}, 'toolu_q')).toEqual(PENDING);
+      expect(cards(taskId)).toHaveLength(1);
+    });
+
+    it('ends at the card when the user answers it before the call arrives, approved or refused, also after a restart of app or a change of the plan', async () => {
+      await boot();
+      const { taskId, main } = await startTask();
+      await ask(main, 'toolu_1', W3);
+      // A second call that was allowed because the card waited.
+      await ask(main, 'toolu_2', W3);
+      await approve(cards(taskId)[0]!.id);
+      await settle();
+      expect(keyed('w3')).toHaveLength(1);
+      // The decision reaches main as its own message: the calls only say pending_approval.
+      expect(await spawnW3(main, {}, 'toolu_1')).toEqual(PENDING);
+      expect(await spawnW3(main, {}, 'toolu_2')).toEqual(PENDING);
+      expect([keyed('w3').length, pending(taskId)]).toEqual([1, []]);
+
+      await ask(main, 'toolu_3', { ...W3, key: 'w4' });
+      await refuse(cards(taskId)[0]!.id, 'ทำเอง');
+      // The plan now has w4 as a worker that starts by itself, and app restarts before the call arrives.
+      const plan = h.ctx.db.select().from(plans).where(eq(plans.taskId, taskId)).get()!;
+      h.ctx.db.update(plans).set({ editedJson: { ...plan.json, workers: [{ key: 'w4', agent: 'coder', model: 'claude-sonnet-5-5', effort: 'low', budget_usd: 0.5, brief: 'x', depends_on: [], run: 'auto' }] } }).where(eq(plans.id, plan.id)).run();
+      const { root } = h;
+      await h.close();
+      await boot({ liveSessionIds: [main] }, root);
+      await settle();
+      expect(await use(main, 'spawn_worker', { key: 'w4', brief: BRIEF, agent: 'coder' }, 'toolu_3')).toEqual({ content: PENDING.content.replace('w3', 'w4') });
+      expect([keyed('w4'), pending(taskId)]).toEqual([[], []]);
+    });
+
+    it('denies a call that crosses with a blocked report, and main counts as told by the reason', async () => {
+      let mainId = '';
+      let release: (() => void) | null = null;
+      // Main's next message stays on its way until the test lets it go.
+      await boot({ onSession: (method, id) => (method === 'session.send' && id === mainId && release === null ? new Promise<void>((resolve) => (release = resolve)) : undefined) });
+      const w1: PlanWorker = { key: 'w1', agent: 'coder', model: 'claude-sonnet-5-5', effort: 'low', budget_usd: 0.5, brief: 'Write the fix.', depends_on: [], run: 'auto' };
+      const { main } = await startTask([w1, { ...w1, key: 'w2', brief: 'Write the tests.', depends_on: ['w1'] }]);
+      await use(main, 'spawn_worker', { key: 'w1' });
+      await use(main, 'spawn_worker', { key: 'w2' });
+      const [one] = keyed('w1');
+      mainId = main;
+      await play(one!.id, { ...INIT, session_id: `sdk-${one!.id}` });
+      await use(one!.id, 'submit_report', { status: 'blocked', summary: 'No access.', artifacts: [], open_issues: [] });
+      await play(one!.id, SUCCESS, IDLE);
+      await waitUntil(() => release !== null);
+      // The report is on its way to main, and the notice about w2 waits behind it, as w2 does with its brief.
+      expect(undelivered()).toEqual(['brief', 'held']);
+      const denied = await ask(main, 'toolu_h', { key: 'w2' });
+      expect(denied).toMatchObject({ behavior: 'deny', message: expect.stringMatching(/^w2 is in the queue already\. coder, queued: w1 reported blocked, so w2 does not start\./) });
+      // The reason has told main, so no notice follows.
+      expect(undelivered()).toEqual(['brief']);
+      release!();
+      await settle();
+      expect(sends(main).filter((s) => s.message.startsWith('Workers on hold:'))).toEqual([]);
+    });
+
+    it('denies with the reason what can never start, and asks with a Thai card about a worker that would start', async () => {
+      await boot();
+      const { taskId, main } = await startTask([{ key: 'w1', agent: 'coder', model: 'claude-sonnet-5-5', effort: 'low', budget_usd: 0.5, brief: 'Write the fix.', depends_on: [], run: 'auto' }]);
+      const denied = await ask(main, 'toolu_d', { key: 'w3', brief: BRIEF });
+      expect(denied).toMatchObject({ behavior: 'deny', message: expect.stringMatching(/^w3 is not in the approved plan\. Call spawn_worker again with a brief and one of these agents:\n- coder: /) });
+      expect(await ask(main, 'toolu_e', { key: 'w 3' })).toMatchObject({ behavior: 'deny', message: expect.stringMatching(/^The input of spawn_worker is not valid: /) });
+      expect(pending(taskId)).toEqual([]);
+
+      // w1 would start: the user is asked as for any call, and only then does it start.
+      const asked = ask(main, 'toolu_w1', { key: 'w1' });
+      await waitUntil(() => toolCards(taskId).length === 1);
+      expect(toolCards(taskId)[0]).toMatchObject({ request: { toolName: 'mcp__harness__spawn_worker', toolUseId: 'toolu_w1' } });
+      expect([keyed('w1'), cards(taskId)]).toEqual([[], []]);
+      expect((await post(`/approvals/${toolCards(taskId)[0]!.id}`, { kind: 'tool', decision: 'allow_once' })).status).toBe(200);
+      expect(await asked).toEqual({ behavior: 'allow' });
+      expect(await use(main, 'spawn_worker', { key: 'w1' }, 'toolu_w1')).toEqual({ content: 'started' });
+      // So does message_worker.
+      // Left open: the runner goes away at the end of the test.
+      ask(main, 'toolu_m', { key: 'w1', text: 'Also the docs.' }, 'mcp__harness__message_worker').catch(() => {});
+      await waitUntil(() => toolCards(taskId).length === 1);
+      expect(toolCards(taskId)[0]).toMatchObject({ request: { toolName: 'mcp__harness__message_worker' } });
+    });
   });
 });
 

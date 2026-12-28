@@ -214,21 +214,21 @@ describe('spawn_worker', () => {
     expect(starts(keyed('w2')[0]!.id)[0]!.permissionMode).toBe('auto');
   });
 
-  it('starts nothing that needs the user, and names the agents when one is missing', async () => {
+  it('starts nothing that needs the user, names the agents when one is missing, and asks the user about a worker outside the plan', async () => {
     await boot();
-    const { main } = await startTask([{ run: 'manual' }]);
+    const { taskId, main } = await startTask([{ run: 'manual' }]);
     const list = await use(main, 'spawn_worker', { key: 'new' });
     expect(list.isError).toBe(true);
     expect(list.content).toMatch(/^new is not in the approved plan\. Call spawn_worker again with a brief and one of these agents:\n- coder: /);
     expect(list.content).not.toContain('- orchestrator:');
-    expect((await use(main, 'spawn_worker', { key: 'new', agent: 'orchestrator', brief: 'x' })).content).toContain('There is no worker agent orchestrator.');
-    // An orchestrator has no tools to write with, so it is not told to do the work in any case.
-    expect((await use(main, 'spawn_worker', { key: 'new', agent: 'coder', brief: 'x' })).content).toBe(
-      'Workers outside the approved plan cannot be started yet. Do the work of new yourself only if you have the tools it needs. Otherwise tell the user what is needed.',
-    );
+    expect((await use(main, 'spawn_worker', { key: 'new', agent: 'orchestrator', brief: 'x' })).content).toContain('"orchestrator" is a main agent and cannot run as worker.');
+    // A worker outside the plan waits for the user's approval on a Plan delta card (plan-delta.test.ts).
+    expect((await use(main, 'spawn_worker', { key: 'new', agent: 'coder', brief: 'x' })).content).toMatch(/^pending_approval: new starts only if the user approves it\./);
+    expect(h.ctx.approvals.pendingForTask(taskId).map((c) => c.kind)).toEqual(['plan_delta']);
+    // One that the plan marks "รอฉันกด" is refused until P3 step 7, commit c.
     expect((await use(main, 'spawn_worker', { key: 'w1' })).content).toContain('The plan says that the user starts w1');
     expect((await use(main, 'spawn_worker', { key: 'main' })).isError).toBe(true);
-    expect((await use(main, 'list_workers')).content).toBe('Workers of this task:\n- w1: coder, not started (the user starts it).');
+    expect((await use(main, 'list_workers')).content).toBe("Workers of this task:\n- w1: coder, not started (the user starts it).\n- new: coder, waits for the user's approval.");
     expect(h.ctx.db.select().from(sessions).all()).toHaveLength(1);
   });
 

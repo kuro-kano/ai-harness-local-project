@@ -96,7 +96,12 @@ function Term({ name, value }: { name: string; value: string }) {
   );
 }
 
+/** The other cards that still wait count too, so that the second of two cards warns when both together go over. */
 function warningText(warning: PlanDeltaWarning, key: string): string {
-  if (warning.kind === 'max_workers') return `task นี้จะมี worker ${warning.count} ตัว เกิน ${warning.max} ตัวต่อแผนที่ตั้งไว้ใน Settings คุณยังอนุมัติได้`;
-  return `task ใช้ไปแล้ว ${formatUsd(warning.usedUsd)} จาก cap ${formatUsd(warning.capUsd)} ถ้า ${key} ใช้ budget ${formatUsd(warning.budgetUsd)} ครบจะเกิน cap ซึ่งยังหยุด session เมื่อถึง คุณยังอนุมัติได้`;
+  if (warning.kind === 'max_workers') {
+    const waiting = warning.waiting > 0 ? ` รวม ${warning.waiting} ตัวที่ยังรอคุณอนุมัติ` : '';
+    return `task นี้จะมี worker ${warning.count} ตัว${waiting} เกิน ${warning.max} ตัวต่อแผนที่ตั้งไว้ใน Settings คุณยังอนุมัติได้`;
+  }
+  const waiting = warning.waitingUsd > 0 ? ` การ์ดอื่นที่ยังรอคุณขอ budget รวม ${formatUsd(warning.waitingUsd)}` : '';
+  return `task ใช้ไปแล้ว ${formatUsd(warning.usedUsd)} จาก cap ${formatUsd(warning.capUsd)}${waiting} ถ้า ${key} ใช้ budget ${formatUsd(warning.budgetUsd)} ครบจะเกิน cap ซึ่งยังหยุด session เมื่อถึง คุณยังอนุมัติได้`;
 }

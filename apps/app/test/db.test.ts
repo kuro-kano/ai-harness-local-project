@@ -291,6 +291,27 @@ describe('models.yaml', () => {
     }
   });
 
+  it('names a model by its label, else by its ID, also when the file cannot be read', () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      const file = path.join(dir, 'models.yaml');
+      const models = new ModelsService(file);
+      // No file yet.
+      expect(models.label('claude-sonnet-5-5')).toBe('claude-sonnet-5-5');
+      models.ensureSeeded();
+      expect(models.label('claude-sonnet-5-5')).toBe('Sonnet 5.5');
+      expect(models.label('claude-made-up-1')).toBe('claude-made-up-1');
+      // An Ollama entry that the wizard added has its name as the label.
+      models.addOllamaModels(['qwen3:8b']);
+      expect(models.label('ollama:qwen3:8b')).toBe('qwen3:8b');
+      writeFileSync(file, 'models: [', 'utf8');
+      // A new service, so that no read from before is kept.
+      expect(new ModelsService(file).label('claude-sonnet-5-5')).toBe('claude-sonnet-5-5');
+    } finally {
+      cleanup();
+    }
+  });
+
   it('adds Ollama models and keeps the comments', () => {
     const { dir, cleanup } = tempDir();
     try {

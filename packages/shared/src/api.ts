@@ -168,10 +168,16 @@ export const BUDGET_ADD_DEFAULT_USD = 1;
 
 /** What the user is asked to decide anyway, with the numbers that it is about. */
 export const PlanDeltaWarning = z.discriminatedUnion('kind', [
-  /** The task would have more workers than `workers.max_per_plan`. */
-  z.object({ kind: z.literal('max_workers'), max: z.number().int().nonnegative(), count: z.number().int().positive() }),
-  /** What the task has spent and this worker's budget are more than the task's cap, which still stops sessions. */
-  z.object({ kind: z.literal('task_budget'), capUsd: z.number(), usedUsd: z.number(), budgetUsd: z.number() }),
+  /**
+   * The task would have more workers than `workers.max_per_plan`: those of the plan, those started outside
+   * it, and those whose cards still wait, of which there are `waiting` besides this one.
+   */
+  z.object({ kind: z.literal('max_workers'), max: z.number().int().nonnegative(), count: z.number().int().positive(), waiting: z.number().int().nonnegative().default(0) }),
+  /**
+   * What the task has spent, the budgets of the other cards that still wait (`waitingUsd`) and this worker's
+   * budget are more than the task's cap, which still stops sessions.
+   */
+  z.object({ kind: z.literal('task_budget'), capUsd: z.number(), usedUsd: z.number(), waitingUsd: z.number().nonnegative().default(0), budgetUsd: z.number() }),
 ]);
 export type PlanDeltaWarning = z.infer<typeof PlanDeltaWarning>;
 
