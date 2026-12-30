@@ -60,7 +60,7 @@ export type OrchestratorDeps = {
   approvals: Pick<ApprovalsService, 'create' | 'expire' | 'pendingForSession' | 'pendingForTask' | 'resolve' | 'updateRequest'>;
   events: Pick<SessionEventsService, 'announce' | 'last' | 'lastText' | 'store' | 'unsent'>;
   mailbox: MailboxService;
-  models: Pick<ModelCatalog, 'label'>;
+  models: Pick<ModelCatalog, 'effort' | 'label' | 'problem'>;
   settings: Pick<SettingsService, 'get'>;
   status: Pick<SessionStatusService, 'set' | 'refreshTask'>;
   usage: Pick<UsageService, 'taskTotal'>;
@@ -245,7 +245,7 @@ export class Orchestrator {
       await this.#deps.startWorker({
         main,
         key,
-        agent: this.#deps.agents.forSession(planned.agent, 'worker'),
+        agent: this.#deps.agents.forSession(planned.agent, 'worker', { model: planned.model }),
         overrides: { model: planned.model, effort: planned.effort },
         budgetUsd: Math.min(planned.budget_usd, approved.budgetCapUsd),
         autoAccept: approved.autoAccept.includes(key),
@@ -299,7 +299,9 @@ export class Orchestrator {
   #manual(main: Row, planned: PlanWorker, approved: { autoAccept: readonly string[]; budgetCapUsd: number }, brief: string | undefined): Decision {
     const { key, agent, model } = planned;
     try {
-      this.#deps.agents.forSession(agent, 'worker');
+      this.#deps.agents.forSession(agent, 'worker', { model });
+      const problem = this.#deps.models.problem(model, { unlisted: true });
+      if (problem) throw new HttpError(400, 'model_unavailable', problem);
     } catch (error) {
       if (error instanceof HttpError) return { kind: 'answer', answer: refused(`${key} cannot start. ${error.message}`) };
       throw error;
@@ -313,7 +315,7 @@ export class Orchestrator {
         agent,
         model,
         modelLabel: this.#deps.models.label(model),
-        effort: provider === 'ollama' ? null : planned.effort,
+        effort: this.#deps.models.effort(model, planned.effort),
         provider,
         budgetUsd,
         brief: brief ?? planned.brief,
@@ -349,7 +351,7 @@ export class Orchestrator {
         agent,
         model,
         modelLabel: this.#deps.models.label(model),
-        effort: provider === 'ollama' ? null : (definition.effort ?? null),
+        effort: definition.effort ? this.#deps.models.effort(model, definition.effort) : null,
         provider,
         budgetUsd,
         brief,
@@ -481,7 +483,7 @@ export class Orchestrator {
       await this.#deps.startWorker({
         main,
         key,
-        agent: this.#deps.agents.forSession(agent, 'worker'),
+        agent: this.#deps.agents.forSession(agent, 'worker', { model: request.model }),
         // A plan always names an effort; sessions on Ollama ignore it.
         overrides: { model: request.model, effort: request.effort ?? 'medium' },
         budgetUsd: request.budgetUsd,
@@ -814,6 +816,8 @@ const HELD = {
 const QUEUED: Record<Exclude<Hold, 'depends_on'>, string> = {
   runner: 'the connection to the runner is down. It starts when that is back.',
   own_turn: 'its last turn is not over yet.',
+  fable_off: 'the user has turned Fable off. It starts when the user turns it on again in Settings.',
+  fable_share: "Fable's share of the plan is used up. It starts after the reset.",
   ollama: 'it starts as soon as Ollama answers.',
   limit: "the plan's 5-hour usage limit is nearly reached. It starts after the reset.",
   slot: 'as many sessions are at work as the settings allow. It starts when one of them ends its turn.',

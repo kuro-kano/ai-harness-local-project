@@ -64,7 +64,9 @@ import type { EventsHub } from '../services/events-hub.ts';
 import type { HealthService } from '../services/health.ts';
 import type { MailboxService, MailRow } from '../services/mailbox.ts';
 import type { McpService } from '../services/mcp.ts';
+import { modelHold, modelRefusal } from '../services/fable.ts';
 import type { ModelCatalog } from '../services/model-catalog.ts';
+import { mustStop } from '../services/plan-limits.ts';
 import type { PermissionRulesService } from '../services/permission-rules.ts';
 import type { PlanLimitsService } from '../services/plan-limits.ts';
 import { noticeText, withNotice } from '../services/restores.ts';
@@ -162,7 +164,7 @@ export type SessionManagerDeps = {
   db: Db;
   log: Logger;
   settings: Pick<SettingsService, 'get'>;
-  models: Pick<ModelCatalog, 'forStart' | 'label'>;
+  models: Pick<ModelCatalog, 'effort' | 'forStart' | 'isOff' | 'label' | 'problem'>;
   mcp: Pick<McpService, 'pick'>;
   agents: Pick<AgentsService, 'forSession' | 'ready'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
@@ -176,7 +178,7 @@ export type SessionManagerDeps = {
   budget: Pick<BudgetService, 'decide' | 'check' | 'raiseCard'>;
   health: Pick<HealthService, 'checkOllama' | 'reportSession' | 'reportTools'>;
   usage: Pick<UsageService, 'record' | 'taskTotal'>;
-  planLimits: Pick<PlanLimitsService, 'holdNewWorkers' | 'record' | 'resetsAt'>;
+  planLimits: Pick<PlanLimitsService, 'fableUsedUpUntil' | 'holdNewWorkers' | 'record' | 'resetsAt'>;
   restores: Pick<RestoresService, 'since'>;
   mailbox: MailboxService;
   /** How long after a limit's reset a session continues by itself. */
@@ -195,6 +197,8 @@ export class SessionManager implements SessionTraffic {
   /** Written as running because the queue has let them begin, but not yet sent to the runner. */
   readonly #starting = new Set<string>();
   readonly #queues = new Map<string, Promise<unknown>>();
+  /** Sessions whose mail waits for the end of their turn, because no new one could begin on their model. */
+  readonly #heldBack = new Set<string>();
   /** Sessions that wait for a plan limit to reset. */
   readonly #resumeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #turns: Turns;
@@ -219,6 +223,7 @@ export class SessionManager implements SessionTraffic {
     });
     this.#turns = new Turns({
       ...deps,
+      modelHold: (model) => modelHold(deps, model),
       ollamaAnswers: async () => (await deps.health.checkOllama()).state !== 'error',
       waitsFor: (worker) => this.#orchestrator.waitsFor(worker),
       waitsForReport: (id) => this.#orchestrator.tellIfHeld(id),
@@ -373,14 +378,13 @@ export class SessionManager implements SessionTraffic {
     // From here on the full ID: a resume or a newer SDK does not change the model of a session.
     const model = await models.forStart(start.overrides?.model ?? start.agent.model);
     const provider = providerOf(model);
-    // An Ollama session has no effort.
-    const effort = provider === 'ollama' ? null : (start.overrides?.effort ?? start.agent.effort ?? null);
+    const wanted = start.overrides?.effort ?? start.agent.effort;
+    const effort = wanted ? models.effort(model, wanted) : null;
     this.#requireAuth(provider);
     const { claudeMd } = await this.#deps.workspaces.scan(start.workspace);
     const snapshot = buildSnapshot({
       sessionId,
-      agent: { ...start.agent, model },
-      ...(start.overrides && { overrides: { ...start.overrides, model } }),
+      agent: { ...start.agent, model, effort: effort ?? undefined },
       role: start.role,
       authMode: settings.get('claude.auth_mode'),
       cwd: `${workspacesDir.replace(/\/+$/, '')}/${start.workspace}`,
@@ -442,7 +446,7 @@ export class SessionManager implements SessionTraffic {
       .catch((error: unknown) => {
         // It waits on, and begins when the runner is back.
         if (isOffline(error)) this.#deps.status.set(id, 'queued');
-        else this.#failedOutsideTurn(id, 'start_failed', messageOf(error));
+        else this.#notStarted(id, error);
       })
       .finally(() => this.#starting.delete(id));
   }
@@ -611,6 +615,11 @@ export class SessionManager implements SessionTraffic {
         else await this.#say(sessionId, { text: BUDGET_RAISED_MESSAGE, origin: 'harness' });
       }).catch((error: unknown) => log.warn({ err: error, session: sessionId }, 'could not continue after the budget was raised'));
     }
+  }
+
+  /** Something that the queue goes by has changed outside of it, such as a setting. */
+  checkQueue(): void {
+    this.#turns.check();
   }
 
   /** The sessions that may be changing files in a workspace now, also those of other tasks. */
@@ -819,8 +828,8 @@ export class SessionManager implements SessionTraffic {
   #afterTurn(id: string): void {
     const row = this.#deps.db.select().from(sessions).where(eq(sessions.id, id)).get();
     if (row) this.#settle(row);
-    // It was to join this turn when the connection was lost (`#deliver`).
-    if (this.#deps.events.unsent(id).length > 0) this.#deliverWaiting(id);
+    // It was to join this turn when the connection was lost (`#deliver`), or when no new turn could begin on Fable.
+    if (this.#deps.events.unsent(id).length > 0 || this.#heldBack.delete(id)) this.#deliverWaiting(id);
     this.#orchestrator.turnOver(id);
     this.#turns.check();
     // Last: the reminder, a report that app writes and the next worker from the queue come first.
@@ -911,7 +920,7 @@ export class SessionManager implements SessionTraffic {
   /** Reads usage and limits of a plan session, and interrupts the turn when one is used up. */
   #meter(id: string, live: Live, message: SdkMessage): void {
     if (message.type === 'rate_limit_event') {
-      const limit = this.#deps.planLimits.record(message.rate_limit_info);
+      const limit = this.#deps.planLimits.record(message.rate_limit_info, this.#row(id).model);
       if (limit !== undefined) live.limit = limit;
     }
     const tracked = live.tracker.read(message);
@@ -931,7 +940,8 @@ export class SessionManager implements SessionTraffic {
     const exceeded = budget.check(id).filter((cap) => cap.scope !== 'day');
     if (exceeded.length > 0) budget.raiseCard(id, exceeded);
     // A refused call ends the turn by itself. With extra usage the session would go on, and cost money.
-    else if (!live.limit?.extraUsage) return;
+    // Once Fable's share is used up the next one could, too.
+    else if (!mustStop(live.limit)) return;
 
     live.halted = true;
     // Not in line behind other operations: it must reach this turn, not one the user starts next.
@@ -981,7 +991,7 @@ export class SessionManager implements SessionTraffic {
       await this.#say(id, { text: LIMIT_RESET_MESSAGE, origin: 'harness' });
     }).catch((error: unknown) => {
       // Nobody is watching, so the session shows why it did not continue. Without a runner it tries again at the next hello.
-      if (this.#deps.runner.hello) this.#failedOutsideTurn(id, 'start_failed', messageOf(error));
+      if (this.#deps.runner.hello) this.#notStarted(id, error);
     });
   }
 
@@ -1011,6 +1021,14 @@ export class SessionManager implements SessionTraffic {
     this.#deps.status.set(id, 'error');
   }
 
+  /** Nobody waits for the start of this turn, so the session shows why there is none. */
+  #notStarted(id: string, error: unknown): void {
+    const code = error instanceof HttpError ? error.code : null;
+    // Like a turn that ran into the limit: it goes on by itself after the reset.
+    if (code === 'fable_used_up') this.#limited(id, { window: 'fable_share', resetsAt: this.#deps.planLimits.fableUsedUpUntil(), extraUsage: false });
+    else this.#failedOutsideTurn(id, code === 'fable_off' ? 'fable_off' : 'start_failed', messageOf(error));
+  }
+
   /** It did not get as far as a turn, so nothing from Claude Code will say that one is over. */
   #failedOutsideTurn(id: string, code: SessionErrorCode, message: string): void {
     this.#fail(id, code, message);
@@ -1033,6 +1051,8 @@ export class SessionManager implements SessionTraffic {
     this.#requireRunner();
     const row = this.#row(id);
     if (this.#isUnclear(row)) throw new HttpError(409, 'turn_unclear', 'Claude Code has not said that the last turn is over. Stop the session first.');
+    // Also when it would join a turn: that one finishes, and nothing new begins.
+    this.#requireModel(row.model);
     // Its turn has come: `#begin` is next in line and sends whatever waits by then.
     const starting = this.#starting.has(id);
     if (!starting) {
@@ -1212,11 +1232,13 @@ export class SessionManager implements SessionTraffic {
       const row = this.#row(id);
       // One in the queue gets it when it begins.
       if (!this.#deps.runner.hello || row.status === 'queued' || this.#orchestrator.holdsMail(row)) return;
+      // The turn that runs finishes first. Then the session shows why the next one does not begin.
+      if (this.#turns.has(id) && modelHold(this.#deps, row.model)) return void this.#heldBack.add(id);
       if (this.#orchestrator.mailFor(id).length === 0 && this.#deps.events.unsent(id).length === 0) return;
       await this.#say(id, null);
     }).catch((error: unknown) => {
       if (isOffline(error)) return;
-      this.#failedOutsideTurn(id, 'start_failed', messageOf(error));
+      this.#notStarted(id, error);
     });
   }
 
@@ -1245,8 +1267,8 @@ export class SessionManager implements SessionTraffic {
     const wanted = sessionAuth(row.model, this.#deps.settings.get('claude.auth_mode'));
     const inTurn = !this.#starting.has(row.id) && this.#inTurn(row);
     if (wanted !== live.auth) return !(live.auth === 'plan' && inTurn);
-    // This process has reported the extra usage and would not do it again.
-    return live.limit?.extraUsage === true && !inTurn;
+    // This process has reported the extra usage, or that Fable's share is used up, and would not do it again.
+    return mustStop(live.limit) && !inTurn;
   }
 
   async #open(id: string): Promise<void> {
@@ -1262,6 +1284,7 @@ export class SessionManager implements SessionTraffic {
   #prepare(row: Pick<Row, 'id' | 'agent' | 'provider' | 'sdkSessionId' | 'configJson' | 'autoAccept'>): Prepared {
     const { config, settings, rules, mcp } = this.#deps;
     if (!row.configJson) throw new Error(`session ${row.id} has no config`);
+    this.#requireModel(row.configJson.model);
     this.#requireAuth(row.provider);
     const authMode = settings.get('claude.auth_mode');
     const token = sessionAuth(row.configJson.model, authMode) === 'gateway' ? `hst_${randomBytes(32).toString('base64url')}` : null;
@@ -1390,6 +1413,12 @@ export class SessionManager implements SessionTraffic {
     const { hello } = this.#deps.runner;
     if (!hello) throw offline(503);
     return hello;
+  }
+
+  /** No turn begins on Fable while its switch is off, or once its share of the plan is used up (DESIGN.md "เลือก model ได้อิสระ", decisions 13 and 25). */
+  #requireModel(model: string): void {
+    const problem = modelRefusal(this.#deps, model);
+    if (problem) throw problem;
   }
 
   #requireAuth(provider: Row['provider']): void {

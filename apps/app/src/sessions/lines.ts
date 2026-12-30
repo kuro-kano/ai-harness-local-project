@@ -265,6 +265,8 @@ export class SessionLines {
         return missing.length > 0 ? { kind: 'depends_on', keys: missing.map((on) => on.key) } : WORKING;
       case 'limit':
         return { kind: 'limit', resetsAt: this.#deps.planLimits.resetsAt('five_hour') };
+      case 'fable_share':
+        return { kind: 'limit', resetsAt: this.#deps.planLimits.resetsAt('fable_share') };
       case 'lock':
         return { kind: 'lock', key: this.#writer(row, task) };
       default:

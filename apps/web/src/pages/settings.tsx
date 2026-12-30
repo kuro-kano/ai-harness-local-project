@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { FIXED_SETTINGS, SettingsSchema } from '@harness/shared';
 import type { Settings, SettingsPatch, SettingsResponse } from '@harness/shared';
+import { ModelList } from '@/components/model-list.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { Label } from '@/components/ui/label.tsx';
@@ -88,6 +89,19 @@ function SettingsForm({ data }: { data: SettingsResponse }) {
             </p>
           ) : null}
         </Row>
+      </Section>
+
+      <Section title="Models">
+        <SwitchRow
+          label="plan ของฉันรวม Fable"
+          hint="ปิดอยู่ = ไม่มีงานไหนเริ่มด้วย Fable ได้ เปิดเมื่อ plan ของคุณมี Fable (Max หรือ Ultra มีให้ถึงครึ่งหนึ่งของ limit รายสัปดาห์)"
+          checked={draft['models.fable_included']}
+          onChange={(v) => set('models.fable_included', v)}
+        />
+        <p className="m-0 text-small text-muted">
+          เมื่อใช้ส่วนของ Fable ครบแล้ว ระบบหยุดให้ แต่อาจเสียเงินได้ 1 message ก่อนหยุด ถ้าไม่ต้องการเสียเลย ให้ปิด usage credits ใน claude.ai (Settings &gt; Usage)
+        </p>
+        <ModelList />
       </Section>
 
       <Section title="Planner">

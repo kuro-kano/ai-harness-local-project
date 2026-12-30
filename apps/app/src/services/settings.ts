@@ -17,6 +17,7 @@ export class SettingsService {
   readonly #catalog: Pick<ModelCatalog, 'problem'>;
   readonly #ollama: Pick<OllamaClient, 'models'>;
   readonly #log: Logger;
+  readonly #listeners = new Set<(patch: SettingsPatch) => void>();
 
   constructor(db: Db, models: ModelsService, catalog: Pick<ModelCatalog, 'problem'>, ollama: Pick<OllamaClient, 'models'>, log: Logger) {
     this.#db = db;
@@ -24,6 +25,11 @@ export class SettingsService {
     this.#catalog = catalog;
     this.#ollama = ollama;
     this.#log = log;
+  }
+
+  /** After every change that was stored, with what was sent. */
+  onChange(listener: (patch: SettingsPatch) => void): void {
+    this.#listeners.add(listener);
   }
 
   /** Every setting; a missing or invalid row falls back to its default. */
@@ -64,6 +70,7 @@ export class SettingsService {
           .run();
       }
     });
+    for (const listener of this.#listeners) listener(patch);
     return this.getAll();
   }
 
@@ -95,7 +102,7 @@ export class SettingsService {
     // The value that is stored already may stay, whatever the list says.
     if (plannerModel !== undefined && plannerModel !== this.get('planner.model')) {
       // The Planner needs structured output, which only Claude models have.
-      const problem = providerOf(plannerModel) === 'ollama' ? `${plannerModel} is not a Claude model.` : this.#catalog.problem(plannerModel);
+      const problem = providerOf(plannerModel) === 'ollama' ? `${plannerModel} is not a Claude model.` : this.#catalog.problem(plannerModel, { fableIncluded: patch['models.fable_included'] });
       if (problem) throw new HttpError(400, 'invalid_settings', `planner.model: ${problem}`);
     }
     for (const key of OLLAMA_KEYS) {

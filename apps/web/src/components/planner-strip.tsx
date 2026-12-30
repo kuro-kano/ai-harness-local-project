@@ -77,7 +77,7 @@ function PlannerDetails({ detail, shownId, onShow }: { detail: TaskDetail; shown
           <span className="ml-auto text-small text-muted">{plannerText(detail)}</span>
         </div>
         <p className="m-0">
-          {planner.model ? modelLabel(planner.model) : '—'} · effort {planner.effort}
+          {planner.model ? modelLabel(planner.model) : '—'} {planner.effort ? `· effort ${planner.effort}` : null}
         </p>
       </section>
 

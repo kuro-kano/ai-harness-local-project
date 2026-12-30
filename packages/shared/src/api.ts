@@ -491,6 +491,8 @@ export const SessionErrorCode = z.enum([
   'session_crashed',
   /** Claude Code never said that the turn is over. The session keeps its write lock until the user stops it. */
   'turn_unclear',
+  /** It runs on Fable, whose switch is off, so app did not start its next turn. */
+  'fable_off',
 ]);
 export type SessionErrorCode = z.infer<typeof SessionErrorCode>;
 export const SessionError = z.object({ code: SessionErrorCode, message: z.string() });
@@ -598,7 +600,7 @@ export const NodeState = z.discriminatedUnion('kind', [
   /** In the queue for the write lock: a session of this task has it (`key`, "main" for main), else another task or a restore. */
   z.object({ kind: z.literal('lock'), key: WorkerKey.nullable() }),
   /** In the queue for anything else (DESIGN.md "Worker, คิว และ write lock", the queue table). */
-  z.object({ kind: z.literal('queued'), hold: z.enum(['runner', 'own_turn', 'ollama', 'slot']) }),
+  z.object({ kind: z.literal('queued'), hold: z.enum(['runner', 'own_turn', 'ollama', 'slot', 'fable_off']) }),
   /** In the plan, or its card was withdrawn, and main has not asked for it (again). */
   z.object({ kind: z.literal('not_started') }),
   /** A worker that asked main something and has no answer yet. */
@@ -641,7 +643,8 @@ export const PlannerDto = z.object({
   state: PlannerState,
   /** Null when the Planner was skipped. */
   model: z.string().nullable(),
-  effort: PlannerEffort,
+  /** What it drafts with: the chosen effort, or what its model supports instead. Null for a model without effort. */
+  effort: Effort.nullable(),
   /** When the latest message to the Planner was sent. Null before the first. */
   startedAt: z.number().nullable(),
   /** How the latest draft ended. Null while one drafts, and when the Planner was skipped. */

@@ -278,6 +278,16 @@ export const useOllamaModels = (enabled = true) =>
 
 export const useModels = () => useQuery({ queryKey: queryKeys.models, queryFn: () => api('/models', { schema: ModelsResponse }), staleTime: 60_000 });
 
+/** A change of the list answers with the whole list. */
+function useModelsMutation<V>(mutationFn: (variables: V) => Promise<ModelsResponse>) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn, onSuccess: (models) => qc.setQueryData(queryKeys.models, models) });
+}
+
+export const useRefreshModels = () => useModelsMutation((_: void) => api('/models/refresh', { method: 'POST', schema: ModelsResponse }));
+export const useAddModel = () => useModelsMutation((id: string) => api('/models', { method: 'POST', body: { id }, schema: ModelsResponse }));
+export const useRemoveModel = () => useModelsMutation((id: string) => api(`/models/${encodeURIComponent(id)}`, { method: 'DELETE', schema: ModelsResponse }));
+
 /** The name of a model on the page. Its ID until the list is here. */
 export function useModelLabel(): ModelLabel {
   const labels = useModels().data?.labels;

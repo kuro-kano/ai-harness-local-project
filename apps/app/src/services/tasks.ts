@@ -16,7 +16,7 @@ export type TasksServiceDeps = {
   approvals: Pick<ApprovalsService, 'pendingForTask'>;
   events: Pick<SessionEventsService, 'last'>;
   agents: Pick<AgentsService, 'ready'>;
-  models: Pick<ModelCatalog, 'ids'>;
+  models: Pick<ModelCatalog, 'effort' | 'ids'>;
   settings: Pick<SettingsService, 'get'>;
   /** What each node of the session line says (`SessionManager.nodesOf`). */
   lines: {
@@ -45,7 +45,7 @@ export class TasksService {
       // A broken models.yaml: every model is unknown, as the Agents page says too.
     }
     return {
-      agents: this.#deps.agents.ready().map(({ name, frontmatter }) => ({ name, role: frontmatter.role })),
+      agents: this.#deps.agents.ready({ anyModel: true }).map(({ name, frontmatter }) => ({ name, role: frontmatter.role })),
       modelIds,
       maxWorkers: this.#deps.settings.get('workers.max_per_plan'),
       taskBudgetCapUsd,
@@ -207,7 +207,7 @@ export class TasksService {
     return {
       state: plannerStateOf(t.status, t.plannerStatus, hasProposedPlan),
       model: t.plannerModel,
-      effort: t.plannerEffort,
+      effort: t.plannerModel === null ? t.plannerEffort : this.#deps.models.effort(t.plannerModel, t.plannerEffort),
       startedAt,
       lastDraft: lastDraftOf(t),
       costUsd: cost?.cost ?? 0,

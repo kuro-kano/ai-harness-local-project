@@ -8,7 +8,7 @@ import type { RunnerHub } from '../services/runner-hub.ts';
 import type { SessionEventsService } from '../services/session-events.ts';
 import type { SettingsService } from '../services/settings.ts';
 import { nextTurns } from './queue.ts';
-import type { Hold, Waiting } from './queue.ts';
+import type { Hold, ModelHold, Waiting } from './queue.ts';
 
 type Row = typeof sessions.$inferSelect;
 
@@ -20,6 +20,8 @@ export type TurnsDeps = {
   events: Pick<SessionEventsService, 'unsent'>;
   mailbox: Pick<MailboxService, 'waiting'>;
   ollamaAnswers: () => Promise<boolean>;
+  /** Why no turn may begin on this model now, or null. */
+  modelHold: (model: string) => ModelHold | null;
   /** Keys of the workers whose report a new worker still waits for. */
   waitsFor: (worker: Row) => string[];
   /** It waits for such a report, now as before: main may have to know. */
@@ -232,7 +234,7 @@ export class Turns {
   }
 
   #waiting({ session, workspaceId }: Joined): Waiting {
-    const { events, mailbox, waitsFor } = this.#deps;
+    const { events, mailbox, modelHold, waitsFor } = this.#deps;
     const isNew = session.role === 'worker' && session.sdkSessionId === null;
     const came = [...events.unsent(session.id), ...mailbox.waiting(session.id)].map((m) => m.createdAt);
     return {
@@ -240,6 +242,7 @@ export class Turns {
       role: session.role,
       workspaceId: workspaceId ?? '',
       writes: writes(session),
+      model: modelHold(session.model),
       local: session.provider === 'ollama',
       isNew,
       waitsFor: isNew ? waitsFor(session) : [],

@@ -1,8 +1,9 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { SETTINGS_DEFAULTS } from '@harness/shared';
+import type { ModelDto } from '@harness/shared';
 import { diffSettings, mergeOllamaOptions } from '@/pages/settings.tsx';
-import { renderApp, settingsResponse, signedInApi } from './utils.tsx';
+import { errorResponse, modelDto, modelsResponse, renderApp, settingsResponse, signedInApi } from './utils.tsx';
 import type { FakeRequest } from './utils.tsx';
 
 const putSettings = (req: FakeRequest) => settingsResponse(req.body as object);
@@ -75,6 +76,77 @@ describe('Settings page', () => {
     await waitFor(() => expect(within(job).getByRole('option', { name: 'qwen3-coder:30b' })).toBeInTheDocument());
     expect(within(job).getByRole('option', { name: 'ollama:llama3:8b' })).toBeInTheDocument();
     expect(within(job).getByRole('option', { name: 'ไม่ใช้ (ปิด)' })).toBeInTheDocument();
+  });
+});
+
+describe('the models in Settings', () => {
+  const list = (...models: Partial<ModelDto>[]) => ({ ...modelsResponse(), models: models.map((m) => modelDto(m)) });
+  const OPUS = { id: 'opus', model: 'claude-opus-9', label: 'Opus 9', price: { input: 4, output: 20 } };
+  const ADDED = { id: 'claude-opus-8', label: 'Opus 8', source: 'user' } as const;
+  const rowOf = async (name: string) => (await screen.findByText(name)).closest('li')!;
+
+  it('lists each with version, price, where it comes from, and why it cannot be used', async () => {
+    signedInApi({
+      'GET /models': list(OPUS, { id: 'fable', model: 'claude-fable-9', label: 'Fable 9', price: null, unavailable: 'fable_off' }, { id: 'ollama:x', label: 'x', provider: 'ollama', source: 'ollama', unavailable: 'ollama_unreachable' }),
+    });
+    renderApp('/settings');
+    expect(await rowOf('Opus 9')).toHaveTextContent(/claude-opus-9.*\$4 \/ \$20.*Claude Code มีให้/);
+    expect(await rowOf('Fable 9')).toHaveTextContent(/ไม่รู้ราคา.*ใช้ไม่ได้: ปิดอยู่ เพราะอาจใช้ paid credit/);
+    expect(await rowOf('x')).toHaveTextContent(/ฟรี.*ใช้ไม่ได้: ต่อ Ollama ไม่ได้/);
+    expect(screen.queryByRole('button', { name: /^ลบ/ })).toBeNull();
+  });
+
+  it('adds an ID with Enter without saving the settings, and says why a wrong one is refused', async () => {
+    const calls = signedInApi({
+      'GET /models': list(OPUS),
+      'POST /models': ({ body }: FakeRequest) => ((body as { id: string }).id === ADDED.id ? list(OPUS, ADDED) : errorResponse(400, 'model_not_found')),
+    });
+    const { user } = renderApp('/settings');
+    const input = await screen.findByLabelText('เพิ่ม model ด้วย ID');
+    // Something to save, so that the page's own button would take the Enter.
+    await user.click(screen.getByRole('switch', { name: 'plan ของฉันรวม Fable' }));
+    await user.type(input, 'claude-opus-99{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('login ของคุณไม่มี model นี้');
+    expect(input).toHaveValue('claude-opus-99');
+    await user.clear(input);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await user.type(input, ' claude-opus-8 {Enter}');
+    expect(await rowOf('Opus 8')).toHaveTextContent('คุณเพิ่มเอง');
+    expect(input).toHaveValue('');
+    expect(calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.path, c.body])).toEqual([['POST', '/models', { id: 'claude-opus-99' }], ['POST', '/models', { id: 'claude-opus-8' }]]);
+  });
+
+  it('removes an added ID, but not one in use, and says what uses it', async () => {
+    const calls = signedInApi({
+      'GET /models': list(OPUS, ADDED, { id: 'claude-opus-7', label: 'Opus 7', source: 'user', usedBy: { agents: ['coder', 'writer'], settings: ['planner.model'] } }),
+      'DELETE /models/claude-opus-8': list(OPUS),
+    });
+    const { user } = renderApp('/settings');
+    expect(await rowOf('Opus 7')).toHaveTextContent('ใช้โดย agent coder, writer และ Planner ใน Settings จึงลบไม่ได้');
+    expect(screen.getByRole('button', { name: 'ลบ claude-opus-7' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'ลบ claude-opus-8' }));
+    await waitFor(() => expect(screen.queryByText('Opus 8')).toBeNull());
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+  });
+
+  it('refreshes, and keeps the list when that fails', async () => {
+    signedInApi({ 'GET /models': list(OPUS), 'POST /models/refresh': errorResponse(502, 'models_unavailable') });
+    const { user } = renderApp('/settings');
+    await rowOf('Opus 9');
+    await user.click(screen.getByRole('button', { name: 'รีเฟรชรายการ' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('รายการเดิมยังใช้ได้');
+    expect(screen.getByText('Opus 9')).toBeInTheDocument();
+  });
+
+  it('has the Fable switch, off, with the note about the one message that can cost money', async () => {
+    const calls = signedInApi({ 'PUT /settings': putSettings });
+    const { user } = renderApp('/settings');
+    const fable = await screen.findByRole('switch', { name: 'plan ของฉันรวม Fable' });
+    expect(fable).not.toBeChecked();
+    expect(screen.getByText(/อาจเสียเงินได้ 1 message.*ปิด usage credits ใน claude\.ai/)).toBeInTheDocument();
+    await user.click(fable);
+    await user.click(screen.getByRole('button', { name: 'บันทึก' }));
+    await waitFor(() => expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ 'models.fable_included': true }));
   });
 });
 

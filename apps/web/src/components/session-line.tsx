@@ -49,7 +49,7 @@ function plannerState(detail: TaskDetail): { lamp: LampKind; text: string } {
 }
 
 export const OWN_CARD_TEXT = { tool: 'รอคุณอนุมัติ', question: 'รอคุณตอบ', budget: 'หยุดที่ budget รอคุณ' } as const;
-const QUEUED_TEXT = { runner: 'รอ runner เชื่อมต่อ', own_turn: 'รอ turn เดิมจบ', ollama: 'รอ Ollama ว่าง', slot: 'รอคิว' } as const;
+const QUEUED_TEXT = { runner: 'รอ runner เชื่อมต่อ', own_turn: 'รอ turn เดิมจบ', ollama: 'รอ Ollama ว่าง', slot: 'รอคิว', fable_off: 'รอเปิด Fable ใน Settings' } as const;
 const keys = (list: readonly string[]) => list.join(', ');
 const parts = (list: readonly (string | false)[]) => list.filter((part) => part !== false);
 

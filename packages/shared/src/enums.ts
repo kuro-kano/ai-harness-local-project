@@ -50,8 +50,11 @@ export type ApprovalKind = z.infer<typeof ApprovalKind>;
 export const PermissionDecision = z.enum(['allow', 'deny']);
 export type PermissionDecision = z.infer<typeof PermissionDecision>;
 
-/** The plan windows we keep. The SDK also names overage windows, which are ignored. */
-export const PlanLimitWindow = z.enum(['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet']);
+/**
+ * The plan windows we keep. The SDK also names overage windows, which are ignored, except for how much of
+ * Fable's share of the plan is used: that is `fable_share` here, whichever field it came in.
+ */
+export const PlanLimitWindow = z.enum(['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'fable_share']);
 export type PlanLimitWindow = z.infer<typeof PlanLimitWindow>;
 
 /** `status` of the SDK's rate_limit_event (SDKRateLimitInfo). */

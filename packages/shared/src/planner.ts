@@ -24,6 +24,7 @@ export const PlannerErrorCode = z.enum([
   'api_error',
   'execution_error',
   'session_crashed',
+  'fable_off',
 ]);
 export type PlannerErrorCode = z.infer<typeof PlannerErrorCode>;
 

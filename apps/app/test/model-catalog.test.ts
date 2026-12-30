@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ModelsResponse } from '@harness/shared';
+import { ModelsResponse, nearestEffort } from '@harness/shared';
 import { sessions, workspaces } from '../src/db/schema.ts';
 import { newId } from '../src/ids.ts';
 import { browser, connectRunner, fakeFetch, login, modelRow, startHarness, waitUntil } from './helpers.ts';
@@ -24,7 +24,7 @@ const connect = async (options: FakeRunnerOptions = {}) => {
   await h.ctx.catalog.checkUsed();
   return runner;
 };
-const call = async (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) => {
+const call = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: object) => {
   const res = await h.publicServer.inject({ method, url: `/api${url}`, headers: { ...browser(), cookie }, ...(payload && { payload }) });
   return { status: res.statusCode, body: res.json() };
 };
@@ -219,6 +219,81 @@ describe('an ID that Claude Code does not list', () => {
     expect((await call('POST', '/models', { id: 'claude-opus-55' })).status).toBe(400);
     expect(await call('POST', '/models', { id: 'claude-opus-5' })).toMatchObject({ status: 502, body: { error: { message: expect.stringContaining('HTTP 529') } } });
     expect(modelCheck.mock.calls.every(([request]) => !(request as { exists?: boolean }).exists)).toBe(true);
+  });
+});
+
+describe('removing an ID', () => {
+  it('that the user added works, but not while an agent or a setting names it, and the list says what does', async () => {
+    await boot();
+    await connect({ models: () => FAMILIES });
+    await call('POST', '/models', { id: 'claude-opus-8' });
+    expect(await row('claude-opus-8')).toMatchObject({ source: 'user', usedBy: { agents: [], settings: [] } });
+
+    h.ctx.agents.save('teller', agentMd('teller', 'claude-opus-8'));
+    await call('PUT', '/settings', { 'planner.model': 'claude-opus-8' });
+    expect(await row('claude-opus-8')).toMatchObject({ usedBy: { agents: ['teller'], settings: ['planner.model'] } });
+    expect(await call('DELETE', '/models/claude-opus-8')).toMatchObject({ status: 409, body: { error: { code: 'model_in_use', message: expect.stringContaining('planner.model, teller') } } });
+    h.ctx.agents.save('teller', agentMd('teller', 'opus'));
+    expect((await call('DELETE', '/models/claude-opus-8')).status).toBe(409);
+    await call('PUT', '/settings', { 'planner.model': 'opus' });
+
+    expect(h.ctx.catalog.ids()).toContain('claude-opus-8');
+    expect((await call('DELETE', '/models/claude-opus-8')).status).toBe(200);
+    expect(await row('claude-opus-8')).toBeUndefined();
+    // A plan that names it does not pass any more.
+    expect(h.ctx.catalog.ids()).not.toContain('claude-opus-8');
+  });
+
+  it('works for nothing else: not for a family, nor for an ID that only an agent named', async () => {
+    await boot();
+    h.ctx.agents.save('teller', agentMd('teller', 'claude-opus-8'));
+    await connect({ models: () => FAMILIES });
+    for (const id of ['opus', 'claude-opus-9', 'claude-opus-8', 'nothing']) expect(await call('DELETE', `/models/${id}`), id).toMatchObject({ status: 404, body: { error: { code: 'model_not_added' } } });
+    // Once no agent names it, it is gone by itself.
+    h.ctx.agents.save('teller', agentMd('teller', 'opus'));
+    expect(await row('claude-opus-8')).toBeUndefined();
+  });
+
+  it('leaves a session on it alone: it resumes on the same ID', async () => {
+    await boot();
+    const runner = await connect({ models: () => FAMILIES });
+    await call('POST', '/models', { id: 'claude-opus-8' });
+    h.ctx.agents.save('teller', agentMd('teller', 'claude-opus-8'));
+    await startTask('teller');
+    h.ctx.agents.save('teller', agentMd('teller', 'opus'));
+    expect((await call('DELETE', '/models/claude-opus-8')).status).toBe(200);
+    const { id } = h.ctx.db.select().from(sessions).get()!;
+    runner.live.delete(id);
+    runner.peer.notify('session.ended', { id, subtype: null, reason: 'closed', error: null });
+    await waitUntil(() => h.ctx.db.select().from(sessions).get()!.status === 'interrupted');
+    expect((await call('POST', `/sessions/${id}/resume`)).status).toBe(200);
+    await waitUntil(() => runner.calls.filter((c) => c.method === 'session.start').length === 2);
+    expect(runner.calls.flatMap((c) => (c.method === 'session.start' ? [c.config.model] : []))).toEqual(['claude-opus-8', 'claude-opus-8']);
+  });
+});
+
+describe('effort', () => {
+  it.each([
+    [['low', 'medium', 'high'], 'max', 'high'],
+    [['low', 'high'], 'medium', 'low'],
+    [['medium', 'high'], 'low', 'medium'],
+    [[], 'high', null],
+    [null, 'max', 'max'],
+  ] as const)('of a model with %j, asked for %s, is %s', (efforts, wanted, expected) => {
+    expect(nearestEffort(efforts, wanted)).toBe(expected);
+  });
+
+  it('that the model does not support reaches neither the session nor the database, from an AGENT.md too', async () => {
+    await boot();
+    const runner = await connect({ models: () => [...FAMILIES, modelRow('saga', 'claude-saga-1', { efforts: ['medium'] }), modelRow('tale', 'claude-tale-1', { efforts: [] })] });
+    // The agents ask for low.
+    h.ctx.agents.save('one', agentMd('one', 'saga'));
+    h.ctx.agents.save('two', agentMd('two', 'tale'));
+    await startTask('one');
+    await startTask('two');
+    const configs = runner.calls.flatMap((c) => (c.method === 'session.start' ? [c.config] : []));
+    expect(configs.map((c) => c.effort)).toEqual(['medium', undefined]);
+    expect(h.ctx.db.select().from(sessions).all().map((s) => s.effort)).toEqual(['medium', null]);
   });
 });
 

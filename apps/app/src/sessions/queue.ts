@@ -1,7 +1,9 @@
 import type { SessionRole } from '@harness/shared';
 
 /** Why a session waits for its turn. `runner`: it is away, or has not said yet who is in a turn. */
-export type Hold = 'runner' | 'own_turn' | 'depends_on' | 'ollama' | 'limit' | 'slot' | 'lock';
+export type Hold = 'runner' | 'own_turn' | 'fable_off' | 'fable_share' | 'depends_on' | 'ollama' | 'limit' | 'slot' | 'lock';
+
+export type ModelHold = Extract<Hold, 'fable_off' | 'fable_share'>;
 
 /** A session that wants to begin a turn. */
 export type Waiting = {
@@ -10,6 +12,8 @@ export type Waiting = {
   workspaceId: string;
   /** It can change files, so its turn needs the write lock of the workspace. */
   writes: boolean;
+  /** Its model may not run now: Fable, whose switch is off or whose share of the plan is used up. */
+  model: ModelHold | null;
   /** Its model runs on Ollama. */
   local: boolean;
   /** A worker that has not been sent its brief. */
@@ -43,6 +47,7 @@ export function nextTurns(waiting: readonly Waiting[], state: QueueState): Map<s
   const holdOf = (s: Waiting): Hold | null => {
     if (!state.ready) return 'runner';
     if (inTurn.has(s.id)) return 'own_turn';
+    if (s.model !== null) return s.model;
     if (s.role === 'worker') {
       if (s.waitsFor.length > 0) return 'depends_on';
       if (s.local && !state.ollamaAnswers) return 'ollama';

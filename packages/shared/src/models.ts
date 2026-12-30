@@ -13,6 +13,20 @@ export const providerOf = (model: string) => (model.startsWith(OLLAMA_PREFIX) ? 
  */
 export const MODEL_FAMILIES = ['opus', 'sonnet', 'fable', 'haiku'] as const;
 
+/** Every version of Fable, also an ID that the user added (DESIGN.md "เลือก model ได้อิสระ", decision 25). */
+export const isFable = (model: string) => /(^|-)fable\b/i.test(model);
+
+/**
+ * The effort that a model runs with when another one was chosen: the nearest lower level that it supports, or
+ * its lowest when there is none. Null for a model without effort. `efforts` null: nobody knows, so it stays.
+ */
+export function nearestEffort(efforts: readonly Effort[] | null, wanted: Effort): Effort | null {
+  if (efforts === null) return wanted;
+  const levels = Effort.options.filter((level) => efforts.includes(level));
+  const upTo = Effort.options.indexOf(wanted);
+  return levels.findLast((level) => Effort.options.indexOf(level) <= upTo) ?? levels[0] ?? null;
+}
+
 /** One row of the SDK's `supportedModels()`, as the runner reads it. */
 export const ModelRow = z.strictObject({
   /** A family (`opus`), `default`, or the ID that the query was started on. */
@@ -50,6 +64,8 @@ export const ModelDto = z.object({
   price: z.object({ input: z.number(), output: z.number() }).nullable(),
   context: z.number().nullable(),
   maxOutput: z.number().nullable(),
+  /** What names it, by exactly this ID. An ID that the user added can be removed only while nothing does. */
+  usedBy: z.object({ agents: z.array(z.string()), settings: z.array(z.string()) }),
 });
 export type ModelDto = z.infer<typeof ModelDto>;
 

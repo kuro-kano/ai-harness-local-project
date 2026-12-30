@@ -1,3 +1,4 @@
+import { pino } from 'pino';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { recordBroadcasts, startHarness } from './helpers.ts';
 import type { TestHarness } from './helpers.ts';
@@ -69,6 +70,50 @@ describe('plan limits', () => {
     expect(
       record({ status: 'rejected', rateLimitType: 'overage', resetsAt: inHours(600), isUsingOverage: true, unifiedWindows: { five_hour: full(2), seven_day: full(30) } }),
     ).toEqual({ window: 'seven_day', resetsAt: ms(inHours(30)), extraUsage: true });
+  });
+});
+
+describe("Fable's share of the plan", () => {
+  const FABLE = 'claude-fable-9';
+  const share = (info: object, model = FABLE) => h.ctx.planLimits.record({ status: 'allowed', ...info }, model);
+  const window = (values: object) => ({ unifiedWindows: { seven_day_overage_included: values } });
+  const claimed = (values: object) => ({ usageScopes: { claimed: { usage_scope: 'x', ...values }, others: [] } });
+  const usedUp = { window: 'fable_share', resetsAt: ms(inHours(20)), extraUsage: false };
+
+  it.each([
+    ['the window', window({ utilization: 1, resetsAt: inHours(20) })],
+    ['the window by its status', window({ status: 'rejected', utilization: 0.99, resetsAt: inHours(20) })],
+    ['the scope', claimed({ at_limit: true, utilization: 0.98, resets_at: inHours(20) })],
+    ['one of both', { ...window({ utilization: 0.4, resetsAt: inHours(9) }), ...claimed({ at_limit: true, resets_at: inHours(20) }) }],
+  ])('is used up when %s says so, before anything is refused, until the reset', async (_, info) => {
+    expect(share(info)).toEqual(usedUp);
+    expect(h.ctx.planLimits.fableUsedUpUntil()).toBe(ms(inHours(20)));
+    await h.ctx.settings.update({ 'claude.auth_mode': 'api_key' });
+    expect(h.ctx.planLimits.fableUsedUpUntil()).toBeNull();
+    await h.ctx.settings.update({ 'claude.auth_mode': 'subscription' });
+    clock = ms(inHours(20));
+    expect(h.ctx.planLimits.fableUsedUpUntil()).toBeNull();
+  });
+
+  it('stops only Fable, and what is not used up, is not known or is about another model stops nothing', () => {
+    expect(share(window({ utilization: 1, resetsAt: inHours(20) }), 'claude-opus-9')).toBeNull();
+    clock = ms(inHours(21));
+    for (const info of [window({ utilization: 0.99, resetsAt: inHours(40) }), claimed({ at_limit: false, utilization: 0.5 }), { usageScopes: { others: [{ at_limit: true, utilization: 1 }] } }, { usageScopes: 7 }, {}]) {
+      expect(share(info), JSON.stringify(info)).toBeNull();
+    }
+    expect(share(claimed({ at_limit: true, resets_at: inHours(50) }), 'claude-opus-9')).toBeNull();
+    expect(h.ctx.planLimits.fableUsedUpUntil()).toBeNull();
+  });
+
+  it('is named in the log once for each field, without its numbers', async () => {
+    const lines: { msg: string; field?: string }[] = [];
+    await h.dispose();
+    h = await startHarness({ now: () => new Date(clock), log: pino({ level: 'info' }, { write: (line: string) => void lines.push(JSON.parse(line)) }) });
+    for (let i = 0; i < 3; i++) share(window({ utilization: 0.123, resetsAt: inHours(20) }));
+    share(claimed({ utilization: 0.123 }));
+    const said = lines.filter((l) => l.field);
+    expect(said.map((l) => l.field)).toEqual(['unifiedWindows.seven_day_overage_included', 'usageScopes.claimed']);
+    expect(JSON.stringify(said)).not.toContain('0.123');
   });
 });
 

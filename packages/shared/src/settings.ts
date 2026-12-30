@@ -11,6 +11,8 @@ export const SettingsSchema = z.strictObject({
   'planner.model': z.string().min(1),
   'planner.effort': PlannerEffort,
   'planner.skip_by_default': z.boolean(),
+  /** "plan ของฉันรวม Fable". While it is off, nothing starts a Fable model, because that can use paid credits. */
+  'models.fable_included': z.boolean(),
   'budget.task_usd': z.number().positive().max(1000),
   'budget.daily_usd': z.number().positive().max(10000),
   'limits.five_hour_pause_pct': z.number().int().min(1).max(100),
@@ -33,6 +35,7 @@ export const SETTINGS_DEFAULTS: Settings = {
   'planner.model': 'opus',
   'planner.effort': 'xhigh',
   'planner.skip_by_default': false,
+  'models.fable_included': false,
   // Not below DEFAULT_SESSION_BUDGET_USD: a lower cap would stop a session before its own budget does.
   'budget.task_usd': 5,
   'budget.daily_usd': 5,

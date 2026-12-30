@@ -72,6 +72,11 @@ export async function apiRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext
     return ctx.catalog.list();
   });
 
+  app.delete('/models/:id', async (request) => {
+    ctx.catalog.remove(z.object({ id: z.string() }).parse(request.params).id);
+    return ctx.catalog.list();
+  });
+
   // --- health ----------------------------------------------------------------
   app.get('/health', async (request) => {
     const { refresh } = z.object({ refresh: z.string().optional() }).parse(request.query);

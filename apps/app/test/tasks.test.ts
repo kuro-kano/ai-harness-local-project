@@ -147,11 +147,12 @@ describe('plan validation for the card', () => {
     await connectRunner(h);
     await h.ctx.catalog.refresh();
     const { planValidation } = await detail(id);
-    // local-helper has no Ollama model in a fresh harness, so it cannot start and is left out.
+    // local-helper has no Ollama model in a fresh harness, but a plan names the model of each session itself.
     expect(planValidation).toEqual({
       agents: [
         { name: 'assistant', role: 'main' },
         { name: 'coder', role: 'both' },
+        { name: 'local-helper', role: 'worker' },
         { name: 'orchestrator', role: 'main' },
         { name: 'researcher', role: 'worker' },
         { name: 'reviewer', role: 'worker' },

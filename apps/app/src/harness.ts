@@ -73,8 +73,8 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
   }
 
   const ollama = new OllamaClient(config.ollamaUrl, { fetch: options.fetch });
-  const catalog = new ModelCatalog({ db, file: models, ollama, log: log.child({ service: 'models' }), now: options.now });
-  const settings = new SettingsService(db, models, catalog, ollama, log.child({ service: 'settings' }));
+  const catalog = new ModelCatalog({ db, file: models, ollama, fableIncluded: () => settings.get('models.fable_included'), log: log.child({ service: 'models' }), now: options.now });
+  const settings: SettingsService = new SettingsService(db, models, catalog, ollama, log.child({ service: 'settings' }));
 
   const mcp = new McpService(path.join(config.configDir, 'mcp.json'));
   const localModel = settings.get('ollama.worker_model') ?? settings.get('ollama.job_model') ?? models.byProvider('ollama')[0]?.id ?? null;
@@ -89,11 +89,17 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
   catalog.bind({
     runner,
     events,
-    used: () => [settings.get('planner.model'), ...agents.list().flatMap((a) => a.frontmatter?.model ?? [])],
+    used: () => [
+      ...(['planner.model', 'ollama.job_model', 'ollama.worker_model'] as const).flatMap((setting) => {
+        const model = settings.get(setting);
+        return model === null ? [] : [{ model, setting }];
+      }),
+      ...agents.list().flatMap(({ name, frontmatter }) => (frontmatter ? [{ model: frontmatter.model, agent: name }] : [])),
+    ],
     apiCheck: () => (settings.get('claude.auth_mode') === 'api_key' ? (id) => health.hasModel(id) : null),
   });
   const usage = new UsageService({ db, settings, models, events, log: log.child({ service: 'usage' }), now: options.now });
-  const planLimits = new PlanLimitsService({ db, settings, events, now: options.now });
+  const planLimits = new PlanLimitsService({ db, settings, events, log: log.child({ service: 'plan-limits' }), now: options.now });
   const approvals = new ApprovalsService({ db, events, log: log.child({ service: 'approvals' }), now: options.now });
   const status = new SessionStatusService(db, events);
   const sessionEvents = new SessionEventsService(db, events);
@@ -146,6 +152,11 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     planLimits,
     sessions,
     prompt: plannerPrompt,
+  });
+  settings.onChange((patch) => {
+    if (patch['models.fable_included'] === undefined) return;
+    catalog.fableChanged();
+    sessions.checkQueue();
   });
   runner.serve(routeTraffic(planner, sessions));
   const limitRefresh = new LimitRefreshService({ settings, models: catalog, runner, planLimits, usage, health, log: log.child({ service: 'limit-refresh' }) });

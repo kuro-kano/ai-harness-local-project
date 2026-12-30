@@ -32,6 +32,14 @@ const TEXT: Record<string, string> = {
   planner_skipped: 'งานนี้ข้าม Planner',
   auto_accept_unavailable: 'session ที่ใช้ Ollama เปิดอนุมัติอัตโนมัติไม่ได้ เพราะตัวตรวจคำสั่งมีเฉพาะ model ของ Claude',
   auto_accept_refused: 'Claude Code เปิดอนุมัติอัตโนมัติให้ model นี้ไม่ได้ session ยังถามคุณเหมือนเดิม',
+  fable_off: 'Fable ปิดอยู่ เพราะอาจใช้ paid credit เปิด "plan ของฉันรวม Fable" ใน Settings ก่อน',
+  fable_used_up: 'ใช้ส่วนของ Fable ใน plan หมดแล้ว ข้อความถัดไปอาจเสียเงิน รอ limit รีเซ็ตแล้วลองใหม่',
+  model_not_found: 'login ของคุณไม่มี model นี้ ตรวจ ID แล้วลองใหม่',
+  invalid_model: 'ID ของ model Claude ขึ้นต้นด้วย claude- และมีแค่ตัวพิมพ์เล็ก ตัวเลข จุด และขีด',
+  model_check_failed: 'ตรวจ ID นี้ไม่ได้ตอนนี้ จึงยังไม่เพิ่ม ลองใหม่อีกครั้ง',
+  model_not_added: 'ลบได้เฉพาะ ID ที่คุณเพิ่มเอง',
+  model_in_use: 'ลบไม่ได้ เพราะยังมี agent หรือ setting ใช้อยู่',
+  models_unavailable: 'อ่านรายการจาก Claude Code ไม่ได้ รายการเดิมยังใช้ได้ ลองใหม่อีกครั้ง',
   auto_accept_failed: 'เปลี่ยนไม่สำเร็จ ลองใหม่อีกครั้ง',
 };
 
@@ -51,6 +59,7 @@ export const SESSION_ERROR_TEXT: Record<SessionErrorCode, { title: string; help:
   execution_error: { title: 'หยุดเพราะเกิดข้อผิดพลาด', help: 'turn นี้จบไม่สำเร็จ งานที่ทำแล้วยังอยู่ครบ' },
   session_crashed: { title: 'หยุดกลางทาง', help: 'Claude Code ปิดตัวกลาง turn ลองต่อเพื่อเริ่มใหม่จาก transcript' },
   turn_unclear: { title: 'ไม่รู้ว่า turn จบหรือยัง', help: 'Claude Code ไม่บอกว่าจบ turn แล้ว session นี้จึงยังกันไม่ให้ session อื่นแก้ไฟล์ใน workspace กดหยุดเพื่อปล่อย แล้วค่อยลองต่อ' },
+  fable_off: { title: 'ไม่เริ่ม turn ใหม่ เพราะ Fable ปิดอยู่', help: 'เปิด "plan ของฉันรวม Fable" ใน Settings แล้วลองต่อ' },
 };
 
 /**
@@ -87,6 +96,8 @@ export function plannerErrorText({ code, reason }: PlannerError): PlannerErrorCo
       return { ...(reason && isBudgetReason(reason) ? BUDGET_COPY[reason] : { title: 'ถึง budget', help: null, settings: false }), short: 'ถึง budget' };
     case 'auth_mode_changed':
       return { title: 'หยุดเพราะเปลี่ยนโหมด auth', short: 'เปลี่ยนโหมด auth', help: 'Claude auth เปลี่ยนเป็น subscription ระหว่างร่าง กดลองใหม่เพื่อร่างต่อด้วย plan' };
+    case 'fable_off':
+      return { title: 'Planner ใช้ Fable ซึ่งปิดอยู่', short: 'Fable ปิดอยู่', help: 'เปิด "plan ของฉันรวม Fable" ใน Settings แล้วกดลองใหม่', settings: true };
     default:
       return { title: 'ร่างแผนไม่สำเร็จ', short: 'ร่างไม่สำเร็จ', help: null };
   }

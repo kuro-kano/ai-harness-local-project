@@ -73,11 +73,12 @@ export class AgentsService {
 
   /**
    * The agents that can start a session now, by the rule forSession() applies (the role aside),
-   * sorted by name: the Planner's catalog and what its plans are checked against.
+   * sorted by name: the Planner's catalog and, with `anyModel`, what its plans are checked against. A plan names
+   * the model of each session, so an agent whose own model cannot run now can still be in one.
    */
-  ready(): { name: string; frontmatter: AgentFrontmatter }[] {
+  ready({ anyModel = false } = {}): { name: string; frontmatter: AgentFrontmatter }[] {
     return [...this.#agents]
-      .flatMap(([name, { parsed }]) => (parsed.frontmatter && this.#refusal(name, parsed) === null ? [{ name, frontmatter: parsed.frontmatter }] : []))
+      .flatMap(([name, { parsed }]) => (parsed.frontmatter && this.#refusal(name, parsed, undefined, anyModel) === null ? [{ name, frontmatter: parsed.frontmatter }] : []))
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
 
@@ -110,11 +111,14 @@ export class AgentsService {
     return this.get(name)!;
   }
 
-  /** The agent for a new session, or an error that says why it cannot start one. */
-  forSession(name: string, role: SessionRole): AgentDefinition {
+  /**
+   * The agent for a new session, or an error that says why it cannot start one. `model`: the one that a plan or
+   * the user chose for this session, so when it is not the agent's own, the agent's need not be able to run.
+   */
+  forSession(name: string, role: SessionRole, { model }: { model?: string } = {}): AgentDefinition {
     const agent = this.#agents.get(name);
     if (!agent) throw new HttpError(404, 'agent_not_found', `There is no agent "${name}".`);
-    const refusal = this.#refusal(name, agent.parsed, role);
+    const refusal = this.#refusal(name, agent.parsed, role, model !== undefined && model !== agent.parsed.frontmatter?.model);
     if (refusal) throw refusal;
     // #refusal() refuses an AGENT.md without front matter.
     return { ...agent.parsed.frontmatter!, body: agent.parsed.body };
@@ -124,7 +128,7 @@ export class AgentsService {
    * Why the agent cannot start a session, or null when it can: the one rule for sessions and the
    * Planner. Without `role` it is not checked; validatePlan() checks it with canRunAs().
    */
-  #refusal(name: string, parsed: ParsedAgent, role?: SessionRole): HttpError | null {
+  #refusal(name: string, parsed: ParsedAgent, role?: SessionRole, otherModel = false): HttpError | null {
     const { frontmatter, errors } = parsed;
     if (!frontmatter || errors.length > 0) {
       return new HttpError(400, 'invalid_agent', `The AGENT.md of "${name}" has errors. ${describe(errors)}`);
@@ -133,7 +137,7 @@ export class AgentsService {
       return new HttpError(400, 'agent_role_mismatch', `"${name}" is a ${frontmatter.role} agent and cannot run as ${role}.`);
     }
     // What is a warning on the Agents page stops a session.
-    const warnings = this.#warnings(parsed);
+    const warnings = this.#warnings(parsed, otherModel);
     if (warnings.length > 0) return new HttpError(400, 'agent_not_ready', `"${name}" cannot start. ${describe(warnings)}`);
     return null;
   }
@@ -153,12 +157,12 @@ export class AgentsService {
   }
 
   /** Worked out on every read, because the list of models and mcp.json change on their own. */
-  #warnings({ frontmatter, lineOf }: ParsedAgent): AgentIssue[] {
+  #warnings({ frontmatter, lineOf }: ParsedAgent, otherModel = false): AgentIssue[] {
     if (!frontmatter) return [];
     const warnings: AgentIssue[] = [];
     const warn = (message: string, at: PropertyKey[]) => warnings.push({ severity: 'warning', message, line: lineOf(at) });
     try {
-      const problem = this.#deps.models.problem(frontmatter.model, { unlisted: true });
+      const problem = otherModel ? null : this.#deps.models.problem(frontmatter.model, { unlisted: true });
       if (problem) warn(`model: ${problem}`, ['model']);
     } catch {
       warn('model: config/models.yaml cannot be read.', ['model']);

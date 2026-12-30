@@ -4,7 +4,7 @@ import type { Hold, QueueState, Waiting } from '../src/sessions/queue.ts';
 
 /** The rules of the queue (DESIGN.md "Worker, คิว และ write lock") as a table. */
 
-const worker = (id: string, more: Partial<Waiting> = {}): Waiting => ({ id, role: 'worker', workspaceId: 'demo', writes: false, local: false, isNew: true, waitsFor: [], since: 0, ...more });
+const worker = (id: string, more: Partial<Waiting> = {}): Waiting => ({ id, role: 'worker', workspaceId: 'demo', writes: false, model: null, local: false, isNew: true, waitsFor: [], since: 0, ...more });
 const main = (id: string, more: Partial<Waiting> = {}): Waiting => worker(id, { role: 'main', isNew: false, ...more });
 const FREE: QueueState = { ready: true, inTurn: new Set(), slots: 3, locked: new Set(), holdNewWorkers: false, ollamaAnswers: true };
 const writes = { writes: true };
@@ -15,6 +15,8 @@ const CASES: Case[] = [
   ['nothing is in the way', [worker('a'), worker('b', writes)], {}, { a: null, b: null }],
 
   ['the runner is away, or has not said who is in a turn', [main('m'), worker('a')], { ready: false }, { m: 'runner', a: 'runner' }],
+
+  ['its model may not run: main too, and nobody behind it waits for it', [main('m', { model: 'fable_off' }), worker('a', { model: 'fable_share', waitsFor: ['w1'] }), worker('b')], {}, { m: 'fable_off', a: 'fable_share', b: null }],
 
   ['a report that it depends on is missing', [worker('a', { waitsFor: ['w1'] }), worker('b')], {}, { a: 'depends_on', b: null }],
 

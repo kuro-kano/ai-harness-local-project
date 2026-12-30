@@ -4,7 +4,6 @@ import { and, asc, eq, inArray, isNotNull, max } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import {
   ALWAYS_DENIED,
-  OLLAMA_PREFIX,
   Plan,
   RPC_ERROR,
   RpcError,
@@ -46,7 +45,9 @@ import { describeExceeded } from '../services/budget.ts';
 import type { BudgetService, ExceededCap } from '../services/budget.ts';
 import type { EventsHub } from '../services/events-hub.ts';
 import type { HealthService } from '../services/health.ts';
+import { modelRefusal } from '../services/fable.ts';
 import type { ModelCatalog } from '../services/model-catalog.ts';
+import { mustStop } from '../services/plan-limits.ts';
 import type { PlanLimitsService } from '../services/plan-limits.ts';
 import type { RunnerHub } from '../services/runner-hub.ts';
 import type { SettingsService } from '../services/settings.ts';
@@ -112,7 +113,7 @@ export type PlannerServiceDeps = {
   db: Db;
   log: Logger;
   settings: Pick<SettingsService, 'get'>;
-  models: Pick<ModelCatalog, 'forStart' | 'forPlanner'>;
+  models: Pick<ModelCatalog, 'effort' | 'forStart' | 'forPlanner' | 'isOff' | 'problem'>;
   agents: Pick<AgentsService, 'ready' | 'forSession'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
   runner: Pick<RunnerHub, 'request' | 'hello'>;
@@ -121,7 +122,7 @@ export type PlannerServiceDeps = {
   budget: Pick<BudgetService, 'checkTask'>;
   health: Pick<HealthService, 'reportSession' | 'reportTools'>;
   usage: Pick<UsageService, 'record'>;
-  planLimits: Pick<PlanLimitsService, 'record'>;
+  planLimits: Pick<PlanLimitsService, 'fableUsedUpUntil' | 'record'>;
   /** Confirm starts the main session there. */
   sessions: Pick<SessionManager, 'startMain'>;
   /** assets/prompts/planner.md */
@@ -155,7 +156,7 @@ export class PlannerService implements PlannerTraffic {
     this.#requireRunner();
     // The full ID, so every revision runs on the same model.
     const model = await this.#deps.models.forStart(settings.get('planner.model'));
-    this.#requireAuth(model);
+    this.#requireModel(model);
     const scan = await this.#deps.workspaces.scan(workspace.name);
     const budgetCapUsd = request.budgetUsd ?? settings.get('budget.task_usd');
     const first = buildPlannerInput({
@@ -195,7 +196,7 @@ export class PlannerService implements PlannerTraffic {
     const plan = this.#plan(planId);
     const task = this.#requireCurrent(plan);
     this.#requireRunner();
-    this.#requireAuth(task.plannerModel);
+    this.#requireModel(task.plannerModel);
     const text = buildRevisionMessage({
       feedback: request.feedback,
       answers: request.answers,
@@ -215,7 +216,7 @@ export class PlannerService implements PlannerTraffic {
     if (task.plannerStatus === 'drafting') throw new HttpError(409, 'planner_busy', 'The Planner is drafting.');
     if (task.plannerStatus !== 'stopped' && task.plannerStatus !== 'failed') throw new HttpError(409, 'nothing_to_retry', 'The last draft did not stop or fail.');
     this.#requireRunner();
-    this.#requireAuth(task.plannerModel);
+    this.#requireModel(task.plannerModel);
     const turns = this.#turns(taskId);
     const last = turns.at(-1);
     const unanswered = last?.role === 'user' ? last : null;
@@ -239,7 +240,7 @@ export class PlannerService implements PlannerTraffic {
     if (task.plannerStatus === 'drafting') throw new HttpError(409, 'planner_busy', 'The Planner is drafting. Stop the draft first.');
     if (this.#proposed(taskId)) throw new HttpError(409, 'plan_proposed', 'A plan waits for you: revise that plan.');
     this.#requireRunner();
-    this.#requireAuth(task.plannerModel);
+    this.#requireModel(task.plannerModel);
     const text = buildRedraftMessage(feedback);
     this.#newDraft(taskId, () => this.#addTurn(taskId, 'user', text));
     await this.#inOrder(taskId, () => this.#begin(taskId, text)).finally(() => this.#starting.delete(taskId));
@@ -289,7 +290,7 @@ export class PlannerService implements PlannerTraffic {
         taskId,
         plan: approved,
         workspace: workspace.name,
-        agent: this.#deps.agents.forSession(main.agent, 'main'),
+        agent: this.#deps.agents.forSession(main.agent, 'main', { model: main.model }),
         overrides: { model: main.model, effort: main.effort },
         budgetUsd: Math.min(main.budget_usd, task.budgetCapUsd),
         autoAccept: plan.autoAcceptJson?.includes('main') ?? false,
@@ -591,10 +592,10 @@ export class PlannerService implements PlannerTraffic {
   /** Usage and limits of a Planner on the plan: rows of the task without a session, `source` sdk. */
   #meter(taskId: string, live: Live, message: SdkMessage): void {
     if (message.type === 'rate_limit_event') {
-      const limit = this.#deps.planLimits.record(message.rate_limit_info);
+      const limit = this.#deps.planLimits.record(message.rate_limit_info, this.#task(taskId).plannerModel ?? '');
       if (limit !== undefined) live.limit = limit;
-      // Going on would spend money on extra usage: the draft stops and waits for the reset.
-      if (live.limit?.extraUsage && !live.halted && live.awaiting > 0) {
+      // Going on would spend money on extra usage, or could once Fable's share is used up: the draft stops and waits for the reset.
+      if (mustStop(live.limit) && !live.halted && live.awaiting > 0) {
         live.halted = true;
         this.#deps.runner.request('session.interrupt', { id: plannerId(taskId) }).catch((error: unknown) => {
           if (!isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE) && !isRpcError(error, RPC_ERROR.NOT_CONNECTED)) this.#deps.log.warn({ err: error, taskId }, 'Planner: interrupt failed');
@@ -619,17 +620,21 @@ export class PlannerService implements PlannerTraffic {
     try {
       await this.#send(taskId, text);
     } catch (error) {
-      this.#fail(taskId, 'start_failed', messageOf(error));
+      const code = error instanceof HttpError ? error.code : null;
+      if (code === 'fable_used_up') this.#limited(taskId, { window: 'fable_share', resetsAt: this.#deps.planLimits.fableUsedUpUntil(), extraUsage: false });
+      else this.#fail(taskId, code === 'fable_off' ? 'fable_off' : 'start_failed', messageOf(error));
     }
   }
 
   /** Sends a message, opening the process first when it is closed or was opened under another auth mode. */
   async #send(taskId: string, text: string): Promise<void> {
     const { runner, settings } = this.#deps;
+    // Also for the message that sends a plan back: the switch may have been turned since the draft began.
+    this.#requireModel(this.#task(taskId).plannerModel);
     let live = this.#live.get(taskId);
     const wanted = sessionAuth(this.#task(taskId).plannerModel ?? '', settings.get('claude.auth_mode'));
-    // A draft is never running here, so a process of the other mode is replaced now; also one that reported extra usage.
-    if (!live || live.auth !== wanted || live.limit?.extraUsage) live = await this.#open(taskId);
+    // A draft is never running here, so a process of the other mode is replaced now; also one that reported extra usage or a used-up share.
+    if (!live || live.auth !== wanted || mustStop(live.limit)) live = await this.#open(taskId);
     const sendTo = async (to: Live) => {
       to.awaiting++;
       try {
@@ -678,12 +683,13 @@ export class PlannerService implements PlannerTraffic {
     const workspace = db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, task.workspaceId)).get();
     if (!workspace) throw new Error(`task ${task.id} has no workspace`);
     const authMode = settings.get('claude.auth_mode');
+    const effort = this.#deps.models.effort(model, task.plannerEffort);
     const token = sessionAuth(model, authMode) === 'gateway' ? `hst_${randomBytes(32).toString('base64url')}` : null;
     const snapshot: SessionConfigSnapshot = {
       sessionId: plannerId(task.id),
       auth: sessionAuth(model, authMode),
       model,
-      ...(!model.startsWith(OLLAMA_PREFIX) && { effort: task.plannerEffort }),
+      ...(effort && { effort }),
       tools: [],
       allowedTools: [],
       disallowedTools: [...ALWAYS_DENIED],
@@ -823,6 +829,13 @@ export class PlannerService implements PlannerTraffic {
     const { hello } = this.#deps.runner;
     if (!hello) throw new HttpError(503, 'runner_offline', 'The runner is not connected.');
     return hello;
+  }
+
+  /** Whether a draft may start on the model: its login, and the two rules of Fable. */
+  #requireModel(model: string | null): void {
+    const problem = model === null ? null : modelRefusal(this.#deps, model);
+    if (problem) throw problem;
+    this.#requireAuth(model);
   }
 
   #requireAuth(model: string | null): void {

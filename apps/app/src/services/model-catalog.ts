@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { asc, eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import { MODEL_FAMILIES, OLLAMA_PREFIX, RPC_ERROR, RpcError, ollamaModelId, providerOf } from '@harness/shared';
-import type { ModelDto, ModelEntry, ModelUnavailable, ModelsResponse } from '@harness/shared';
+import { MODEL_FAMILIES, OLLAMA_PREFIX, RPC_ERROR, RpcError, isFable, nearestEffort, ollamaModelId, providerOf } from '@harness/shared';
+import type { Effort, ModelDto, ModelEntry, ModelUnavailable, ModelsResponse, SettingKey } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { models as modelsTable } from '../db/schema.ts';
 import { HttpError } from '../http-error.ts';
@@ -16,8 +16,6 @@ const RUNNER_TIMEOUT_MS = 45_000;
 /** How long the list waits for Ollama before it says that Ollama does not answer. */
 const OLLAMA_WAIT_MS = 1_000;
 
-/** Fable can use paid credits, so nothing starts it until the switch "my plan includes Fable" is there (decision 7, commit 3 of P3 step 8a). */
-const OFF: readonly string[] = ['fable'];
 /** The families the Planner may pick by itself (decision 6). The switches come with commit 4 of P3 step 8a. */
 const PLANNER_FAMILIES: readonly string[] = ['opus', 'sonnet', 'haiku'];
 
@@ -31,6 +29,8 @@ export type ModelCatalogDeps = {
   /** config/models.yaml: labels, prices, context and max output. */
   file: ModelsService;
   ollama: Pick<OllamaClient, 'models'>;
+  /** The switch "plan ของฉันรวม Fable". Fable can use paid credits, so without it nothing starts one (decision 7). */
+  fableIncluded: () => boolean;
   log: Logger;
   now?: () => Date;
 };
@@ -40,10 +40,12 @@ export type ModelSources = {
   runner: Pick<RunnerHub, 'request' | 'hello' | 'onChange'>;
   events: Pick<EventsHub, 'broadcast'>;
   /** Models that an agent or a setting names. */
-  used: () => string[];
+  used: () => ModelUse[];
   /** In API-key mode the runner has no key: app asks the API itself. Null in subscription mode. */
   apiCheck: () => ((model: string) => Promise<Existence>) | null;
 };
+
+export type ModelUse = { model: string } & ({ agent: string } | { setting: SettingKey });
 
 export type Existence = { exists: boolean | null; reason: string | null };
 
@@ -89,15 +91,15 @@ export class ModelCatalog {
   /**
    * Why a model cannot be used, in a sentence that starts with its name, or null when it can. An ID that nobody
    * has checked is no problem. One that the list does not know is one, except with `unlisted`: an agent may
-   * name any Claude ID, which is then checked (decision 11).
+   * name any Claude ID, which is then checked (decision 11). `fableIncluded`: with the switch so, for a change of it.
    */
-  problem(id: string, options: { unlisted?: boolean } = {}): string | null {
+  problem(id: string, options: { unlisted?: boolean; fableIncluded?: boolean } = {}): string | null {
     if (providerOf(id) === 'ollama') {
       // Also while Ollama is away: an agent that runs on it stays as it is (decision 16).
       if (this.#deps.file.has(id, 'ollama') || this.#pulled.some((name) => ollamaModelId(name) === id)) return null;
       return `${id} is not in the list of models.`;
     }
-    if (OFF.includes(familyOf(id))) return `${this.label(id)} is off, because it can use paid credits.`;
+    if (this.isOff(id, options.fableIncluded)) return `${this.label(id)} is off, because it can use paid credits. Turn on "plan ของฉันรวม Fable" in Settings if your plan includes it.`;
     const row = this.#row(id);
     if (row?.state === 'missing') return `${id} does not exist for this login.`;
     if (row || this.#claude().some((r) => r.model === id)) return null;
@@ -106,6 +108,18 @@ export class ModelCatalog {
     // Before Claude Code's first answer the file is all there is.
     if (options.unlisted || (this.#claude().length === 0 && this.#deps.file.has(id, 'anthropic'))) return null;
     return `${id} is not in the list of models.`;
+  }
+
+  /** A Fable model while its switch is off, whatever version it is (decision 25). */
+  isOff(id: string, included = this.#deps.fableIncluded()): boolean {
+    return !included && isFable(this.#fullId(id) ?? id);
+  }
+
+  /** What a model runs with when this effort was chosen, so that none that it does not support reaches the SDK (decision 24). */
+  effort(id: string, wanted: Effort): Effort | null {
+    if (providerOf(id) === 'ollama') return null;
+    const row = this.#row(id) ?? this.#claude().find((r) => r.model === id);
+    return nearestEffort(row?.effortsJson ?? null, wanted);
   }
 
   /** Every ID a plan may name, families first. */
@@ -135,7 +149,7 @@ export class ModelCatalog {
   async forStart(id: string): Promise<string> {
     if (isFamily(id) && !this.#row(id)) await this.refresh().catch(() => {});
     const problem = this.problem(id, { unlisted: true });
-    if (problem) throw new HttpError(400, 'model_unavailable', problem);
+    if (problem) throw new HttpError(400, this.isOff(id) ? 'fable_off' : 'model_unavailable', problem);
     const full = this.#fullId(id);
     if (!full) throw new HttpError(503, 'models_unknown', `Claude Code has not said yet which version ${id} is. ${this.#error ?? 'Try again.'}`);
     return full;
@@ -165,10 +179,15 @@ export class ModelCatalog {
     await this.#lookAtOllama();
     const entries = this.#deps.file.load().models;
     const covered = new Set(this.#claude().map((r) => r.model));
+    const uses = this.#sources?.used() ?? [];
+    const usedBy = (id: string): ModelDto['usedBy'] => {
+      const by = uses.filter((use) => use.model === id);
+      return { agents: by.flatMap((use) => ('agent' in use ? [use.agent] : [])), settings: by.flatMap((use) => ('setting' in use ? [use.setting] : [])) };
+    };
     const claude = [
       ...this.#families().flatMap(({ row }) => row ?? []),
-      // An ID in use that a family stands for by now is that family's row.
-      ...this.#rowsOf('user', 'used').filter((r) => r.source === 'user' || !covered.has(r.id)),
+      // An ID in use that a family stands for by now is that family's row, and one that nothing uses any more is gone.
+      ...this.#rowsOf('user', 'used').filter((r) => r.source === 'user' || (!covered.has(r.id) && uses.some((use) => use.model === r.id))),
     ].map((r): ModelDto => ({
       id: r.id,
       model: r.model,
@@ -178,13 +197,14 @@ export class ModelCatalog {
       efforts: r.effortsJson,
       autoMode: r.autoMode,
       checked: r.state !== 'unchecked',
-      unavailable: OFF.includes(familyOf(r.id)) ? 'fable_off' : r.state === 'missing' ? 'not_found' : null,
+      unavailable: this.isOff(r.id) ? 'fable_off' : r.state === 'missing' ? 'not_found' : null,
       ...figures(entries.find((m) => m.id === r.model)),
+      usedBy: usedBy(r.id),
     }));
     const local = [...new Set([...entries.filter((m) => m.provider === 'ollama').map((m) => m.id), ...this.#pulled.map(ollamaModelId)])].map((id): ModelDto => {
       const entry = entries.find((m) => m.id === id);
       const unavailable: ModelUnavailable | null = !this.#ollamaAnswers ? 'ollama_unreachable' : this.#pulled.includes(id.slice(OLLAMA_PREFIX.length)) ? null : 'not_installed';
-      return { id, model: id, label: entry?.label ?? id.slice(OLLAMA_PREFIX.length), provider: 'ollama', source: 'ollama', efforts: [], autoMode: false, checked: true, unavailable, ...figures(entry) };
+      return { id, model: id, label: entry?.label ?? id.slice(OLLAMA_PREFIX.length), provider: 'ollama', source: 'ollama', efforts: [], autoMode: false, checked: true, unavailable, ...figures(entry), usedBy: usedBy(id) };
     });
     const list = [...claude, ...local];
     const labels = Object.fromEntries([...entries.map((m) => m.id), ...list.flatMap((m) => [m.id, m.model])].map((id) => [id, list.find((m) => m.id === id)?.label ?? this.label(id)]));
@@ -211,9 +231,9 @@ export class ModelCatalog {
     // One after the other: each one that nobody has checked is a request to the API.
     return (this.#checking = this.#checking
       .then(async () => {
-        const wanted = new Set(used().filter((id) => id.startsWith('claude-') && !this.#row(id) && !OFF.includes(familyOf(id)) && !this.#claude().some((r) => r.model === id)));
+        const wanted = new Set(used().map((use) => use.model).filter((id) => id.startsWith('claude-') && !this.#row(id) && !this.isOff(id) && !this.#claude().some((r) => r.model === id)));
         for (const id of wanted) this.#store({ id, source: 'used', state: 'unchecked' });
-        for (const { id, source } of this.#rowsOf('user', 'used').filter((r) => wanted.has(r.id) || (again && r.state !== 'ok'))) {
+        for (const { id, source } of this.#rowsOf('user', 'used').filter((r) => wanted.has(r.id) || (again && r.state !== 'ok' && !this.isOff(r.id)))) {
           const { exists, ...known } = await this.#check(id);
           if (exists === false) this.#deps.log.warn({ model: id }, 'this login does not have the model');
           this.#store({ id, source, state: exists === null ? 'unchecked' : exists ? 'ok' : 'missing', ...known });
@@ -227,7 +247,8 @@ export class ModelCatalog {
   async add(input: string): Promise<void> {
     const id = input.trim();
     if (!/^claude-[a-z0-9][a-z0-9.-]*$/.test(id)) throw new HttpError(400, 'invalid_model', 'A Claude model ID starts with "claude-", such as the ones on the pricing page of Anthropic.');
-    if (OFF.includes(familyOf(id))) throw new HttpError(400, 'model_unavailable', this.problem(id)!);
+    // The check itself is a request to the model.
+    if (this.isOff(id)) throw new HttpError(400, 'fable_off', this.problem(id)!);
     if (this.#row(id)?.state !== 'ok') {
       const { exists, reason, ...known } = await this.#check(id);
       if (exists === false) throw new HttpError(400, 'model_not_found', `This login has no model "${id}".`);
@@ -235,6 +256,22 @@ export class ModelCatalog {
       this.#store({ id, source: 'user', state: 'ok', ...known });
     } else this.#store({ ...this.#row(id)!, source: 'user' });
     this.#changed();
+  }
+
+  /** Only one that the user added, and not while an agent or a setting names it (decision 26). A session that runs on it keeps it. */
+  remove(id: string): void {
+    if (this.#row(id)?.source !== 'user') throw new HttpError(404, 'model_not_added', `"${id}" is not an ID that you added.`);
+    const by = (this.#sources?.used() ?? []).filter((use) => use.model === id).map((use) => ('agent' in use ? use.agent : use.setting));
+    if (by.length > 0) throw new HttpError(409, 'model_in_use', `"${id}" is in use by ${by.join(', ')}.`);
+    this.#deps.db.delete(modelsTable).where(eq(modelsTable.id, id)).run();
+    this.#rows = null;
+    this.#changed();
+  }
+
+  /** The switch for Fable was turned: what is offered has changed, and an ID that nobody could check may be checked now. */
+  fableChanged(): void {
+    this.#changed();
+    void this.checkUsed({ again: true });
   }
 
   async #read(): Promise<void> {
@@ -335,8 +372,6 @@ export class ModelCatalog {
 }
 
 const isFamily = (id: string) => (MODEL_FAMILIES as readonly string[]).includes(id);
-/** `fable` for the family and for every ID of it. */
-const familyOf = (id: string) => /^claude-([a-z]+)/.exec(id)?.[1] ?? id;
 const figures = (entry: ModelEntry | undefined): Pick<ModelDto, 'price' | 'context' | 'maxOutput'> => ({
   price: entry ? { input: entry.price.input, output: entry.price.output } : null,
   context: entry?.context ?? null,

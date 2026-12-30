@@ -14,6 +14,7 @@ const WINDOW: Record<PlanLimitWindow, string> = {
   seven_day: 'limit รายสัปดาห์ของ plan',
   seven_day_opus: 'limit รายสัปดาห์ของ Opus',
   seven_day_sonnet: 'limit รายสัปดาห์ของ Sonnet',
+  fable_share: 'ส่วนของ Fable ใน plan',
 };
 
 /** The plan is used up. The session goes on by itself after the reset, unless that is off or cannot work. */

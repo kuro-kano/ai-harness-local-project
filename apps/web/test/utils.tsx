@@ -5,7 +5,7 @@ import type { ReactElement } from 'react';
 import { RouterProvider, createMemoryRouter } from 'react-router';
 import { vi } from 'vitest';
 import { SETTINGS_DEFAULTS } from '@harness/shared';
-import type { HealthResponse, ModelsResponse, Settings, SettingsResponse, UsageSummary } from '@harness/shared';
+import type { HealthResponse, ModelDto, ModelsResponse, Settings, SettingsResponse, UsageSummary } from '@harness/shared';
 import { routes } from '@/App.tsx';
 import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
 
@@ -59,6 +59,12 @@ export function settingsResponse(values: Partial<Settings> = {}, meta: Partial<S
     },
   };
 }
+
+/** A model of the list, Claude's unless it says otherwise. */
+export const modelDto = (m: Partial<ModelDto> = {}): ModelDto => {
+  const id = m.id ?? 'sonnet';
+  return { id, model: id, label: id, provider: 'anthropic', source: 'claude', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], autoMode: true, checked: true, unavailable: null, price: { input: 2, output: 10 }, context: 1_000_000, maxOutput: 128_000, usedBy: { agents: [], settings: [] }, ...m };
+};
 
 /** A family and an older ID each, under the names that app gives them. */
 export function modelsResponse(labels: Record<string, string> = {}): ModelsResponse {
