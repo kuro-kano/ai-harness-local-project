@@ -7,7 +7,7 @@ import { ollamaModelId } from '@harness/shared';
 /** The seven agents of DESIGN.md "Agent เริ่มต้น". */
 export const DEFAULT_AGENTS_DIR = fileURLToPath(new URL('../../assets/agents/', import.meta.url));
 
-/** In local-helper's AGENT.md until a real model is known. It is in no models.yaml, so the agent shows a warning. */
+/** In local-helper's AGENT.md until a real model is known. It is in no list of models, so the agent shows a warning. */
 export const LOCAL_MODEL_PLACEHOLDER = ollamaModelId('choose-a-model');
 
 /**

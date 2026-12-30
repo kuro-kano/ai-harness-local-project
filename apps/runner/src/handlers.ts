@@ -3,6 +3,7 @@ import type { RunnerPeer } from './connection.ts';
 import { claudeAuthStatus } from './claude-cli.ts';
 import type { ExecFn } from './claude-cli.ts';
 import type { checkLimits } from './limits.ts';
+import type { checkModel, listModels } from './models.ts';
 import type { SessionService } from './sessions.ts';
 import type { SnapshotService } from './snapshots.ts';
 import { readToolResult } from './tool-results.ts';
@@ -15,6 +16,8 @@ export type HandlerDeps = {
   claudeExecutable: () => string;
   env: NodeJS.ProcessEnv;
   checkLimits: (request: Parameters<typeof checkLimits>[1]) => ReturnType<typeof checkLimits>;
+  listModels: () => ReturnType<typeof listModels>;
+  checkModel: (request: Parameters<typeof checkModel>[1]) => ReturnType<typeof checkModel>;
   sessions: Pick<SessionService, 'start' | 'send' | 'interrupt' | 'close' | 'setPermissionMode'>;
   snapshots: Pick<SnapshotService, 'take' | 'list' | 'compare' | 'restore'>;
 };
@@ -27,6 +30,8 @@ export function registerHandlers(peer: RunnerPeer, deps: HandlerDeps): void {
     claudeAuthStatus({ exec: deps.exec, executable: deps.claudeExecutable(), env: deps.env, oauthToken: deps.config.oauthToken }),
   );
   peer.handle('limits.check', (request) => deps.checkLimits(request));
+  peer.handle('models.list', async () => ({ models: await deps.listModels() }));
+  peer.handle('models.check', (request) => deps.checkModel(request));
   peer.handle('workspace.create', ({ name }) =>
     createWorkspace(deps.config.workspacesDir, name, { exec: deps.exec, env: deps.env }),
   );

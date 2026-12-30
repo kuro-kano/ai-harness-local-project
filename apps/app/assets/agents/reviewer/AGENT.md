@@ -2,7 +2,7 @@
 name: reviewer
 description: Reviews code or changes in the workspace and reports problems. Only reads. It edits no files and runs no tests, so its brief has to carry the test results.
 role: worker
-model: claude-sonnet-5-5
+model: sonnet
 effort: high
 system_prompt: custom
 tools: [Read, Glob, Grep, Bash]

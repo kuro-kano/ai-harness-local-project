@@ -43,6 +43,8 @@ async function setup(options: Parameters<typeof fakeApp>[0] & { exec?: ExecFn; i
         claudeExecutable: () => '/fake/claude',
         env: {},
         checkLimits: vi.fn(),
+        listModels: vi.fn(),
+        checkModel: vi.fn(),
         sessions: options.sessions ?? { start: vi.fn(), send: vi.fn(), interrupt: vi.fn(), close: vi.fn(), setPermissionMode: vi.fn() },
         snapshots: { take: vi.fn(), list: vi.fn(), compare: vi.fn(), restore: vi.fn() },
       }),

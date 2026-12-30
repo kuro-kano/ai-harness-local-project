@@ -53,7 +53,7 @@ describe('New task', () => {
     expect(within(effort).getByRole('button', { name: 'high' })).toHaveAttribute('aria-pressed', 'true');
     expect(effort).toHaveAccessibleDescription('เร็วและถูกกว่า เหมาะกับงานตรงไปตรงมา');
     expect(screen.getByRole('textbox', { name: /Budget/ })).toHaveValue('3.00');
-    expect(screen.getByText(/Planner ใช้ Opus 5.5/)).toBeInTheDocument();
+    expect(await screen.findByText(/Planner ใช้ Opus 5.5/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /ร่างแผน/ })).toBeDisabled();
 
     await user.click(within(effort).getByRole('button', { name: 'xhigh' }));
@@ -70,7 +70,7 @@ describe('New task', () => {
     const list = within(await screen.findByRole('region', { name: 'Agents ที่ Planner เลือกได้' }));
     expect(list.getAllByRole('listitem').map((li) => li.firstChild?.textContent)).toEqual(['coder', 'assistant', 'reviewer']);
     expect(list.getAllByRole('listitem')[0]).toHaveTextContent('About coder.');
-    expect(list.getAllByRole('listitem')[0]).toHaveTextContent('Sonnet 5.5');
+    await waitFor(() => expect(list.getAllByRole('listitem')[0]).toHaveTextContent('Sonnet 5.5'));
     expect(list.getByText(/อีก 1 agent มีคำเตือน/)).toBeInTheDocument();
     expect(list.getByRole('link', { name: 'จัดการ agents' })).toHaveAttribute('href', '/agents');
   });
@@ -185,7 +185,8 @@ describe('Agents', () => {
   it('lists every agent with its state', async () => {
     start('/agents');
     const list = within(await screen.findByRole('navigation', { name: 'รายการ agent' }));
-    expect(await list.findByRole('link', { name: /coder/ })).toHaveTextContent('ใช้ได้, both, Sonnet 5.5');
+    const coder = await list.findByRole('link', { name: /coder/ });
+    await waitFor(() => expect(coder).toHaveTextContent('ใช้ได้, both, Sonnet 5.5'));
     expect(list.getByRole('link', { name: /reviewer/ })).toHaveTextContent('มีข้อผิดพลาด');
     expect(screen.getByText(/มีผลกับ session ใหม่เท่านั้น/)).toBeInTheDocument();
   });

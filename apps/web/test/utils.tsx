@@ -5,7 +5,7 @@ import type { ReactElement } from 'react';
 import { RouterProvider, createMemoryRouter } from 'react-router';
 import { vi } from 'vitest';
 import { SETTINGS_DEFAULTS } from '@harness/shared';
-import type { HealthResponse, Settings, SettingsResponse, UsageSummary } from '@harness/shared';
+import type { HealthResponse, ModelsResponse, Settings, SettingsResponse, UsageSummary } from '@harness/shared';
 import { routes } from '@/App.tsx';
 import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
 
@@ -60,6 +60,16 @@ export function settingsResponse(values: Partial<Settings> = {}, meta: Partial<S
   };
 }
 
+/** A family and an older ID each, under the names that app gives them. */
+export function modelsResponse(labels: Record<string, string> = {}): ModelsResponse {
+  return {
+    models: [],
+    labels: { opus: 'Opus 5.5', sonnet: 'Sonnet 5.5', haiku: 'Haiku 5.5', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5', ...labels },
+    readAt: 1,
+    error: null,
+  };
+}
+
 export function healthResponse(
   claude: Partial<HealthResponse['claude']> = {},
   ollama: Partial<HealthResponse['ollama']> = {},
@@ -100,6 +110,7 @@ export function signedInApi(extra: Record<string, Route> = {}): FakeRequest[] {
     'GET /workspaces': { workspaces: [] },
     'GET /ollama/models': { models: [] },
     'GET /agents': { agents: [] },
+    'GET /models': modelsResponse(),
     ...extra,
   });
 }

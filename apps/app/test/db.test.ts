@@ -14,13 +14,14 @@ import { silentLogger, tempDir } from './helpers.ts';
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** Entries in drizzle/meta/_journal.json. */
-const MIGRATIONS = 9;
+const MIGRATIONS = 10;
 
 const TABLES = [
   'approvals',
   'events',
   'harness_calls',
   'mailbox',
+  'models',
   'permission_rules',
   'plan_limits',
   'planner_turns',
@@ -251,7 +252,7 @@ describe('database', () => {
     seedSettings(db);
     const models = new ModelsService(path.join(dir, 'config', 'models.yaml'));
     models.ensureSeeded();
-    const settings = new SettingsService(db, models, { models: async () => [] }, silentLogger());
+    const settings = new SettingsService(db, models, { problem: () => null }, { models: async () => [] }, silentLogger());
     expect(settings.getAll()).toEqual(SETTINGS_DEFAULTS);
     expect(settings.get('sessions.auto_compact_window')).toBe(200_000);
   });
@@ -262,7 +263,7 @@ describe('database', () => {
     sqlite.prepare("update settings set value_json = '\"lots\"' where key = 'workers.max_per_plan'").run();
     const models = new ModelsService(path.join(dir, 'config', 'models.yaml'));
     models.ensureSeeded();
-    const settings = new SettingsService(db, models, { models: async () => [] }, silentLogger());
+    const settings = new SettingsService(db, models, { problem: () => null }, { models: async () => [] }, silentLogger());
     expect(settings.get('workers.max_per_plan')).toBe(SETTINGS_DEFAULTS['workers.max_per_plan']);
   });
 });
@@ -274,16 +275,22 @@ describe('models.yaml', () => {
     expect(design).toContain(file.trimEnd());
   });
 
-  it('seeds config/models.yaml and lists the three Claude models', () => {
+  it('seeds config/models.yaml and lists the Claude models', () => {
     const { dir, cleanup } = tempDir();
     try {
       const models = new ModelsService(path.join(dir, 'models.yaml'));
       expect(models.ensureSeeded()).toBe(true);
       expect(models.ensureSeeded()).toBe(false);
       expect(models.byProvider('anthropic').map((m) => m.id)).toEqual([
+        'claude-opus-5-6',
+        'claude-sonnet-5-6',
+        'claude-fable-5-2',
         'claude-opus-5-5',
         'claude-sonnet-5-5',
         'claude-haiku-5-5',
+        'claude-opus-4-8',
+        'claude-opus-5',
+        'claude-fable-5-1',
       ]);
       expect(models.byProvider('ollama')).toEqual([]);
     } finally {
@@ -329,6 +336,67 @@ describe('models.yaml', () => {
       expect(models.has('ollama:qwen3-coder:30b', 'ollama')).toBe(true);
       const entry = models.byProvider('ollama')[0];
       expect(entry).toMatchObject({ context: 65536, price: { input: 0, output: 0 } });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.each([
+    ['two spaces in front of the dash', '  ', '\n'],
+    ['the dash at the start of the line, and Windows line ends', '', '\r\n'],
+  ])('adds the entries that the file has not, and changes nothing else: %s', (_what, indent, eol) => {
+    const { dir, cleanup } = tempDir();
+    try {
+      const file = path.join(dir, 'models.yaml');
+      const mine = [
+        '# my prices',
+        'models:',
+        `${indent}# the cheap one first`,
+        `${indent}- id: claude-haiku-5-5`,
+        `${indent}  provider: anthropic`,
+        `${indent}  label: "My Haiku"   # my own name`,
+        `${indent}  context: 1000`,
+        `${indent}  price: {input: 9, cache_write_5m: 9, cache_write_1h: 9, cache_read: 9, output: 9} # not the real one`,
+        '',
+        'web_search_per_1000: 12 # dollars',
+        '',
+      ];
+      writeFileSync(file, mine.join(eol));
+      const models = new ModelsService(file);
+      const added = models.addMissing(new Date(2026, 11, 30));
+      expect(added).toContain('claude-opus-5-6');
+      expect(added).not.toContain('claude-haiku-5-5');
+
+      const after = readFileSync(file, 'utf8');
+      // The bytes before and behind the new lines are the user's.
+      const at = after.indexOf(`${indent}# เพิ่มโดย app`);
+      const end = mine.slice(0, 8).join(eol) + eol;
+      expect(after.slice(0, at)).toBe(end);
+      expect(after.endsWith(mine.slice(8).join(eol))).toBe(true);
+      expect(after.match(/# เพิ่มโดย app เมื่อ 2026-12-30/g)).toHaveLength(added.length);
+      expect(after.split('\n').every((line, i, all) => i === all.length - 1 || line.endsWith('\r') === (eol === '\r\n'))).toBe(true);
+
+      const seed = new ModelsService(DEFAULT_MODELS_FILE).load();
+      const { models: list, web_search_per_1000 } = models.load();
+      expect(web_search_per_1000).toBe(12);
+      expect(list[0]).toMatchObject({ id: 'claude-haiku-5-5', label: 'My Haiku', price: { input: 9 } });
+      expect(list.slice(1)).toEqual(seed.models.filter((m) => m.id !== 'claude-haiku-5-5'));
+      // The next start has nothing to add.
+      expect(models.addMissing(new Date())).toEqual([]);
+      expect(readFileSync(file, 'utf8')).toBe(after);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('leaves a list alone that it cannot add lines to', () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      const file = path.join(dir, 'models.yaml');
+      const text = 'models: [{ id: "ollama:x", provider: ollama, context: 1, price: { input: 0, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0, output: 0 } }]\nweb_search_per_1000: 10\n';
+      writeFileSync(file, text);
+      expect(() => new ModelsService(file).addMissing(new Date())).toThrow('one entry per line');
+      expect(readFileSync(file, 'utf8')).toBe(text);
     } finally {
       cleanup();
     }

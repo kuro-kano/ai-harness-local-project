@@ -1,10 +1,11 @@
 import { eq } from 'drizzle-orm';
-import { OLLAMA_PREFIX, SETTINGS_DEFAULTS, SETTING_KEYS, SettingsPatch, SettingsSchema } from '@harness/shared';
+import { OLLAMA_PREFIX, SETTINGS_DEFAULTS, SETTING_KEYS, SettingsPatch, SettingsSchema, providerOf } from '@harness/shared';
 import type { SettingKey, Settings } from '@harness/shared';
 import type { Logger } from 'pino';
 import type { Db } from '../db/client.ts';
 import { settings as settingsTable } from '../db/schema.ts';
 import { HttpError } from '../http-error.ts';
+import type { ModelCatalog } from './model-catalog.ts';
 import type { ModelsService } from './models.ts';
 import type { OllamaClient } from './ollama.ts';
 
@@ -13,12 +14,14 @@ const OLLAMA_KEYS = ['ollama.job_model', 'ollama.worker_model'] as const;
 export class SettingsService {
   readonly #db: Db;
   readonly #models: ModelsService;
+  readonly #catalog: Pick<ModelCatalog, 'problem'>;
   readonly #ollama: Pick<OllamaClient, 'models'>;
   readonly #log: Logger;
 
-  constructor(db: Db, models: ModelsService, ollama: Pick<OllamaClient, 'models'>, log: Logger) {
+  constructor(db: Db, models: ModelsService, catalog: Pick<ModelCatalog, 'problem'>, ollama: Pick<OllamaClient, 'models'>, log: Logger) {
     this.#db = db;
     this.#models = models;
+    this.#catalog = catalog;
     this.#ollama = ollama;
     this.#log = log;
   }
@@ -89,8 +92,11 @@ export class SettingsService {
 
   #checkModels(patch: SettingsPatch): void {
     const plannerModel = patch['planner.model'];
-    if (plannerModel !== undefined && !this.#models.has(plannerModel, 'anthropic')) {
-      throw new HttpError(400, 'invalid_settings', `planner.model: ${plannerModel} is not a Claude model in models.yaml`);
+    // The value that is stored already may stay, whatever the list says.
+    if (plannerModel !== undefined && plannerModel !== this.get('planner.model')) {
+      // The Planner needs structured output, which only Claude models have.
+      const problem = providerOf(plannerModel) === 'ollama' ? `${plannerModel} is not a Claude model.` : this.#catalog.problem(plannerModel);
+      if (problem) throw new HttpError(400, 'invalid_settings', `planner.model: ${problem}`);
     }
     for (const key of OLLAMA_KEYS) {
       const id = patch[key];

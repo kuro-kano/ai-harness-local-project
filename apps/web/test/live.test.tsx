@@ -6,7 +6,7 @@ import { UNSENT_AFTER_MS } from '@/components/transcript.tsx';
 import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
 import { useUi } from '@/stores/ui.ts';
 import { assistant, calls as answered, created, event, session, taskDetail, textBlock, thinkingBlock, toolBlock, toolResult, updated } from './events.ts';
-import { errorResponse, renderApp, signedInApi, stopTheClock, untilItTakesClicks } from './utils.tsx';
+import { errorResponse, modelsResponse, renderApp, signedInApi, stopTheClock, untilItTakesClicks } from './utils.tsx';
 
 /** WS /ws, played by the test. */
 class FakeSocket {
@@ -562,6 +562,18 @@ describe('the rail', () => {
     await screen.findByRole('navigation', { name: 'งาน' });
     await says('ยังไม่เริ่ม D, E', 'hold');
   });
+});
+
+it('a new list of models names the version of a session at once', async () => {
+  let name = 'Sonnet 5.5';
+  await openTask([], { 'GET /models': () => modelsResponse({ [session().model]: name }) });
+  const strip = await screen.findByRole('group', { name: /สถานะของ main/ });
+  await waitFor(() => expect(strip).toHaveTextContent('Sonnet 5.5'));
+  name = 'Sonnet 9';
+  FakeSocket.last.connect();
+  await waitFor(() => expect(strip).toHaveTextContent('Sonnet'));
+  FakeSocket.last.send({ type: 'models.updated' });
+  await waitFor(() => expect(strip).toHaveTextContent('Sonnet 9'));
 });
 
 describe('a call that the harness refused', () => {

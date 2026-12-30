@@ -31,6 +31,7 @@ describe('POST /api/usage/refresh', () => {
   it('makes one request on Haiku and returns the new limits with their time', async () => {
     const limitsCheck = vi.fn(() => [answer, limitEvent('allowed', 0.4), success]);
     await connectRunner(h, { limitsCheck });
+    await h.ctx.catalog.refresh();
     h.ctx.health.reportSession('subscription', 'an old refusal');
     const { status, body } = await refresh();
     expect(status).toBe(200);

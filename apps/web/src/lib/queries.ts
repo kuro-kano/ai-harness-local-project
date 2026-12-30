@@ -1,4 +1,5 @@
 import { QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo } from 'react';
 import { z } from 'zod';
 import {
   AgentDetail,
@@ -8,6 +9,7 @@ import {
   CreateWorkspaceResponse,
   HealthResponse,
   MeResponse,
+  ModelsResponse,
   OllamaModelsResponse,
   RestoreResponse,
   SettingsResponse,
@@ -22,6 +24,8 @@ import {
 } from '@harness/shared';
 import type { ApprovalDecision, CreateTaskRequest, PlanAnswers, SettingsPatch } from '@harness/shared';
 import { ApiRequestError, api } from './api.ts';
+import { modelLabelFrom } from './format.ts';
+import type { ModelLabel } from './format.ts';
 import type { PlanEdits } from './plan-edits.ts';
 
 export const queryKeys = {
@@ -40,6 +44,7 @@ export const queryKeys = {
   agents: ['agents'] as const,
   agent: (name: string) => ['agent', name] as const,
   ollamaModels: ['ollama-models'] as const,
+  models: ['models'] as const,
 };
 
 export function createQueryClient(): QueryClient {
@@ -270,3 +275,11 @@ export const useOllamaModels = (enabled = true) =>
     enabled,
     retry: false,
   });
+
+export const useModels = () => useQuery({ queryKey: queryKeys.models, queryFn: () => api('/models', { schema: ModelsResponse }), staleTime: 60_000 });
+
+/** The name of a model on the page. Its ID until the list is here. */
+export function useModelLabel(): ModelLabel {
+  const labels = useModels().data?.labels;
+  return useMemo(() => modelLabelFrom(labels), [labels]);
+}

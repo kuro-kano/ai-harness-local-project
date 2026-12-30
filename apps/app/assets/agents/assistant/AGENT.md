@@ -2,7 +2,7 @@
 name: assistant
 description: Answers questions about the workspace and the web. Reads files and searches, but does not change anything.
 role: main
-model: claude-sonnet-5-5
+model: sonnet
 effort: medium
 system_prompt: custom
 tools: [Read, Glob, Grep, WebSearch, WebFetch, AskUserQuestion]

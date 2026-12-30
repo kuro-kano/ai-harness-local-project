@@ -2,7 +2,7 @@
 name: researcher
 description: Researches a topic on the web and reports findings with sources.
 role: worker
-model: claude-sonnet-5-5
+model: sonnet
 effort: medium
 system_prompt: custom
 tools: [WebSearch, WebFetch, Read, Write, Glob, Grep]

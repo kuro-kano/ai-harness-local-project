@@ -11,8 +11,8 @@ import { NativeSelect } from '@/components/ui/native-select.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
 import { Textarea } from '@/components/ui/textarea.tsx';
 import { errorText } from '@/lib/error-text.ts';
-import { modelLabel, parseUsd } from '@/lib/format.ts';
-import { useAgents, useCreateTask, useSettings, useWorkspaces } from '@/lib/queries.ts';
+import { parseUsd } from '@/lib/format.ts';
+import { useAgents, useCreateTask, useModelLabel, useSettings, useWorkspaces } from '@/lib/queries.ts';
 import { cn } from '@/lib/utils.ts';
 
 const DEFAULT_AGENT = 'assistant';
@@ -71,6 +71,7 @@ export function NewTaskPage() {
 }
 
 function NewTaskForm({ agents, workspaces, settings }: { agents: AgentDto[]; workspaces: WorkspaceDto[]; settings: Settings }) {
+  const modelLabel = useModelLabel();
   const id = useId();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -218,6 +219,7 @@ function NewTaskForm({ agents, workspaces, settings }: { agents: AgentDto[]; wor
 
 /** The agents beside the form: what the Planner chooses from. */
 function PlannerAgents({ agents }: { agents: AgentDto[] }) {
+  const modelLabel = useModelLabel();
   const id = useId();
   const listed = plannerAgents(agents);
   const warned = agents.filter((a) => a.state === 'warning').length;

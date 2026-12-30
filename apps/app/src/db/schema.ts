@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
-import type { HarnessCallResult, Plan, PlannerError, SessionConfigSnapshot, WrittenFile } from '@harness/shared';
+import type { Effort, HarnessCallResult, Plan, PlannerError, SessionConfigSnapshot, WrittenFile } from '@harness/shared';
 
 /**
  * Every table in DESIGN.md "Data model & interfaces". Times are epoch milliseconds.
@@ -17,6 +17,27 @@ export const workspaces = sqliteTable('workspaces', {
   summary: text('summary'),
   treeHash: text('tree_hash'),
   updatedAt: integer('updated_at').notNull().default(now),
+});
+
+/**
+ * The Claude models that sessions can use (DESIGN.md "เลือก model ได้อิสระ", decision 2): what Claude Code
+ * answered last (`claude`), IDs that the user added (`user`), and IDs that an agent or a setting names and the
+ * answer does not (`used`). Ollama models and prices are not in here: they come from Ollama and models.yaml.
+ */
+export const models = sqliteTable('models', {
+  /** A family (`opus`) for `claude`, else a full ID. */
+  id: text('id').primaryKey(),
+  source: text('source', { enum: ['claude', 'user', 'used'] }).notNull(),
+  /** The full ID. */
+  model: text('model').notNull(),
+  /** Null while unknown. */
+  effortsJson: text('efforts_json', { mode: 'json' }).$type<Effort[]>(),
+  autoMode: integer('auto_mode', { mode: 'boolean' }),
+  /** Whether the login has it. `claude` rows are always `ok`. */
+  state: text('state', { enum: ['ok', 'unchecked', 'missing'] }).notNull(),
+  /** In Claude Code's order. */
+  position: integer('position').notNull().default(0),
+  checkedAt: integer('checked_at'),
 });
 
 export const tasks = sqliteTable(

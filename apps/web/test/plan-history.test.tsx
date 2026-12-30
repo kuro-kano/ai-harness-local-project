@@ -2,11 +2,11 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Plan, PlanQuestion, PlanVersionDto, PlanWorker, SavePlanEditsRequest } from '@harness/shared';
 import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
-import { formatTime } from '@/lib/format.ts';
-import { mostlyCached, planChanges, questionText, textDiff, versionText } from '@/lib/plan-history.ts';
+import { formatTime, modelLabelFrom } from '@/lib/format.ts';
+import { mostlyCached, planChanges as changesWith, questionText, textDiff, versionText } from '@/lib/plan-history.ts';
 import { taskDetail } from './events.ts';
 import { composer, openTask, plannerNode, planning, setUpPlanning, version } from './planning.ts';
-import { stopTheClock, untilItTakesClicks } from './utils.tsx';
+import { modelsResponse, stopTheClock, untilItTakesClicks } from './utils.tsx';
 
 /** The list of versions in the Planner's ⋯, and an older version next to the current one (DESIGN.md "ประวัติแผน"). */
 
@@ -37,6 +37,8 @@ const question = (overrides: Partial<PlanQuestion> = {}): PlanQuestion => ({
   ...overrides,
 });
 const numbered = (count: number, changed: Record<number, string> = {}) => Array.from({ length: count }, (_, i) => changed[i + 1] ?? `line ${i + 1}`).join('\n');
+
+const planChanges = (before: Plan, after: Plan) => changesWith(before, after, modelLabelFrom(modelsResponse().labels));
 
 describe('what a version says', () => {
   it('is about the first sentence of its summary, or its title without one', () => {

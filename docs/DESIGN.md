@@ -8,7 +8,7 @@ Harness คือ web app ส่วนตัวที่รันใน Docker �
 
 หลักการออกแบบ 6 ข้อ:
 
-1. **Plan-first**: task ใหม่ทุกครั้งผ่าน Planner (Claude Opus 5.5, effort `xhigh`) ได้ Plan card ให้กด Confirm หรือพิมพ์แก้ก่อนรัน
+1. **Plan-first**: task ใหม่ทุกครั้งผ่าน Planner (Claude Opus, effort `xhigh`) ได้ Plan card ให้กด Confirm หรือพิมพ์แก้ก่อนรัน
 2. **Session isolation**: งานย่อยคือ session ใหม่ (Orchestrator / Worker) แม่ส่ง *brief* ลง ลูกส่ง *report* ขึ้น ไม่มี transcript ข้าม session และไม่มี subagent ใน session เดียวกัน
 3. **Agent as files**: agent แต่ละตัวคือ `agents/<name>/AGENT.md`
 4. **One gateway for every token**: request ทุกตัวไป Claude และ Ollama ผ่าน Model Gateway ใน `app` ซึ่งนับ token, คิดเงิน, ตัด budget และเป็นที่เดียวที่ถือ API key
@@ -26,7 +26,7 @@ Harness คือ web app ส่วนตัวที่รันใน Docker �
 | Web app local ติดตั้งด้วย Docker บน Windows | `app` + `runner` ใน Docker Desktop (WSL2) |
 | Claude ผ่าน API key + local AI บน Ollama | Model Gateway ส่งต่อตาม model ของ session |
 | Agent หลายตัว แต่ละตัวมี Agent.md กำหนดงาน วิธีทำ และ output | `agents/<name>/AGENT.md` |
-| ทุก session ใหม่ใช้ Opus 5.5 Extra/High สร้าง prompt และเสนอการจัดการ | Planner (`xhigh`, เปลี่ยนเป็น `high` ได้) |
+| ทุก session ใหม่ใช้ Opus Extra/High สร้าง prompt และเสนอการจัดการ | Planner (`xhigh`, เปลี่ยนเป็น `high` ได้) |
 | ส่งกลับมาให้ยืนยันหรือแก้ แบบ question card | Plan card (Confirm / Edit / Cancel + คำถามแบบปุ่ม) |
 | แก้ด้วยการพิมพ์ เป็น chat ที่คุยแค่เรื่อง prompt | Planner conversation (revise loop) |
 | ไม่ spawn ลูกใน session เดียวกัน แต่เปิด session ใหม่ แม่ส่ง prompt ลูกส่งงานกลับ | Orchestrator / Worker + Mailbox + harness tools และปิด tool `Agent` |
@@ -83,7 +83,7 @@ Claude มี 2 โหมด auth เลือกได้ใน Settings: **sub
 name: researcher
 description: Researches a topic on the web and reports findings with sources.
 role: worker                 # main | worker | both
-model: claude-sonnet-5-5     # หรือ ollama:<model>
+model: sonnet                # ตระกูล (opus, sonnet, haiku), ID เต็ม หรือ ollama:<model>
 effort: medium               # low | medium | high | xhigh | max (ไม่ใช้กับ Ollama)
 system_prompt: custom        # custom | claude_code
 tools: [WebSearch, WebFetch, Read, Write, Glob, Grep]   # หรือ claude_code = รายการ built-in ที่ตรวจแล้ว
@@ -122,12 +122,12 @@ Agent เริ่มต้น:
 
 | Agent | Role | Model | Effort | Tools | Mode | Budget | Max turns |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `orchestrator` | main | Opus 5.5 | high | Read, Glob, Grep, AskUserQuestion | default | $5.00 | 40 |
-| `assistant` | main | Sonnet 5.5 | medium | Read, Glob, Grep, WebSearch, WebFetch, AskUserQuestion | default | $5.00 | 30 |
-| `coder` | both | Sonnet 5.5 | high | `claude_code` ยกเว้น WebSearch, WebFetch และเพิ่ม `TaskCreate`, `TaskUpdate`, `TaskList` (AGENT.md เขียนเป็นรายชื่อครบ) | acceptEdits (Bash อื่นขึ้น Approval ยกเว้นคำสั่งอ่านอย่างเดียวและคำสั่งจัดการไฟล์ใน workspace ดูความต่างของ SDK ข้อ 34) | $5.00 | 80 |
-| `researcher` | worker | Sonnet 5.5 | medium | WebSearch, WebFetch, Read, Write, Glob, Grep | dontAsk + allow `WebSearch`, `WebFetch`, `Edit(./**)` | $5.00 | 40 |
-| `reviewer` | worker | Sonnet 5.5 | high | Read, Glob, Grep, Bash | dontAsk ไม่มี rule ใน `allow` (`git diff` และคำสั่งอ่านอย่างเดียวรันได้โดยไม่มีการ์ด ส่วน `npm test` และ `git diff --output` ถูกปฏิเสธ) | $5.00 | 40 |
-| `writer` | both | Sonnet 5.5 | medium | Read, Write, Edit, Glob, Grep | acceptEdits | $5.00 | 40 |
+| `orchestrator` | main | `opus` | high | Read, Glob, Grep, AskUserQuestion | default | $5.00 | 40 |
+| `assistant` | main | `sonnet` | medium | Read, Glob, Grep, WebSearch, WebFetch, AskUserQuestion | default | $5.00 | 30 |
+| `coder` | both | `sonnet` | high | `claude_code` ยกเว้น WebSearch, WebFetch และเพิ่ม `TaskCreate`, `TaskUpdate`, `TaskList` (AGENT.md เขียนเป็นรายชื่อครบ) | acceptEdits (Bash อื่นขึ้น Approval ยกเว้นคำสั่งอ่านอย่างเดียวและคำสั่งจัดการไฟล์ใน workspace ดูความต่างของ SDK ข้อ 34) | $5.00 | 80 |
+| `researcher` | worker | `sonnet` | medium | WebSearch, WebFetch, Read, Write, Glob, Grep | dontAsk + allow `WebSearch`, `WebFetch`, `Edit(./**)` | $5.00 | 40 |
+| `reviewer` | worker | `sonnet` | high | Read, Glob, Grep, Bash | dontAsk ไม่มี rule ใน `allow` (`git diff` และคำสั่งอ่านอย่างเดียวรันได้โดยไม่มีการ์ด ส่วน `npm test` และ `git diff --output` ถูกปฏิเสธ) | $5.00 | 40 |
+| `writer` | both | `sonnet` | medium | Read, Write, Edit, Glob, Grep | acceptEdits | $5.00 | 40 |
 | `local-helper` | worker | `ollama:<model>` | – | Read, Write, Glob, Grep | dontAsk + allow `Edit(./**)` | $5.00 | 15 |
 
 **ขอบเขตไฟล์**: AGENT.md ที่มี `Read`, `Write`, `Edit`, `NotebookEdit`, `Glob` หรือ `Grep` เปล่าๆ ใน `allow` ไม่ผ่าน validate เพราะ rule ที่ไม่มี path อนุญาตทุกไฟล์ที่ runner เข้าถึงได้ รวม workspace อื่นและ transcript ของ session อื่น โดยที่ app ไม่ถูกถามเลย path ที่เริ่มจาก root (`//**`, `//*`) หรืออยู่ใน `//sessions` ก็ไม่ผ่าน เพราะให้ผลเหมือนกัน contract test วัดกับ CLI จริงใน `dontAsk` แล้วว่า rule เหล่านี้เปิดไฟล์ของ session อื่นได้จริง ใช้ `Edit(./**)` ซึ่งครอบ `Write` ด้วย ส่วน `Write(./**)` ไม่มีผล และการอ่านใน workspace ไม่ต้องมี rule กฎนี้ใช้กับ `allow` เท่านั้น `deny` ใส่ชื่อเปล่าได้
@@ -205,7 +205,7 @@ type Plan = {
 
 **`assumed`**: label ของตัวเลือกที่แผนใช้อยู่แล้วถ้า user ไม่ตอบ ตรวจแบบอ่อน: ถ้าไม่ตรงกับ label ใดของคำถามนั้นทุกตัวอักษร การ์ดไม่แสดงบรรทัด "ถ้าไม่ตอบ แผนนี้ใช้ …" ของคำถามนั้น และ app เขียน warning ลง log ไม่นับเป็น error ของการตรวจ จึงไม่ส่งกลับให้ Planner และไม่กัน Confirm field นี้ต้องมีใน schema เพราะ structured outputs ต้องการทุก field
 
-Harness ตรวจซ้ำหลังได้แผนด้วย Zod (`Plan`) แล้ว `validatePlan()` เทียบกับ agent ที่มีอยู่ตอนนั้น, model ใน `models.yaml`, จำนวน worker สูงสุด (`workers.max_per_plan`) และ cap ของ task: agent มีจริงและ role ตรง, model อยู่ใน `models.yaml`, key ไม่ซ้ำ, `depends_on` ชี้ key ที่มีและไม่วน, จำนวน worker ≤ ค่าสูงสุด, budget รวม ≤ cap ของ task
+Harness ตรวจซ้ำหลังได้แผนด้วย Zod (`Plan`) แล้ว `validatePlan()` เทียบกับ agent ที่มีอยู่ตอนนั้น, model ในรายการ model (`ModelCatalog.ids()`), จำนวน worker สูงสุด (`workers.max_per_plan`) และ cap ของ task: agent มีจริงและ role ตรง, model อยู่ในรายการ, key ไม่ซ้ำ, `depends_on` ชี้ key ที่มีและไม่วน, จำนวน worker ≤ ค่าสูงสุด, budget รวม ≤ cap ของ task
 
 - ไม่ผ่าน: ส่ง error กลับให้ Planner แก้ 1 ครั้ง ครั้งที่สองไม่ผ่านเก็บแผนพร้อมคำเตือนให้ user แก้เอง ถ้าคำตอบครั้งที่สอง parse ไม่ได้ ร่างนั้นล้มด้วย error `no_plan`
 - result ที่ไม่มี `structured_output` (model ไม่เรียก tool แม้ CLI เตือนแล้ว หรือแผนไม่ผ่าน schema จนครบ `maxTurns`) นับเหมือนคำตอบที่ parse ไม่ได้
@@ -233,9 +233,9 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 
 1. **New task**: พิมพ์งาน เลือก workspace ตั้ง budget ของงาน แล้วเลือก Planner effort (xhigh หรือ high) หรือเปิดสวิตช์ "ข้าม Planner" แล้วเลือก agent (ค่าเริ่มต้นของสวิตช์มาจาก `planner.skip_by_default`) แนบไฟล์ได้ (ไฟล์ไปอยู่ที่ `workspaces/<ws>/.harness/uploads/` ยังไม่มี phase ไหนทำ)
 2. **Plan**: task เป็น `planning` app เขียนแถวแรกของ `planner_turns` แล้วให้ runner เปิด session ของ Planner (ดู "Planner") ด้วย model และ effort ที่ task เก็บไว้, `outputFormat` = Plan schema และไม่มี built-in tools ใช้ auth เดียวกับ session อื่น จึงนับเข้า limit ของ plan ในโหมด subscription
-3. **Input ของ Planner** (`buildPlannerInput()`): ข้อมูลเดิมได้ข้อความแรกเดิมทุก byte ไม่มีเวลา ค่าสุ่ม หรือ id ใดๆ (รวม id ของ task) เพื่อให้ cache: system prompt → agent catalog (agent ที่ session เริ่มได้ตามกติกาเดียวกับ session คือ `AgentsService.ready()` เรียงตามชื่อ: name, description, role, model, effort และ tools ที่ session ได้จริง) → models (ตามลำดับใน `models.yaml`) → limits (budget ของ task, session พร้อมกัน, writer 1 ตัวต่อ workspace และจำนวน worker สูงสุดต่อแผน) → file tree ของ workspace (ไม่เกิน 300 path เลือกที่ตื้นที่สุดก่อนแล้วเรียงตามรหัสตัวอักษร ถ้าเกินเขียน "…and N more" และจำนวนไฟล์ของแต่ละโฟลเดอร์ชั้นบนสุด จนกว่า P4 จะมี summary) → task
+3. **Input ของ Planner** (`buildPlannerInput()`): ข้อมูลเดิมได้ข้อความแรกเดิมทุก byte ไม่มีเวลา ค่าสุ่ม หรือ id ใดๆ (รวม id ของ task) เพื่อให้ cache: system prompt → agent catalog (agent ที่ session เริ่มได้ตามกติกาเดียวกับ session คือ `AgentsService.ready()` เรียงตามชื่อ: name, description, role, model, effort และ tools ที่ session ได้จริง) → models (ตระกูล opus, sonnet, haiku พร้อม version และราคา แล้ว model ของ Ollama ใน `models.yaml` ไม่มี ID ของ Claude แต่ model ของ agent เองใช้กับ agent นั้นได้) → limits (budget ของ task, session พร้อมกัน, writer 1 ตัวต่อ workspace และจำนวน worker สูงสุดต่อแผน) → file tree ของ workspace (ไม่เกิน 300 path เลือกที่ตื้นที่สุดก่อนแล้วเรียงตามรหัสตัวอักษร ถ้าเกินเขียน "…and N more" และจำนวนไฟล์ของแต่ละโฟลเดอร์ชั้นบนสุด จนกว่า P4 จะมี summary) → task
    - file tree และคำขออยู่ใน data block ที่มีป้ายชัด `<workspace_files>` และ `<task_request>` ซึ่ง system prompt บอกให้ถือเป็นเนื้อหา ไม่ใช่คำสั่งถึง Planner (ตัดสินใจ 2026-12-11) tag ของ data block ที่อยู่ในเนื้อหาถูก escape (`<` เป็น `&lt;`) จึงปิด block ก่อนเวลาไม่ได้ และ control character ใน path เขียนเป็น `\uXXXX` เพื่อให้หนึ่ง path เป็นหนึ่งบรรทัด
-   - ทุกอย่างก่อน task เรียงแบบตายตัว: agent ตามชื่อ, model ตาม `models.yaml`, path ตามรหัสตัวอักษร (UTF-16) ไม่ใช่ตาม locale และตัวเลขเขียนโดยไม่ใช้ locale
+   - ทุกอย่างก่อน task เรียงแบบตายตัว: agent ตามชื่อ, model ตามลำดับของรายการ, path ตามรหัสตัวอักษร (UTF-16) ไม่ใช่ตาม locale และตัวเลขเขียนโดยไม่ใช้ locale
 4. **Plan card**: ระหว่างรอขึ้น "กำลังร่างแผน… mm:ss" กับปุ่ม Stop ได้แผนแล้วแสดงสรุปไทย, prompt, ตาราง session และคำถาม (ดู "Plan card") ชื่องานเป็นบรรทัดแรกของคำขอ ตัดที่ 80 ตัวอักษร (นับเป็น code point แต่ไม่แยกสระหรือวรรณยุกต์ออกจากตัวอักษรของมัน จึงอาจสั้นกว่า 80 เล็กน้อย) จนกว่าแผนแรกจะมา แล้วตาม `title` ของแผนล่าสุดระหว่างวางแผน ตอน Confirm ชื่องานมาจากแผนที่อนุมัติ รวม title ที่แก้ในการ์ด
 5. **ปรับเล็ก**: แก้ชื่องาน, prompt/brief inline, เปลี่ยน model/effort/budget, สลับ auto/manual ทำได้ในการ์ดเลยโดยไม่เรียก Planner การแก้เก็บที่ app ใน `plans.edited_json` ระหว่างแก้ แล้ว Confirm หรือ revise อ่านจากที่เก็บ (ดู "Plan card")
 6. **Revise**: กด แก้แผน แล้วพิมพ์ หรือเลือกคำตอบแล้วกด ส่งคำตอบให้ Planner ข้อความจะต่อท้าย planner conversation (resume session เดิม prefix เดิม cache hit) ได้ version ใหม่ อันเก่าเป็น superseded
@@ -255,7 +255,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 
 **Config**:
 
-- `model`: `tasks.planner_model` ซึ่ง copy จาก `planner.model` ตอนสร้าง task ทุก revise จึงใช้ model และ cache เดียวกัน · `effort`: `tasks.planner_effort`
+- `model`: `tasks.planner_model` ซึ่งเป็น ID เต็มที่แปลงจาก `planner.model` ตอนสร้าง task ทุก revise จึงใช้ model และ cache เดียวกัน · `effort`: `tasks.planner_effort`
 - `systemPrompt`: เนื้อหาของ `planner.md` (ดู "Planner system prompt")
 - `tools: []`, `permissionMode: "dontAsk"` และ `allowedTools: []`: tool `StructuredOutput` ไม่ผ่าน `canUseTool` และไม่ต้องมี rule (วัดแล้วทั้ง `dontAsk` และ `default`) ส่วน tool อื่นถ้าโผล่มาถูกปฏิเสธโดยไม่ถาม
 - `maxTurns: 3` (ร่างปกติใช้ call เดียว 3 พอให้ model แก้คำตอบที่ไม่ผ่าน schema และตอบข้อความเตือนได้), `mcpServers: {}`, `settingSources: []` และ `title` (runner ตั้งให้อยู่แล้ว)
@@ -392,7 +392,7 @@ Task หนึ่งชิ้นมี 3 ช่วง: วางแผน, ร�
 7. **กันกดซ้ำ 500 ms** (ดู "คลิกที่นับเป็นสอง") ครอบการ์ดนี้ทั้งสองทาง: คลิกบนการ์ดใบหนึ่งไม่ไปโดนการ์ดใบถัดไปที่มาแทนที่ ไม่ว่าใบไหนเป็นการ์ดนี้ focus ไม่ย้ายไปที่ปุ่มของมันเอง
 8. **คำตอบของ user ถึง main ด้วยเสียงของ app** ไม่มี `isSynthetic` ตามที่ตัดสินไว้ (ดู "report ไม่ใช่คำพูดของ user") การปฏิเสธมีเหตุผลของ user ถ้าให้ไว้ และบอก main ว่าอย่าของานเดิมอีกจนกว่า user จะขอ worker ที่อนุมัติไม่เปลี่ยน system prompt ของ main แม้ตอน resume prefix ของ cache จึงอยู่ต่อ transcript ของ main แสดงคำตอบเป็นบรรทัดเดียวภาษาไทยแบบข้อความอื่นของ app ไม่ใช่ข้อความภาษาอังกฤษที่ main ได้ คำตอบของการ์ด worker "รอฉันกด" ใช้คำของปุ่ม (ตัดสินใจ 2026-12-28 ตามที่ user ขอ ทำใน P3 step 8): "คุณกดเริ่ม K agent แล้ว" และ "คุณไม่ให้เริ่ม K agent: เหตุผล" ตามด้วย worker ที่ถูกพักเหมือนเดิม การ์ดของ worker นอกแผนยังเป็น "คุณอนุมัติ" และ "คุณไม่อนุมัติ" ผลของการ์ด (`PlanDeltaResult`) จึงมี `planned` คำตอบที่เก็บไว้ก่อนหน้านั้นไม่มี และใช้คำเดิม
 9. **การ์ดกับผลของงาน** (จาก step 6a): การ์ดเป็น approval ที่รออยู่ของ task (ตาราง `approvals`) `approvals.pendingForTask` จึงนับมัน และ task ไม่หยุดนิ่ง: ไม่มีอะไรเป็นผลระหว่างที่รอ การสร้าง การตอบ และการถอนการ์ดเรียก `Rounds.check` (`decide()` เรียกอยู่แล้วสำหรับการ์ดที่ตอบ) คำตอบของ user ไม่มี `beginsRound` และไม่เริ่มรอบ **รอบที่การ์ดถูกถอนไม่มีผล** (ตัดสินใจ 2026-12-28) จนกว่าจะมีอะไรใหม่ถึง main ในรอบนั้น เพราะข้อความสุดท้ายของ main มักเป็น "รอคุณอนุมัติ w3" เหมือนรอบที่ถูกหยุดใน step 6a `Rounds.check` ยังรันได้แต่ไม่เจอผล และผลที่รอบก่อนหน้ามีแล้วยังอยู่ worker มี `key` ใน `SessionDto` เพราะแถวของ report, แถวพับ และแถวของผลหา worker ด้วย key ในบรรดา session ของ task บรรทัดของ protocol ของ main ที่ step นี้แก้อยู่ข้างสองบรรทัดท้ายของ step 6a ซึ่งอยู่ตามเดิม
-10. **ที่ว่างให้ step 8a และ 8b**: ใน step นี้การ์ดแค่แสดง model และ effort step 8a ใส่ picker ตรงนั้น ชื่อของ model แสดงผ่าน function เดียวที่อ่านรายการจาก `models.yaml` และใช้ ID ดิบเมื่อไม่มีในรายการ (`ModelsService.label` ใช้ ID ดิบด้วยเมื่ออ่านไฟล์ไม่ได้ app เขียนชื่อนี้ลงในการ์ดตอนสร้าง) และไม่มี model ID ใหม่ในโค้ด (วันนี้อยู่ใน `settings.ts`, `limit-refresh.ts`, `MODEL_LABELS` ใน `format.ts` ของ web, `agents.tsx`, template ของ agent และ `planner.md`) ตารางหรือ column ใหม่ทุกอันที่ชี้ไปที่ `tasks`, `sessions` หรือ `workspaces` มี `ON DELETE` ที่เขียนไว้ชัด และไม่เก็บอะไรใหม่บนดิสก์นอก `snapshots/<workspace>` และ `planner-<task id>`
+10. **ที่ว่างให้ step 8a และ 8b**: ใน step นี้การ์ดแค่แสดง model และ effort step 8a ใส่ picker ตรงนั้น ชื่อของ model แสดงผ่าน function เดียว (`ModelCatalog.label` ตระกูลได้ชื่อของ version ที่อยู่ข้างหลัง) ซึ่งอ่าน label จาก `models.yaml` และใช้ ID ดิบเมื่อไม่มีในไฟล์หรืออ่านไฟล์ไม่ได้ app เขียนชื่อนี้ลงในการ์ดตอนสร้าง หน้าเว็บได้ชื่อจาก `GET /api/models` และไม่มี model ID ในโค้ดหรือใน prompt (มี test ตรวจ) ตารางหรือ column ใหม่ทุกอันที่ชี้ไปที่ `tasks`, `sessions` หรือ `workspaces` มี `ON DELETE` ที่เขียนไว้ชัด และไม่เก็บอะไรใหม่บนดิสก์นอก `snapshots/<workspace>` และ `planner-<task id>`
 
 Done when: ใน task ที่ข้าม Planner main ขอ worker การ์ดใบเดียวแสดงทุกอย่างที่จะเริ่ม และการอนุมัติเริ่มสิ่งนั้นตรงตัว report ของมันถึง main และได้แถวในผล; การปฏิเสธพร้อมเหตุผลถึง main และ main ทำต่อโดยไม่ขอ worker เดิมอีก; worker "รอฉันกด" เริ่มจากการ์ดของมันเท่านั้น และที่กดก่อนเวลายังรอ `depends_on`; ระหว่างที่การ์ดรอ ไฟเป็นน้ำเงินและไม่มีอะไรเป็นผล รวมหลัง reload และหลัง restart ของ app หรือ runner; double click หรือ tab ที่สองเริ่ม worker ได้ตัวเดียว
 
@@ -746,9 +746,9 @@ session หนึ่งมีการ์ด budget ที่รออยู่�
 
 task เป็น `idle` เมื่อไม่มี session ทำงานและไม่มีคิว คุยต่อใน main ได้ทุกเมื่อ หรือกด Done ทุก session เปิดดูย้อนหลัง คุยต่อ หรือ fork ได้ session ที่ว่างเกิน 10 นาทีจะถูกปิด input เพื่อคืน memory แล้ว resume ใหม่เมื่อมีข้อความ
 
-### เลือก model ได้อิสระ (P3 step 8a, ยังไม่ได้ทำ)
+### เลือก model ได้อิสระ (P3 step 8a, กำลังทำ)
 
-ยังไม่ได้ทำ: step 8a ของ P3 สร้างตามส่วนนี้ เมื่อเสร็จ ส่วนนี้แทนข้อความเดิมทุกที่ที่พูดถึงการเลือก model (AGENT.md, "Plan", input ของ Planner, Plan card, "Defaults & configuration", `models.yaml` และ Planner system prompt) และ step นั้นแก้ข้อความเดิมให้ตรง จนกว่าจะถึงตอนนั้นข้อความเดิมยังบอกว่าโค้ดทำอะไรอยู่
+step 8a ของ P3 สร้างตามส่วนนี้ ทำแล้ว: SDK ใหม่ (commit 1) และรายการ model เดียว (commit 2 ดู "ที่สร้างแล้ว" ท้ายส่วนนี้) ยังไม่ได้ทำ: picker, รายการใน Settings, สวิตช์ และการเปลี่ยนกลาง session เมื่อเสร็จ ส่วนนี้แทนข้อความเดิมทุกที่ที่พูดถึงการเลือก model (AGENT.md, "Plan", input ของ Planner, Plan card, "Defaults & configuration", `models.yaml` และ Planner system prompt) และ step นั้นแก้ข้อความเดิมให้ตรง จนกว่าจะถึงตอนนั้นข้อความเดิมยังบอกว่าโค้ดทำอะไรอยู่
 
 เป้าหมาย: ใช้ model ไหนก็ได้ที่ login ของ user มีให้ ในทุกที่ที่ใช้ model และ version ใหม่ไม่ต้องแก้โค้ด Opus 5.6, Sonnet 5.6 และ Fable 5.2 อยู่บนสุด
 
@@ -817,6 +817,15 @@ task เป็น `idle` เมื่อไม่มี session ทำงาน�
 - model ที่ไม่มีราคาเก็บเป็น $0 พร้อม warn ใน log: ไม่อยู่ต่อ แม้มี warn เพราะ cap ของ budget จะไม่หยุดมัน ได้ราคาสูงสุดใน `models.yaml` และเครื่องหมายว่าเป็นค่าประมาณ (ข้อ 8)
 - ไฟล์ `config/models.yaml` ที่มีอยู่แล้วไม่ได้ model ใหม่เอง: ไม่อยู่ต่อ app เพิ่มตัวที่ขาดตอนเริ่ม (ข้อ 10)
 
+**ที่สร้างแล้ว** (commit 2, 2026-12-30):
+
+- `ModelCatalog` (`apps/app/src/services/model-catalog.ts`) คือรายการเดียวของข้อ 2 เก็บในตาราง `models` อ่านใหม่ทุกครั้งที่ runner ต่อเข้ามา และเมื่อสั่ง ถ้าอ่านไม่ได้ คำตอบล่าสุดยังอยู่ ก่อนมีคำตอบแรก ใช้ชื่อตระกูลและ model ของ Claude ใน `models.yaml` session ที่เริ่มด้วยชื่อตระกูลตอนนั้นถามก่อน และไม่เริ่มถ้าไม่ได้คำตอบ (503 `models_unknown`)
+- ID ที่ agent หรือ setting ใช้แต่ไม่อยู่ในรายการ (ข้อ 11) ตรวจครั้งเดียวด้วย request หนึ่ง token ที่ตรวจไม่ได้หรือไม่มีจริงตรวจใหม่เมื่ออ่านรายการครั้งถัดไป
+- **โหมด API key**: runner ไม่มี API key `setModel()` จึงถามแทนไม่ได้ app ถาม `GET /v1/models/<id>` ของ API เองว่ามี ID นั้นไหม (ไม่เสียเงิน) และถาม runner เฉพาะแถวที่บอก effort กับ auto mode ตามข้อ 15
+- **Fable ปิดทุกทาง** จนกว่าสวิตช์ของข้อ 7 จะมี (commit 3): ทั้งตระกูลและทุก ID ของ Fable ไม่อยู่ในรายการที่แผนใช้ได้ และ server ไม่เริ่ม session หรือ Planner ด้วย
+- Ollama ได้เวลาตอบหนึ่งวินาทีเมื่อเปิดรายการ และไม่ถูกถามตอน app เริ่ม model ที่ติดตั้งแล้วแต่ไม่อยู่ใน `models.yaml` ขึ้นในรายการด้วย
+- `agents/*` และ setting ที่บันทึกไว้ไม่เปลี่ยน template ของ agent และค่าเริ่มต้นใช้ชื่อตระกูล
+
 **Done when**: เลือก Opus 5.6 และ Sonnet 5.6 ได้ในทุกที่ของข้อ 4 และรันได้; `claude-opus-5-5` ที่พิมพ์เองใช้ได้ และ ID ผิดถูกปฏิเสธพร้อมข้อความที่ชัดเจน; เปลี่ยนจาก Sonnet เป็น Opus ใน session เดียวแล้ว ledger มีทั้งสอง; ไม่มีอะไรเริ่ม Fable ได้ระหว่างที่สวิตช์ปิด; model ที่แต่งขึ้นในคำตอบปลอมของ `supportedModels()` ขึ้นในทุก picker โดยไม่แก้โค้ด
 
 ### ลบ task และ workspace (P3 step 8b, ยังไม่ได้ทำ)
@@ -877,8 +886,8 @@ Claude คิดได้ 2 แบบตามโหมด auth:
 
 | Model | Input | Cache write (5m) | Cache read | Output |
 | --- | --- | --- | --- | --- |
-| Opus 5.5 | 4 | 5 | 0.20 | 20 |
-| Sonnet 5.5 | 2 | 2.50 | 0.10 | 10 |
+| Opus 5.6 และ 5.5 | 4 | 5 | 0.20 | 20 |
+| Sonnet 5.6 และ 5.5 | 2 | 2.50 | 0.10 | 10 |
 | Haiku 5.5 (prompt ≤ 100K) | 0.10 | 0.125 | 0.01 | 0.50 |
 | Haiku 5.5 (prompt > 100K) | 0.50 | 0.625 | 0.05 | 2.50 |
 | Ollama | 0 | – | – | 0 |
@@ -916,7 +925,7 @@ Web search คิดเพิ่ม $10 ต่อ 1,000 ครั้ง
 **ความสดของ limit** (มิเตอร์ใน rail ตอนนี้ และหน้า Usage ของ P4 ใช้ตัวเลขชุดเดียวกัน): ตัวเลขเปลี่ยนเมื่อ session ใน harness ได้ `rate_limit_event` เท่านั้น การใช้ plan ใน claude.ai หรือ Claude Code นอก harness จึงยังไม่เห็นจนกว่าจะมี event ถัดไป
 
 - ใต้มิเตอร์มี "อัปเดตล่าสุด HH:MM" (มีวันที่ด้วยถ้าไม่ใช่วันนี้) จาก `plan_limits.updated_at` ตัวล่าสุดของสอง window ที่แสดง เก่ากว่า 15 นาทีแล้วมิเตอร์และเวลาเปลี่ยนจาก `--ink` เป็น `--muted`
-- ปุ่มรีเฟรชข้างเวลาเรียก `POST /api/usage/refresh` ซึ่งให้ runner ส่ง request เล็กที่สุดครั้งเดียว (`limits.check`: `claude-haiku-5-5`, effort `low`, token ของ plan, ไม่มี tool, ไม่เก็บ transcript) แล้วอ่าน limit จากคำตอบ ถ้า plan เต็มแล้ว call ที่ถูกปฏิเสธก็ยังบอกตัวเลข ระหว่างรอ icon หมุน ถ้าไม่สำเร็จขึ้นบรรทัด error และตัวเลขเดิมยังอยู่
+- ปุ่มรีเฟรชข้างเวลาเรียก `POST /api/usage/refresh` ซึ่งให้ runner ส่ง request เล็กที่สุดครั้งเดียว (`limits.check`: `haiku`, effort `low`, token ของ plan, ไม่มี tool, ไม่เก็บ transcript) แล้วอ่าน limit จากคำตอบ ถ้า plan เต็มแล้ว call ที่ถูกปฏิเสธก็ยังบอกตัวเลข ระหว่างรอ icon หมุน ถ้าไม่สำเร็จขึ้นบรรทัด error และตัวเลขเดิมยังอยู่
 - request นี้ใช้ limit ของ plan เล็กน้อย จึง**ไม่มีการดึงเอง**ตามเวลา กดเท่านั้น กดซ้อนกันได้ request เดียว และอยู่ใน ledger เป็นแถวที่ไม่มี task กับ session (`source` = `sdk`)
 - มีเฉพาะโหมด subscription ผลของ request นับเป็นผล login ของ health เหมือน session จริง
 
@@ -1093,7 +1102,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 - ใต้ตารางบอก "แก้ในการ์ด N จุด" (จาก `diffPlans(json, การแก้)`) กับสถานะการบันทึก และปุ่ม "ใช้แผนของ Planner" ที่คืนการ์ดเป็นแผนของ Planner (app เก็บค่าว่าง) สวิตช์อนุมัติอัตโนมัติไม่นับเป็นการแก้แผน และปุ่มนี้ไม่เปลี่ยนสวิตช์
 - **คำเตือน** คิดใน browser ทุกครั้งที่แก้ ด้วย `validatePlan()` กับตัวเลขที่ `GET /api/tasks/:id` ส่งมา (`planValidation`) ซึ่งเป็นการตรวจเดียวกับของ app ปุ่ม ยืนยันแผน ไม่ปิดเมื่อมีคำเตือน app ตอบ 400 `plan_invalid` พร้อมรายการใน `error.details` และการ์ดแสดงรายการนั้น (error ของ API ที่มี `details` แสดงรายการทุกที่)
 - **ชื่องาน**: ตัดที่ 60 ตัวอักษรขณะพิมพ์ด้วยกติกาเดียวกับ `clipText()` (นับ code point ไม่แยกสระหรือวรรณยุกต์) มีตัวนับ "N/60" ชื่อที่ว่างกลับเป็นชื่อของ Planner เมื่อออกจากช่อง
-- **ตาราง**: Agent แก้ไม่ได้ Model เลือกจาก `models.yaml` (model ของแผนที่ไม่มีใน `models.yaml` ยังอยู่ในรายการพร้อม "(ไม่มีใน models.yaml)" และคำเตือนบอกว่ารันไม่ได้) Effort ว่างเมื่อ model เป็น `ollama:*` แต่แผนยังเก็บค่าเดิม Budget รับจำนวนที่มากกว่า 0 ไม่เกิน 1,000 จำนวนที่อ่านไม่ได้ขึ้นกรอบแดงและกลับเป็นค่าเดิมเมื่อออกจากช่อง อนุมัติอัตโนมัติเป็นสวิตช์ แถวที่ย้ายไป `ollama:*` เสียค่าที่เปิดไว้ และต้องเปิดใหม่เมื่อย้ายกลับมา Claude เริ่มของ main เป็น "ทันที" ของ worker เป็น เริ่มเอง หรือ รอฉันกด และ `depends_on` เป็น "หลัง w1 ส่ง report"
+- **ตาราง**: Agent แก้ไม่ได้ Model เลือกจากรายการ model ตระกูลกับ ID เต็มที่อยู่ข้างหลังเป็นบรรทัดเดียว (model ของแผนที่ไม่มีในรายการยังอยู่ให้เห็นพร้อม "(ไม่มีในรายการ model)" และคำเตือนบอกว่ารันไม่ได้) Effort ว่างเมื่อ model เป็น `ollama:*` แต่แผนยังเก็บค่าเดิม Budget รับจำนวนที่มากกว่า 0 ไม่เกิน 1,000 จำนวนที่อ่านไม่ได้ขึ้นกรอบแดงและกลับเป็นค่าเดิมเมื่อออกจากช่อง อนุมัติอัตโนมัติเป็นสวิตช์ แถวที่ย้ายไป `ollama:*` เสียค่าที่เปิดไว้ และต้องเปิดใหม่เมื่อย้ายกลับมา Claude เริ่มของ main เป็น "ทันที" ของ worker เป็น เริ่มเอง หรือ รอฉันกด และ `depends_on` เป็น "หลัง w1 ส่ง report"
 - **prompt และ brief**: "ประมาณ N tokens" คือจำนวนตัวอักษร ÷ 4 (ภาษาอังกฤษ) เป็นค่าประมาณคร่าวๆ
 - **คำถาม**: ไม่แสดง `header` เหมือน question card ปุ่ม "ส่งคำตอบให้ Planner" ขึ้นใต้คำถามทั้งหมดเมื่อตอบอย่างน้อยหนึ่งข้อ คำถามที่ไม่ตอบใช้ตามแผนนี้ คำตอบไม่ถูกเก็บที่ app: อยู่ในการ์ดจนกว่าจะส่ง และส่งไปกับ revise จากช่องพิมพ์ด้วย (ช่องพิมพ์บอก "คำตอบที่เลือกในการ์ดจะส่งไปกับข้อความนี้") เมื่อ app รับแล้วการ์ดล้างคำตอบ
 - **revise ที่หยุดหรือล้มขณะแผนรออยู่**: หมายเหตุบนการ์ด "ร่าง vN+1 ไม่สำเร็จ: …" (ข้อความตาม `code` และ `reason` ด้านบน) หรือ "หยุดร่าง vN+1 แล้ว" พร้อมเวลาที่จบจาก `finishedAt` เวลา reset ของ `limited` ลิงก์ Settings ของ `daily_cap` และ `message` เป็นรายละเอียด ปุ่ม ลองใหม่ และบอกว่าแผน vN ยังยืนยันหรือแก้ต่อได้
@@ -1154,8 +1163,9 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | plan\_limits | window (five\_hour/seven\_day/seven\_day\_opus/seven\_day\_sonnet), status, utilization, resets\_at, updated\_at จาก rate\_limit\_event ล่าสุด (โหมด subscription) |
 | `workspaces` | id, name, summary, tree\_hash, updated\_at |
 | `settings` | key, value\_json |
+| `models` | id (ชื่อตระกูล หรือ ID เต็ม), source (`claude`: Claude Code มีให้ login / `user`: user เพิ่ม / `used`: agent หรือ setting ใช้อยู่), model (ID เต็ม), efforts\_json, auto\_mode (ทั้งสองว่าง = ยังไม่รู้), state (ok / unchecked / missing), position, checked\_at ไม่ชี้ไปที่ตารางอื่น ราคาไม่อยู่ที่นี่ |
 
-ใช้ Drizzle migrations ตั้งแต่ P0 และรันอัตโนมัติตอน start ส่วน migration 0001 (P1) เพิ่ม `sessions.config_json` และ `usage.source` 0002 (P2) เพิ่ม field ของ Planner ใน `tasks` 0003 (P2) เพิ่ม `usage.kind` 0004 (P2) เพิ่ม `tasks.planner_finished_at` 0005 (P2) เพิ่ม `sessions.auto_accept` กับ `plans.auto_accept_json` 0006 (P3) เพิ่ม `restores` กับ `sessions.restores_seen` 0007 (P3) เพิ่ม `restores.saved_as` กับ `restores.restored_to` และ 0008 (P3) เพิ่ม `harness_calls`
+ใช้ Drizzle migrations ตั้งแต่ P0 และรันอัตโนมัติตอน start ส่วน migration 0001 (P1) เพิ่ม `sessions.config_json` และ `usage.source` 0002 (P2) เพิ่ม field ของ Planner ใน `tasks` 0003 (P2) เพิ่ม `usage.kind` 0004 (P2) เพิ่ม `tasks.planner_finished_at` 0005 (P2) เพิ่ม `sessions.auto_accept` กับ `plans.auto_accept_json` 0006 (P3) เพิ่ม `restores` กับ `sessions.restores_seen` 0007 (P3) เพิ่ม `restores.saved_as` กับ `restores.restored_to` 0008 (P3) เพิ่ม `harness_calls` และ 0009 (P3) เพิ่ม `models`
 
 ### Browser ↔ app
 
@@ -1188,7 +1198,8 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `GET /api/usage`, `GET/PUT /api/settings`, `GET /api/health` | อื่นๆ |
 | `POST /api/usage/refresh` | ดึง limit ของ plan ตอนนี้ด้วย request เล็ก 1 ครั้ง ตอบเหมือน `GET /api/usage` (ดู "ความสดของ limit") ไม่สำเร็จตอบ 502, 503 เมื่อ runner offline และ 409 นอกโหมด subscription |
 | `GET /api/ollama/models` | รายการ model จาก `GET /api/tags` ของ Ollama ให้ first-run และ Settings เลือก |
-| `WS /ws` | `task.updated`, `session.updated`, `session.event`, `session.delta`, `plan.updated`, `approval.created`, `approval.resolved`, `usage.updated` |
+| `GET /api/models`, `POST /api/models/refresh`, `POST /api/models` | รายการ model ตอบ `{ models, labels, readAt, error }` (`error`: ทำไมอ่านครั้งล่าสุดไม่ได้ คำตอบก่อนหน้ายังอยู่) / ถาม Claude Code ใหม่ ตอบ 503 เมื่อ runner offline และ 502 เมื่อถามไม่ได้ / เพิ่ม ID (body `{ id }`) ตอบ 400 `model_not_found` เมื่อ login ไม่มี model นั้น และ 502 `model_check_failed` เมื่อตรวจไม่ได้ ทั้งสองกรณีไม่บันทึก |
+| `WS /ws` | `task.updated`, `session.updated`, `session.event`, `session.delta`, `plan.updated`, `approval.created`, `approval.resolved`, `usage.updated`, `models.updated` |
 
 ### runner ↔ app
 
@@ -1196,7 +1207,7 @@ runner ต่อ `ws://app:3001/internal` ด้วย `RUNNER_SECRET` (header `
 
 | ทิศทาง | Method |
 | --- | --- |
-| app → runner | `session.start(config)`, `session.send(id, message, synthetic?, ids?)` (`synthetic`: worker เป็นคนเขียน ดู "report ไม่ใช่คำพูดของ user", `ids` กับคำตอบ `again`: ดู "ข้อความหนึ่งไปถึง session ครั้งเดียว"), `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `snapshot.take(workspace, sessionId)`, `snapshot.list(workspace)` (แต่ละจุดมี `next`: ไฟล์แรกและจำนวนที่ถูกลบ ถูกแก้ และเพิ่มจนถึงจุดถัดไปหรือถึงตอนนี้ และ `differs`: จำนวนไฟล์ที่ต่างจากตอนนี้), `snapshot.compare(workspace, id)` และ `snapshot.restore(workspace, id, paths)` (ตอบด้วยว่า snapshot เป็นของ session ไหน และแต่ละไฟล์ก่อนกับหลัง ดู "ย้อนไฟล์ (undo)"), `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit") |
+| app → runner | `session.start(config)`, `session.send(id, message, synthetic?, ids?)` (`synthetic`: worker เป็นคนเขียน ดู "report ไม่ใช่คำพูดของ user", `ids` กับคำตอบ `again`: ดู "ข้อความหนึ่งไปถึง session ครั้งเดียว"), `session.interrupt(id)`, `session.setPermissionMode(id, mode)` (ตอบ mode ที่ใช้จริง หรือ `MODE_REFUSED` ดู "อนุมัติอัตโนมัติ"), `session.close(id)`, `session.readToolResult(id, path)` (ดู "ผลลัพธ์ที่ยาวเกิน"), `workspace.create(name)`, `workspace.scan(name)`, `snapshot.take(workspace, sessionId)`, `snapshot.list(workspace)` (แต่ละจุดมี `next`: ไฟล์แรกและจำนวนที่ถูกลบ ถูกแก้ และเพิ่มจนถึงจุดถัดไปหรือถึงตอนนี้ และ `differs`: จำนวนไฟล์ที่ต่างจากตอนนี้), `snapshot.compare(workspace, id)` และ `snapshot.restore(workspace, id, paths)` (ตอบด้วยว่า snapshot เป็นของ session ไหน และแต่ละไฟล์ก่อนกับหลัง ดู "ย้อนไฟล์ (undo)"), `auth.status()` (รัน `claude auth status` ให้ `/api/health`), `limits.check(model, effort)` (request เดียวบน plan ตอบเป็น SDK message ของมัน ดู "ความสดของ limit"), `models.list()` และ `models.check(model, exists)` (ดู "เลือก model ได้อิสระ") |
 | runner → app (แจ้ง) | `runner.hello(liveSessionIds, workspacesDir, sessionsDir)`, `session.event(id, sdkMessage)`, `session.ended(id, subtype, reason, error)`, `permission.cancelled(id, toolUseId)` เมื่อ SDK ยกเลิก call ที่รออนุมัติ, `runner.turns(inTurn, unclear)`, `session.turnOver(id)` และ `session.turnUnclear(id)` (ดู "turn ที่ยังไม่จบ") |
 | runner → app (รอคำตอบ) | `permission.request(id, toolUseId, toolName, input, suggestions, …)` จาก `canUseTool` (ไม่มี timeout และมี title, description, decisionReason, blockedPath, suppressAlwaysAllowRule, defaultToNo ให้การ์ด), `harness.call(id, toolUseId, tool, args)` จาก harness tools (ไม่มี timeout ส่งซ้ำด้วย `toolUseId` เดิมหลังต่อใหม่ ดู "Harness tools") |
 
@@ -1476,7 +1487,7 @@ HARNESS_PORT=3000
 | Setting | ค่าเริ่มต้น | หมายเหตุ |
 | --- | --- | --- |
 | Claude auth | subscription (`CLAUDE_CODE_OAUTH_TOKEN`) | เปลี่ยนเป็น API key ได้ |
-| Planner | `claude-opus-5-5`, effort `xhigh` | เลือก `high` ได้ทั้งใน Settings และตอนสร้างงาน task เก็บ model และ effort ไว้ตอนสร้าง ทุก revise จึงใช้ค่าเดิม |
+| Planner | `opus`, effort `xhigh` | ตระกูล = version ใหม่สุดที่ Claude Code รู้จัก เลือก `high` ได้ทั้งใน Settings และตอนสร้างงาน task เก็บ model และ effort ไว้ตอนสร้าง ทุก revise จึงใช้ค่าเดิม |
 | ข้าม Planner | ปิด | เลือกเป็นรายครั้งตอน New task |
 | ภาษาภายใน | English | ชื่องาน, สรุปแผน, คำถามและตัวเลือก, สมมติฐาน และคำตอบสุดท้ายเป็นไทยเสมอ (ดู "ภาษาของแผน") |
 | Budget ต่อ session | $5.00 | `budget_usd` ใน AGENT.md ไม่ใช่ setting agent ที่ไม่ใส่ได้ค่านี้ และไม่เกิน budget ของ task |
@@ -1492,16 +1503,34 @@ HARNESS_PORT=3000
 | ปิด input ของ session ที่ว่าง | 10 นาที | resume จาก transcript ได้ |
 | Ollama model สำหรับ local job | เลือกตอน first-run จาก model ที่ pull ไว้ |  |
 | Ollama model สำหรับ worker | ว่าง (ปิด) | เปิดเมื่อ context ของ Ollama ≥ 64K |
-| Fallback เมื่อ Ollama ล่ม | Haiku 5.5 effort `low` | ปิดได้ ใช้ auth เดียวกับ session ของ Claude |
+| Fallback เมื่อ Ollama ล่ม | `haiku` effort `low` | ปิดได้ ใช้ auth เดียวกับ session ของ Claude |
 | Web search | `WebSearch` ของ Claude | session บน Ollama ไม่มี web search |
 | ที่เก็บงาน | `~/harness/workspaces/<name>` | งานที่มีอยู่แล้วให้ clone หรือย้ายเข้ามา |
 | MCP servers | ไม่มี | เพิ่มใน `config/mcp.json` (รูปแบบเดียวกับ `.mcp.json` ของ Claude Code: `{ "mcpServers": { "<name>": { … } } }`) แล้วผูกกับ agent ผ่าน `mcp:` ห้ามใช้ชื่อ `harness` หรือชื่อที่มี `__` เพราะทุก session อนุญาต `mcp__harness__*` ไว้แล้ว |
 | Theme | ตามระบบ | สลับ Midnight และ Daylight ได้ใน Settings |
 
-`config/models.yaml` (ราคา USD ต่อ 1M tokens แก้ได้เมื่อราคาเปลี่ยน):
+`config/models.yaml` (ชื่อ, ราคา USD ต่อ 1M tokens, context และ max output แก้ได้เมื่อราคาเปลี่ยน ไม่ใช่รายการว่าใช้ model ไหนได้ ดู "เลือก model ได้อิสระ" ตอนเริ่ม app เพิ่ม entry ที่ไฟล์ยังไม่มีต่อท้าย พร้อม comment วันที่):
 
 ```yaml
 models:
+  - id: claude-opus-5-6
+    provider: anthropic
+    label: Opus 5.6
+    context: 1000000
+    max_output: 128000
+    price: { input: 4, cache_write_5m: 5, cache_write_1h: 8, cache_read: 0.20, output: 20 }
+  - id: claude-sonnet-5-6
+    provider: anthropic
+    label: Sonnet 5.6
+    context: 1000000
+    max_output: 128000
+    price: { input: 2, cache_write_5m: 2.50, cache_write_1h: 4, cache_read: 0.10, output: 10 }
+  - id: claude-fable-5-2
+    provider: anthropic
+    label: Fable 5.2
+    context: 1000000
+    max_output: 128000
+    price: { input: 8, cache_write_5m: 10, cache_write_1h: 16, cache_read: 0.20, output: 40 }
   - id: claude-opus-5-5
     provider: anthropic
     label: Opus 5.5
@@ -1521,6 +1550,25 @@ models:
     max_output: 128000
     price: { input: 0.10, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01, output: 0.50 }
     price_over_100k: { input: 0.50, cache_write_5m: 0.625, cache_write_1h: 1, cache_read: 0.05, output: 2.50 }
+  # Claude Code switches to these by itself when a safeguard refuses an answer
+  - id: claude-opus-4-8
+    provider: anthropic
+    label: Opus 4.8
+    context: 1000000
+    max_output: 128000
+    price: { input: 5, cache_write_5m: 6.25, cache_write_1h: 10, cache_read: 0.50, output: 25 }
+  - id: claude-opus-5
+    provider: anthropic
+    label: Opus 5
+    context: 1000000
+    max_output: 128000
+    price: { input: 5, cache_write_5m: 6.25, cache_write_1h: 10, cache_read: 0.50, output: 25 }
+  - id: claude-fable-5-1
+    provider: anthropic
+    label: Fable 5.1
+    context: 1000000
+    max_output: 128000
+    price: { input: 10, cache_write_5m: 12.50, cache_write_1h: 20, cache_read: 0.25, output: 50 }
 web_search_per_1000: 10
 # first-run wizard เพิ่ม Ollama model เช่น
 # - { id: "ollama:<name>", provider: ollama, context: 65536, price: { input: 0, output: 0 } }
@@ -1647,7 +1695,7 @@ Implement Phase 2 of docs/DESIGN.md: Planner and Plan card.
 - The Planner is a session of the runner with id planner-<taskId> and its own folder /sessions/planner-<taskId>, but no row in sessions (DESIGN.md "Planner"). App routes runner traffic for planner- ids to a PlannerService. Same auth as other Claude sessions, charged to the task. Config: model and effort stored on the task (planner_model copied from settings at creation, planner_effort xhigh or high), systemPrompt = apps/app/assets/prompts/planner.md (copied from DESIGN.md), tools: [] (no built-in tools), outputFormat { type: "json_schema", schema } generated from the Plan Zod schema with z.toJSONSchema() (every field required, additionalProperties false on every object), maxTurns 3, mcpServers {}, settingSources: [], the task's workspace as cwd; read result.structured_output.
 - First, measure with the bundled CLI and the fake API what Claude Code does with outputFormat: the StructuredOutput tool and its permission, tool_choice and output_config in the request, the cached prefix on resume, a failed resume, and maxItems: 0. Write the results into the DESIGN.md SDK table. If the CLI forces tool_choice on Opus or the tool cannot work with tools: [], stop and tell me.
 - Single plans only until Phase 3: the input says orchestration is not available yet, and the Planner answers with a P2 variant of the schema that cannot carry workers (DESIGN.md "Plan"). Every question has assumed, checked softly.
-- First user message, in this fixed order and wording: agent catalog, models from models.yaml, limits, the workspace file tree (until Phase 4), then the task (DESIGN.md "วางแผน"). Keep it stable so revisions hit the cache. Every message to the Planner and every plan back is a planner_turns row.
+- First user message, in this fixed order and wording: agent catalog, the model families with their prices, limits, the workspace file tree (until Phase 4), then the task (DESIGN.md "วางแผน"). Keep it stable so revisions hit the cache. Every message to the Planner and every plan back is a planner_turns row.
 - After parsing: Zod plus validatePlan() per DESIGN.md "Plan". On failure send the errors back once; on a second failure store the plan with warnings.
 - Revise: resume the Planner's SDK session and send the feedback, answers and inline edits as the next user message; if resume fails, replay planner_turns into a new SDK session. New plans row with version + 1; the previous one becomes superseded. Revise or approve during a draft: 409 planner_busy; on a plan that is not the current proposed one: 409 plan_superseded.
 - Planner states and lamps, Stop, Retry, Cancel, the hello reconciliation, caps, and the Planner's gateway token per DESIGN.md "Planner" and "Model Gateway".
@@ -1680,7 +1728,7 @@ Implement Phase 3 of docs/DESIGN.md: orchestrator / worker sessions.
 ```text
 Implement Phase 4 of docs/DESIGN.md: usage and local jobs.
 - Usage page per DESIGN.md (plan usage for the 5-hour and weekly windows in subscription mode, month total, 14-day spend, cost by model or agent, cost by task, cache reads with estimated savings, Ollama tokens; in subscription mode label every $ figure as API-equivalent) and meters in the rail (the plan limits there already show their age and have a refresh button, DESIGN.md "ความสดของ limit"; the Usage page uses the same numbers, time and button, and nothing polls), plus context in the status strip and the details popover (from Query.getContextUsage(); both are placeholders until then).
-- Ollama jobs through the gateway's ollama provider, using the job prompts in DESIGN.md: session titles, workspace summary (recompute when the tree hash changes), report compression above 2,500 characters, handoff summary for "Continue in fresh session". When Ollama is down and the fallback setting is on, run the job as a one-shot Agent SDK query on claude-haiku-5-5 at effort low with the same auth as other Claude sessions; otherwise truncate the title, send the raw tree, keep the report as is.
+- Ollama jobs through the gateway's ollama provider, using the job prompts in DESIGN.md: session titles, workspace summary (recompute when the tree hash changes), report compression above 2,500 characters, handoff summary for "Continue in fresh session". When Ollama is down and the fallback setting is on, run the job as a one-shot Agent SDK query on the family haiku at effort low with the same auth as other Claude sessions; otherwise truncate the title, send the raw tree, keep the report as is.
 - Pass CLAUDE_CODE_AUTO_COMPACT_WINDOW from settings to Claude sessions.
 - Cache hygiene: hash the system prompt and tool list per session, warn in the UI if either changes mid-session, log cache_read vs input per turn.
 ```
@@ -1720,7 +1768,7 @@ Input: the first message lists the agents, the models and the limits, then two d
 
 Rules:
 - mode "single": one agent can finish within one context. mode "orchestrated": only when the work splits into parts that are independent, need different tools, or would overflow one context. In orchestrated mode the main session is usually the orchestrator agent and does not edit files.
-- Pick agent, model and effort for every session from the catalog. Prefer the cheapest fit: claude-haiku-5-5 for extraction and classification, claude-sonnet-5-5 for most coding, research and writing, claude-opus-5-5 only for hard reasoning or for orchestrating three or more workers, local models only for short and simple jobs.
+- Pick agent, model and effort for every session from the catalog. Prefer the cheapest fit: haiku for extraction and classification, sonnet for most coding, research and writing, opus only for hard reasoning or for orchestrating three or more workers, local models only for short and simple jobs.
 - Worker briefs are self-contained: goal, inputs (paths), constraints, done criteria, and what to put in the report. Workers never see the parent conversation.
 - Workers that edit files run one at a time per workspace; use depends_on to order them. A worker starts after every worker in its depends_on has reported, and gets those reports at the end of its brief.
 - A reviewer that runs after a coder lists that coder in depends_on. It cannot run tests itself: the coder's report is how it gets the test results. In the coder's brief, ask for the test command and how many tests passed and failed.

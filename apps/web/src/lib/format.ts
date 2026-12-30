@@ -65,15 +65,13 @@ export function formatBytes(bytes: number | null): string {
   return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`;
 }
 
-const MODEL_LABELS: Record<string, string> = {
-  'claude-opus-5-5': 'Opus 5.5',
-  'claude-sonnet-5-5': 'Sonnet 5.5',
-  'claude-haiku-5-5': 'Haiku 5.5',
-};
+/** What a model is called: app names them (GET /api/models), so no model ID is written here. `useModelLabel()` gives one. */
+export type ModelLabel = (id: string) => string;
 
-export function modelLabel(id: string): string {
-  return MODEL_LABELS[id] ?? (id.startsWith('ollama:') ? id.slice('ollama:'.length) : id);
-}
+export const modelLabelFrom =
+  (labels: Record<string, string> | undefined): ModelLabel =>
+  (id) =>
+    labels?.[id] ?? (id.startsWith('ollama:') ? id.slice('ollama:'.length) : id);
 
 /** "main", or the key of a worker. */
 export const sessionName = (session: Pick<SessionDto, 'role' | 'key'>) => (session.role === 'main' ? 'main' : (session.key ?? 'worker'));

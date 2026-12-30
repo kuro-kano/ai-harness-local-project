@@ -34,6 +34,13 @@ export function connectEvents(qc: QueryClient, onStatus?: (connected: boolean) =
         // `resolved` does not name its task. Only the one on screen is fetched.
         void qc.invalidateQueries({ queryKey: queryKeys.allTasks });
         break;
+      case 'models.updated':
+        void qc.invalidateQueries({ queryKey: queryKeys.models });
+        // The warnings of agents and plans go by the list, and so does the select in Settings.
+        void qc.invalidateQueries({ queryKey: queryKeys.agents });
+        void qc.invalidateQueries({ queryKey: queryKeys.settings });
+        void qc.invalidateQueries({ queryKey: queryKeys.allTasks });
+        break;
       case 'usage.updated':
         void qc.invalidateQueries({ queryKey: queryKeys.usage });
         if (event.taskId) void qc.invalidateQueries({ queryKey: queryKeys.task(event.taskId) });

@@ -9,6 +9,7 @@ import type { EventsHub } from './services/events-hub.ts';
 import type { HealthService } from './services/health.ts';
 import type { LimitRefreshService } from './services/limit-refresh.ts';
 import type { McpService } from './services/mcp.ts';
+import type { ModelCatalog } from './services/model-catalog.ts';
 import type { ModelsService } from './services/models.ts';
 import type { OllamaClient } from './services/ollama.ts';
 import type { PlanLimitsService } from './services/plan-limits.ts';
@@ -25,7 +26,10 @@ export type AppContext = {
   config: AppConfig;
   log: Logger;
   db: Db;
+  /** config/models.yaml. */
   models: ModelsService;
+  /** The list of models. */
+  catalog: ModelCatalog;
   mcp: McpService;
   agents: AgentsService;
   settings: SettingsService;

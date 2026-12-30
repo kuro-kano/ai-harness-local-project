@@ -23,6 +23,7 @@ export type ApiCall = {
     tools?: ApiTool[];
     stream?: boolean;
     model?: string;
+    max_tokens?: number;
     system?: Block[];
     tool_choice?: unknown;
     output_config?: Record<string, unknown>;
@@ -47,6 +48,7 @@ const ANTHROPIC_HOST = 'api.anthropic.com';
  * message `WORK`. `plan` sets the rate limit headers of plan sessions, and
  * whether their calls are refused. A request of a session in `auto` mode asks the API to check its
  * tool calls (`safeguards`): the answer flags a call whose input has `DANGER` in it, and no other.
+ * Every call to a model in `modelFailures` fails.
  * `review.silent` leaves the check out, as a proxy that drops the field would.
  */
 export async function fakeAnthropic(dir: string) {
@@ -54,6 +56,7 @@ export async function fakeAnthropic(dir: string) {
   const refusedHosts: string[] = [];
   const plan: { headers: Record<string, string>; refuse: boolean } = { headers: {}, refuse: false };
   const review = { silent: false };
+  const modelFailures = new Map<string, { status: number; message: string }>();
   const hold: { until: Promise<void> | null } = { until: null };
   const answer = (via: ApiCall['via']) => (req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
@@ -72,7 +75,7 @@ export async function fakeAnthropic(dir: string) {
         for (const [name, value] of Object.entries(plan.headers)) res.setHeader(name, value);
         if (plan.refuse) return sendJson(res, 429, { type: 'error', error: { type: 'rate_limit_error', message: 'Over the limit' } });
       }
-      const failure = body && failureOf(body);
+      const failure = body && (modelFailures.get(body.model ?? '') ?? failureOf(body));
       // The gateway adds this to a refused API key.
       if (failure?.status === 401 && via === 'gateway') for (const [name, value] of Object.entries(NO_RETRY)) res.setHeader(name, value);
       if (failure) return sendJson(res, failure.status, { type: 'error', error: { type: 'fake_error', message: failure.message } });
@@ -118,6 +121,7 @@ export async function fakeAnthropic(dir: string) {
     refusedHosts,
     plan,
     review,
+    modelFailures,
     hold,
     gatewayUrl: `http://127.0.0.1:${portOf(gateway)}`,
     /** Environment that sends all other traffic to the proxy. */

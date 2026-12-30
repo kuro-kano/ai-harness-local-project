@@ -23,7 +23,7 @@ export function localDateString(d: Date): string {
 
 /**
  * The models.yaml entry that prices a call: the model the response names, then the longest
- * id that is a prefix of it (a dated id such as claude-opus-5-5-20261101), then the
+ * id that is a prefix of it (a dated id, which ends in -20261101 for example), then the
  * session's own model.
  */
 export function findPricedModel(

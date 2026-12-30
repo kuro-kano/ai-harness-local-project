@@ -2,11 +2,12 @@ import type { ReactNode } from 'react';
 import { plannerLamp, sessionLamp } from '@harness/shared';
 import type { Lamp as LampKind, NodeState, PlannerState, SessionDto, SessionNode as NodeDto, TaskDetail } from '@harness/shared';
 import { plannerErrorText } from '@/lib/error-text.ts';
-import { formatReset, modelLabel } from '@/lib/format.ts';
+import { formatReset } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
 import { useActivity } from '@/stores/transcripts.ts';
 import { Lamp } from './lamp.tsx';
 import { REPORT_STATUS_TEXT, reportLamp } from './report-row.tsx';
+import { useModelLabel } from '@/lib/queries.ts';
 
 export const PLANNER_NODE = 'planner';
 
@@ -165,6 +166,7 @@ function SessionNode({
   selected: boolean;
   onSelect: (id: string) => void;
 }) {
+  const modelLabel = useModelLabel();
   // Also while it waits for an answer, so that its history is not read again after each card.
   const activity = useActivity(s.status === 'running' || s.status === 'waiting' ? s.id : undefined);
   const model = `${modelLabel(s.model)}${s.effort ? `, effort ${s.effort}` : ''}`;

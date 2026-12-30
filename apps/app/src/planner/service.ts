@@ -14,6 +14,7 @@ import {
   planJsonSchema,
   titleFromRequest,
   validatePlan,
+  providerOf,
 } from '@harness/shared';
 import type {
   ApprovePlanResponse,
@@ -45,7 +46,7 @@ import { describeExceeded } from '../services/budget.ts';
 import type { BudgetService, ExceededCap } from '../services/budget.ts';
 import type { EventsHub } from '../services/events-hub.ts';
 import type { HealthService } from '../services/health.ts';
-import type { ModelsService } from '../services/models.ts';
+import type { ModelCatalog } from '../services/model-catalog.ts';
 import type { PlanLimitsService } from '../services/plan-limits.ts';
 import type { RunnerHub } from '../services/runner-hub.ts';
 import type { SettingsService } from '../services/settings.ts';
@@ -111,7 +112,7 @@ export type PlannerServiceDeps = {
   db: Db;
   log: Logger;
   settings: Pick<SettingsService, 'get'>;
-  models: Pick<ModelsService, 'load'>;
+  models: Pick<ModelCatalog, 'forStart' | 'forPlanner'>;
   agents: Pick<AgentsService, 'ready' | 'forSession'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
   runner: Pick<RunnerHub, 'request' | 'hello'>;
@@ -152,13 +153,14 @@ export class PlannerService implements PlannerTraffic {
     const workspace = db.select().from(workspaces).where(eq(workspaces.id, request.workspaceId)).get();
     if (!workspace) throw new HttpError(404, 'workspace_not_found', 'No such workspace.');
     this.#requireRunner();
-    const model = settings.get('planner.model');
+    // The full ID, so every revision runs on the same model.
+    const model = await this.#deps.models.forStart(settings.get('planner.model'));
     this.#requireAuth(model);
     const scan = await this.#deps.workspaces.scan(workspace.name);
     const budgetCapUsd = request.budgetUsd ?? settings.get('budget.task_usd');
     const first = buildPlannerInput({
       agents: this.#deps.agents.ready(),
-      models: this.#deps.models.load().models,
+      models: await this.#deps.models.forPlanner(),
       limits: { taskBudgetUsd: budgetCapUsd, maxConcurrentSessions: settings.get('sessions.max_concurrent'), maxWorkers: settings.get('workers.max_per_plan') },
       workspace: { files: scan.files, truncated: scan.truncated },
       request: request.request,
@@ -830,7 +832,6 @@ export class PlannerService implements PlannerTraffic {
   }
 }
 
-const providerOf = (model: string) => (model.startsWith(OLLAMA_PREFIX) ? 'ollama' : 'anthropic');
 
 /** The plan's sessions with auto-accept on, in the plan's order. Refuses a session on Ollama and one the plan does not have. */
 function autoAcceptKeys(plan: Plan, wanted: readonly string[]): string[] {

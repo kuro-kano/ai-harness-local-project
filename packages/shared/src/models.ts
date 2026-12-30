@@ -1,7 +1,68 @@
 import { z } from 'zod';
+import { Effort } from './enums.ts';
 
 /** Prefix of local model ids in models.yaml and AGENT.md, e.g. `ollama:qwen3:8b`. */
 export const OLLAMA_PREFIX = 'ollama:';
+
+export const providerOf = (model: string) => (model.startsWith(OLLAMA_PREFIX) ? 'ollama' : 'anthropic');
+
+/**
+ * The families of Claude models, in the order the page lists them. A family stands for the newest version
+ * that the installed SDK knows (DESIGN.md "เลือก model ได้อิสระ", decision 3). One that Claude Code offers
+ * and this list does not name works too, and comes after these.
+ */
+export const MODEL_FAMILIES = ['opus', 'sonnet', 'fable', 'haiku'] as const;
+
+/** One row of the SDK's `supportedModels()`, as the runner reads it. */
+export const ModelRow = z.strictObject({
+  /** A family (`opus`), `default`, or the ID that the query was started on. */
+  value: z.string().min(1),
+  /** The full ID behind it. */
+  resolvedModel: z.string().min(1),
+  displayName: z.string(),
+  /** Empty for a model without effort. */
+  efforts: z.array(Effort),
+  autoMode: z.boolean(),
+});
+export type ModelRow = z.infer<typeof ModelRow>;
+
+/** Why a model of the list cannot be used now. */
+export const ModelUnavailable = z.enum(['fable_off', 'not_found', 'ollama_unreachable', 'not_installed']);
+export type ModelUnavailable = z.infer<typeof ModelUnavailable>;
+
+/** One entry of the list of models (GET /api/models). */
+export const ModelDto = z.object({
+  /** What is stored when it is chosen: a family, a full ID or `ollama:<name>`. */
+  id: z.string(),
+  /** The full ID that a session started now would get. */
+  model: z.string(),
+  label: z.string(),
+  provider: z.enum(['anthropic', 'ollama']),
+  /** `claude`: Claude Code offers it. `user`: an ID the user added. `used`: an ID that an agent or a setting names. */
+  source: z.enum(['claude', 'user', 'used', 'ollama']),
+  /** Null while nobody could check it: then every level is offered. */
+  efforts: z.array(Effort).nullable(),
+  autoMode: z.boolean().nullable(),
+  /** False while an ID could not be checked (offline, limit reached). It can be used meanwhile. */
+  checked: z.boolean(),
+  unavailable: ModelUnavailable.nullable(),
+  /** From models.yaml; null when it has no entry. */
+  price: z.object({ input: z.number(), output: z.number() }).nullable(),
+  context: z.number().nullable(),
+  maxOutput: z.number().nullable(),
+});
+export type ModelDto = z.infer<typeof ModelDto>;
+
+export const ModelsResponse = z.object({
+  models: z.array(ModelDto),
+  /** What the page calls a model, also one that is not in the list, such as the model of an old session. */
+  labels: z.record(z.string(), z.string()),
+  /** When Claude Code answered last; null before the first time. */
+  readAt: z.number().nullable(),
+  /** Why the newest attempt to read the list failed. */
+  error: z.string().nullable(),
+});
+export type ModelsResponse = z.infer<typeof ModelsResponse>;
 
 /** USD per 1M tokens. Cache prices are optional (Ollama entries only list input and output). */
 export const ModelPrice = z.object({

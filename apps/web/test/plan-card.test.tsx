@@ -65,6 +65,17 @@ function held<T>() {
 }
 
 describe('what the card shows', () => {
+  it('a family and the full ID behind it are one line in the list of models, and the one in the plan is chosen', async () => {
+    const plan = asked();
+    const agents = [{ name: 'writer', role: 'both' as const }];
+    const modelIds = ['opus', 'sonnet', 'haiku', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5'];
+    openTask(waiting(plan, {}, { planValidation: { agents, modelIds, maxWorkers: 2, taskBudgetCapUsd: 5 } }));
+    const select = (await card()).getByRole('combobox', { name: 'Model ของ main' });
+    await waitFor(() => expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'claude-opus-5']));
+    // The plan has the full ID, so that is what is saved, not the family.
+    expect(select).toHaveValue('claude-sonnet-5-5');
+  });
+
   it('the sessions table: agent, model, effort, budget and start of each session; Ollama has no effort and no auto-accept; a worker waits for another', async () => {
     const plan: Plan = {
       ...asked(),
@@ -85,7 +96,7 @@ describe('what the card shows', () => {
     const [, main, w1, w2] = table.getAllByRole('row').map((r) => within(r));
     expect(main!.getByRole('rowheader')).toHaveTextContent('main');
     expect(main!.getByRole('cell', { name: 'writer' })).toBeInTheDocument();
-    expect(main!.getByRole('combobox', { name: 'Model ของ main' })).toHaveDisplayValue('Sonnet 5.5');
+    await waitFor(() => expect(main!.getByRole('combobox', { name: 'Model ของ main' })).toHaveDisplayValue('Sonnet 5.5'));
     expect(main!.getByRole('combobox', { name: 'Effort ของ main' })).toHaveValue('medium');
     expect(main!.getByRole('textbox', { name: 'Budget ของ main' })).toHaveValue('1.50');
     expect(main!.getByText('ทันที')).toBeInTheDocument();

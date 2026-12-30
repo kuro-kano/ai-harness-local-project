@@ -2,7 +2,7 @@
 name: coder
 description: Writes, changes and debugs code in the workspace, and runs its tests. No web access.
 role: both
-model: claude-sonnet-5-5
+model: sonnet
 effort: high
 system_prompt: claude_code
 # The built-in tools that claude_code stands for, less the two in deny, plus the todo list

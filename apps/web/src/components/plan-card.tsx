@@ -5,11 +5,11 @@ import { Link } from 'react-router';
 import { Effort, OLLAMA_PREFIX, PLAN_TITLE_MAX, assumedOption, clipText, diffPlans, validatePlan } from '@harness/shared';
 import type { LastDraft, Plan, PlanMain, PlanVersionDto, PlanWorker, TaskDetail } from '@harness/shared';
 import { plannerErrorText } from '@/lib/error-text.ts';
-import { estimateTokens, formatReset, formatTime, formatUsd, modelLabel, parseUsd, usdInputText } from '@/lib/format.ts';
+import { estimateTokens, formatReset, formatTime, formatUsd, parseUsd, usdInputText } from '@/lib/format.ts';
 import { answerOf, usePlanEditsState } from '@/lib/plan-edits.ts';
 import type { AnswerDraft, PlanEdits } from '@/lib/plan-edits.ts';
 import { RUN_TEXT, afterText } from '@/lib/plan-history.ts';
-import { useAnswerPlanner, useApprovePlan, useTaskAction } from '@/lib/queries.ts';
+import { useAnswerPlanner, useApprovePlan, useModelLabel, useTaskAction } from '@/lib/queries.ts';
 import { cn } from '@/lib/utils.ts';
 import { AutoAcceptSwitch } from './auto-accept-switch.tsx';
 import { Card, CardButtons, CardHint, CardText, ErrorText } from './cards/card.tsx';
@@ -302,8 +302,14 @@ function SessionRow({
   /** The เริ่ม cell. */
   children: ReactNode;
 }) {
-  // A model the plan names but models.yaml does not stays in the list, so the select shows it; the checks say why it cannot run.
-  const models = modelIds.includes(session.model) ? modelIds : [...modelIds, session.model];
+  const modelLabel = useModelLabel();
+  // A family and the full ID behind it are one model: one line, and the one that the plan names wins. A model
+  // that the plan names and the list does not know stays, so the select shows it; the checks say why it cannot run.
+  const same = (id: string) => modelLabel(id) === modelLabel(session.model);
+  const others = modelIds.filter((id, i) => !same(id) && modelIds.findIndex((other) => modelLabel(other) === modelLabel(id)) === i);
+  const at = modelIds.findIndex(same);
+  const before = modelIds.slice(0, Math.max(at, 0)).filter((id) => others.includes(id));
+  const models = at === -1 ? [...others, session.model] : [...before, session.model, ...others.slice(before.length)];
   // Ollama has no effort (DESIGN.md "AGENT.md") and always asks: both cells are empty. The plan keeps its effort.
   const local = session.model.startsWith(OLLAMA_PREFIX);
   const notOnOllama = <span className="sr-only">ไม่ใช้กับ Ollama</span>;
@@ -323,7 +329,7 @@ function SessionRow({
         >
           {models.map((id) => (
             <option key={id} value={id}>
-              {modelIds.includes(id) ? modelLabel(id) : `${modelLabel(id)} (ไม่มีใน models.yaml)`}
+              {modelIds.includes(id) ? modelLabel(id) : `${modelLabel(id)} (ไม่มีในรายการ model)`}
             </option>
           ))}
         </NativeSelect>

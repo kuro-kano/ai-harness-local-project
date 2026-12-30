@@ -30,7 +30,7 @@ export type SettingKey = keyof Settings;
 
 export const SETTINGS_DEFAULTS: Settings = {
   'claude.auth_mode': 'subscription',
-  'planner.model': 'claude-opus-5-5',
+  'planner.model': 'opus',
   'planner.effort': 'xhigh',
   'planner.skip_by_default': false,
   // Not below DEFAULT_SESSION_BUDGET_USD: a lower cap would stop a session before its own budget does.
@@ -59,7 +59,7 @@ export type SettingsPatch = z.infer<typeof SettingsPatch>;
 export const FIXED_SETTINGS = {
   /** The workspace write lock relies on exactly one writer. */
   writersPerWorkspace: 1,
-  fallbackModel: 'claude-haiku-5-5',
+  fallbackModel: 'haiku',
   fallbackEffort: 'low',
   internalLanguage: 'English',
   workspacesRoot: '~/harness/workspaces',

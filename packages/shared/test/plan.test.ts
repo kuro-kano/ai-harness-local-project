@@ -177,10 +177,10 @@ describe('validatePlan', () => {
     expect(errors).toContain('w2: agent "orchestrator" cannot run as a worker');
   });
 
-  it('checks models against models.yaml', () => {
+  it('checks models against the list', () => {
     const p = basePlan();
     p.workers[0]!.model = 'gpt-9';
-    expect(validatePlan(p, ctx)).toContain('w1: model "gpt-9" is not in models.yaml');
+    expect(validatePlan(p, ctx)).toContain('w1: model "gpt-9" is not in the list of models');
   });
 
   it('checks duplicate keys, unknown dependencies and cycles', () => {

@@ -17,6 +17,7 @@ import {
   clipText,
   harnessToolId,
   titleFromRequest,
+  providerOf,
 } from '@harness/shared';
 import type {
   AgentDefinition,
@@ -63,7 +64,7 @@ import type { EventsHub } from '../services/events-hub.ts';
 import type { HealthService } from '../services/health.ts';
 import type { MailboxService, MailRow } from '../services/mailbox.ts';
 import type { McpService } from '../services/mcp.ts';
-import type { ModelsService } from '../services/models.ts';
+import type { ModelCatalog } from '../services/model-catalog.ts';
 import type { PermissionRulesService } from '../services/permission-rules.ts';
 import type { PlanLimitsService } from '../services/plan-limits.ts';
 import { noticeText, withNotice } from '../services/restores.ts';
@@ -161,7 +162,7 @@ export type SessionManagerDeps = {
   db: Db;
   log: Logger;
   settings: Pick<SettingsService, 'get'>;
-  models: Pick<ModelsService, 'has' | 'label'>;
+  models: Pick<ModelCatalog, 'forStart' | 'label'>;
   mcp: Pick<McpService, 'pick'>;
   agents: Pick<AgentsService, 'forSession' | 'ready'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
@@ -369,16 +370,17 @@ export class SessionManager implements SessionTraffic {
     const { db, settings, models, events, hub } = this.#deps;
     const { workspacesDir } = this.#requireRunner();
     const sessionId = newId();
-    const model = start.overrides?.model ?? start.agent.model;
-    const provider = models.has(model, 'ollama') ? 'ollama' : 'anthropic';
+    // From here on the full ID: a resume or a newer SDK does not change the model of a session.
+    const model = await models.forStart(start.overrides?.model ?? start.agent.model);
+    const provider = providerOf(model);
     // An Ollama session has no effort.
     const effort = provider === 'ollama' ? null : (start.overrides?.effort ?? start.agent.effort ?? null);
     this.#requireAuth(provider);
     const { claudeMd } = await this.#deps.workspaces.scan(start.workspace);
     const snapshot = buildSnapshot({
       sessionId,
-      agent: start.agent,
-      ...(start.overrides && { overrides: start.overrides }),
+      agent: { ...start.agent, model },
+      ...(start.overrides && { overrides: { ...start.overrides, model } }),
       role: start.role,
       authMode: settings.get('claude.auth_mode'),
       cwd: `${workspacesDir.replace(/\/+$/, '')}/${start.workspace}`,

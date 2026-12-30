@@ -8,6 +8,7 @@ import { RunnerConnection } from './connection.ts';
 import { execProcess, resolveClaudeExecutable, sdkVersion } from './claude-cli.ts';
 import { registerHandlers } from './handlers.ts';
 import { checkLimits } from './limits.ts';
+import { checkModel, listModels } from './models.ts';
 import { takeSecrets } from './secrets.ts';
 import { SessionService } from './sessions.ts';
 import { SnapshotService } from './snapshots.ts';
@@ -68,6 +69,8 @@ const sessions = new SessionService({
 // Not one per connection: its queue has to outlive a reconnect.
 const snapshots = new SnapshotService({ workspacesDir: config.workspacesDir, sessionsDir: config.claudeConfigDir, env: process.env, log });
 
+const modelsDeps = () => ({ query, env: process.env, executable: claudeExecutable(), oauthToken: config.oauthToken });
+
 const connection = new RunnerConnection({
   url: config.appUrl,
   secret: config.secret,
@@ -88,6 +91,8 @@ const connection = new RunnerConnection({
       claudeExecutable,
       env: process.env,
       checkLimits: (request) => checkLimits({ query, env: process.env, executable: claudeExecutable(), oauthToken: config.oauthToken }, request),
+      listModels: () => listModels(modelsDeps()),
+      checkModel: (request) => checkModel(modelsDeps(), request),
       sessions,
       snapshots,
     }),

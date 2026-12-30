@@ -1,22 +1,24 @@
 import { useMemo } from 'react';
 import { OLLAMA_PREFIX } from '@harness/shared';
 import type { Plan, PlanMain, PlanVersionDto } from '@harness/shared';
-import { formatUpdated, formatUsd, modelLabel } from '@/lib/format.ts';
+import { formatUpdated, formatUsd } from '@/lib/format.ts';
 import { RUN_TEXT, afterText, planChanges, questionText, shownPlan } from '@/lib/plan-history.ts';
 import type { ShownChange } from '@/lib/plan-history.ts';
 import { Card, CardHint, CardText } from './cards/card.tsx';
 import { ChangeView, changeCount } from './change-view.tsx';
 import { TextSection, planBudget } from './plan-card.tsx';
 import { Button } from './ui/button.tsx';
+import { useModelLabel } from '@/lib/queries.ts';
 
 /**
  * An older version of the plan (DESIGN.md "ประวัติแผน"): what the current one changed, then the
  * whole old plan. Nothing in it can be edited or confirmed.
  */
 export function PlanVersionCard({ version, current, onBack }: { version: PlanVersionDto; current: PlanVersionDto; onBack: () => void }) {
+  const modelLabel = useModelLabel();
   const plan = shownPlan(version);
   const now = shownPlan(current);
-  const changes = useMemo(() => planChanges(plan, now), [plan, now]);
+  const changes = useMemo(() => planChanges(plan, now, modelLabel), [plan, now, modelLabel]);
   const from = `v${version.version}`;
   const to = `v${current.version}`;
   const edited = [version, current].filter((v) => v.edited !== null).map((v) => `v${v.version}`);
@@ -113,6 +115,7 @@ function ChangeRow({ change: { label, values, diff }, from, to }: { change: Show
 
 /** The sessions of the plan as text: the table of the Plan card without its controls. */
 function SessionsList({ plan, caption }: { plan: Plan; caption: string }) {
+  const modelLabel = useModelLabel();
   const row = (key: string, { agent, model, effort, budget_usd }: Omit<PlanMain, 'prompt'>, start: string) => (
     <tr key={key} className="border-t border-hair">
       <th scope="row" className="py-1.5 pr-3 text-left font-semibold">

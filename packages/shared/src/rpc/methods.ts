@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Effort, SessionPermissionMode } from '../enums.ts';
 import { HarnessToolName } from '../harness-tools.ts';
+import { ModelRow } from '../models.ts';
 import { SessionConfig } from '../session-config.ts';
 import { ListedSnapshot, RestorePaths, RestoreResult, SnapshotChanges, SnapshotId } from '../snapshots.ts';
 import { WorkspaceName } from '../workspace.ts';
@@ -70,6 +71,17 @@ export const runnerApi = {
     'auth.status': { params: z.strictObject({}), result: AuthStatusResult },
     /** One minimal request on the plan. Its SDK messages carry the current plan limits. */
     'limits.check': { params: z.strictObject({ model: z.string().min(1), effort: Effort }), result: z.strictObject({ messages: z.array(z.unknown()) }) },
+    /** What Claude Code offers this login (`supportedModels()`), from a query that names no model. Asks no model anything. */
+    'models.list': { params: z.strictObject({}), result: z.strictObject({ models: z.array(ModelRow) }) },
+    /**
+     * What Claude Code knows about one ID: its row, which a made-up ID has too, and with `exists` whether the
+     * login has it (`setModel()`, one request of one token). `exists` in the answer is null when that could not be
+     * found out, and `reason` says why.
+     */
+    'models.check': {
+      params: z.strictObject({ model: z.string().min(1), exists: z.boolean() }),
+      result: z.strictObject({ row: ModelRow.nullable(), exists: z.boolean().nullable(), reason: z.string().nullable() }),
+    },
     'workspace.create': { params: z.strictObject({ name: WorkspaceName }), result: WorkspaceCreateResult },
     'workspace.scan': { params: z.strictObject({ name: WorkspaceName }), result: WorkspaceScanResult },
     /**

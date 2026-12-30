@@ -6,7 +6,7 @@ import { agentState, canRunAs } from '@harness/shared';
 import type { AgentDefinition, AgentDetail, AgentDto, AgentFrontmatter, AgentIssue, SessionRole, ValidateAgentResponse } from '@harness/shared';
 import { HttpError } from '../http-error.ts';
 import type { McpService } from '../services/mcp.ts';
-import type { ModelsService } from '../services/models.ts';
+import type { ModelCatalog } from '../services/model-catalog.ts';
 import { parseAgent } from './parse.ts';
 import type { ParsedAgent } from './parse.ts';
 import { FolderWatcher } from './watcher.ts';
@@ -17,9 +17,11 @@ type LoadedAgent = { content: string; parsed: ParsedAgent };
 
 export type AgentsServiceDeps = {
   dir: string;
-  models: Pick<ModelsService, 'has'>;
+  models: Pick<ModelCatalog, 'problem'>;
   mcp: Pick<McpService, 'load'>;
   log: Logger;
+  /** After every read of the folder. */
+  onReload?: () => void;
 };
 
 /**
@@ -62,6 +64,7 @@ export class AgentsService {
     this.#agents = agents;
     const broken = [...agents].filter(([, a]) => a.parsed.errors.length > 0).map(([name]) => name);
     this.#deps.log.info({ agents: agents.size, ...(broken.length > 0 && { broken }) }, 'loaded agents');
+    this.#deps.onReload?.();
   }
 
   list(): AgentDto[] {
@@ -149,13 +152,14 @@ export class AgentsService {
     return { name, state: agentState(issues), issues, frontmatter: parsed.frontmatter };
   }
 
-  /** Worked out on every read, because models.yaml and mcp.json change on their own. */
+  /** Worked out on every read, because the list of models and mcp.json change on their own. */
   #warnings({ frontmatter, lineOf }: ParsedAgent): AgentIssue[] {
     if (!frontmatter) return [];
     const warnings: AgentIssue[] = [];
     const warn = (message: string, at: PropertyKey[]) => warnings.push({ severity: 'warning', message, line: lineOf(at) });
     try {
-      if (!this.#deps.models.has(frontmatter.model)) warn(`model: ${frontmatter.model} is not in config/models.yaml.`, ['model']);
+      const problem = this.#deps.models.problem(frontmatter.model, { unlisted: true });
+      if (problem) warn(`model: ${problem}`, ['model']);
     } catch {
       warn('model: config/models.yaml cannot be read.', ['model']);
     }

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
-import { HARNESS_EVENT, HARNESS_TOOLS, REPORT_SUMMARY_MAX_WORDS, SessionError, canRunAs, countWords } from '@harness/shared';
+import { HARNESS_EVENT, HARNESS_TOOLS, REPORT_SUMMARY_MAX_WORDS, SessionError, canRunAs, countWords, providerOf } from '@harness/shared';
 import type {
   AgentDefinition,
   ApprovalDecision,
@@ -25,7 +25,7 @@ import { HttpError } from '../http-error.ts';
 import type { ApprovalsService } from '../services/approvals.ts';
 import { ridesAlong } from '../services/mailbox.ts';
 import type { MailboxService, MailRow, WorkerReport } from '../services/mailbox.ts';
-import type { ModelsService } from '../services/models.ts';
+import type { ModelCatalog } from '../services/model-catalog.ts';
 import type { SessionEventsService, StoredEvent } from '../services/session-events.ts';
 import type { SessionStatusService } from '../services/session-status.ts';
 import type { SettingsService } from '../services/settings.ts';
@@ -60,7 +60,7 @@ export type OrchestratorDeps = {
   approvals: Pick<ApprovalsService, 'create' | 'expire' | 'pendingForSession' | 'pendingForTask' | 'resolve' | 'updateRequest'>;
   events: Pick<SessionEventsService, 'announce' | 'last' | 'lastText' | 'store' | 'unsent'>;
   mailbox: MailboxService;
-  models: Pick<ModelsService, 'has' | 'label'>;
+  models: Pick<ModelCatalog, 'label'>;
   settings: Pick<SettingsService, 'get'>;
   status: Pick<SessionStatusService, 'set' | 'refreshTask'>;
   usage: Pick<UsageService, 'taskTotal'>;
@@ -304,7 +304,7 @@ export class Orchestrator {
       if (error instanceof HttpError) return { kind: 'answer', answer: refused(`${key} cannot start. ${error.message}`) };
       throw error;
     }
-    const provider = this.#deps.models.has(model, 'ollama') ? 'ollama' : 'anthropic';
+    const provider = providerOf(model);
     const budgetUsd = Math.min(planned.budget_usd, approved.budgetCapUsd);
     return {
       kind: 'card',
@@ -340,7 +340,7 @@ export class Orchestrator {
     }
     if (brief === undefined) return refuse(`${key} is not in the approved plan, so it needs a brief: a worker starts with an empty context. Call spawn_worker again with key, brief and agent.`);
     const { model } = definition;
-    const provider = this.#deps.models.has(model, 'ollama') ? 'ollama' : 'anthropic';
+    const provider = providerOf(model);
     const budgetUsd = definition.budget_usd;
     return {
       kind: 'card',

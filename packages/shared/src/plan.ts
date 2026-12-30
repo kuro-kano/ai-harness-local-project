@@ -120,7 +120,7 @@ export function validatePlan(plan: Plan, ctx: PlanValidationContext): string[] {
   const mainRole = agents.get(plan.main.agent);
   if (mainRole === undefined) errors.push(`main: agent "${plan.main.agent}" does not exist`);
   else if (!canRunAs(mainRole, 'main')) errors.push(`main: agent "${plan.main.agent}" cannot run as main`);
-  if (!models.has(plan.main.model)) errors.push(`main: model "${plan.main.model}" is not in models.yaml`);
+  if (!models.has(plan.main.model)) errors.push(`main: model "${plan.main.model}" is not in the list of models`);
   if (!(plan.main.budget_usd > 0)) errors.push('main: budget_usd must be greater than 0');
 
   const keys = new Set<string>();
@@ -131,7 +131,7 @@ export function validatePlan(plan: Plan, ctx: PlanValidationContext): string[] {
     const role = agents.get(w.agent);
     if (role === undefined) errors.push(`${w.key}: agent "${w.agent}" does not exist`);
     else if (!canRunAs(role, 'worker')) errors.push(`${w.key}: agent "${w.agent}" cannot run as a worker`);
-    if (!models.has(w.model)) errors.push(`${w.key}: model "${w.model}" is not in models.yaml`);
+    if (!models.has(w.model)) errors.push(`${w.key}: model "${w.model}" is not in the list of models`);
     if (!(w.budget_usd > 0)) errors.push(`${w.key}: budget_usd must be greater than 0`);
   }
   for (const w of plan.workers) {

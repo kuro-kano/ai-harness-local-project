@@ -2,11 +2,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentFrontmatter, ModelEntry, diffPlans } from '@harness/shared';
+import { AgentFrontmatter, diffPlans } from '@harness/shared';
 import type { Plan } from '@harness/shared';
 import { TREE_MAX_PATHS, buildPlannerInput, buildRedraftMessage, buildReplayMessage, buildRetryMessage, buildRevisionMessage, isRetryMessage } from '../src/planner/input.ts';
 import type { CatalogAgent, PlannerInput } from '../src/planner/input.ts';
 import { PLANNER_PROMPT_FILE, loadPlannerPrompt } from '../src/planner/prompt.ts';
+import type { PlannerModel } from '../src/services/model-catalog.ts';
 import { sessionTools } from '../src/sessions/config-builder.ts';
 import { startHarness, tempDir } from './helpers.ts';
 
@@ -23,11 +24,11 @@ const AGENTS = [
   agent({ name: 'local-helper', description: 'Small jobs.', role: 'worker', model: 'ollama:qwen3', tools: ['Read', 'WebSearch'], mcp: ['files'] }),
 ];
 
-const MODELS = [
-  { id: 'claude-opus-5-5', provider: 'anthropic', label: 'Opus 5.5', context: 1_000_000, price: { input: 4, output: 20 } },
-  { id: 'claude-haiku-5-5', provider: 'anthropic', label: 'Haiku 5.5', context: 1_000_000, price: { input: 0.1, output: 0.5 } },
-  { id: 'ollama:qwen3', provider: 'ollama', context: 65_536, price: { input: 0, output: 0 } },
-].map((m) => ModelEntry.parse(m));
+const MODELS: PlannerModel[] = [
+  { id: 'opus', provider: 'anthropic', label: 'Opus 5.5', context: 1_000_000, price: { input: 4, output: 20 } },
+  { id: 'haiku', provider: 'anthropic', label: 'Haiku 5.5', context: 1_000_000, price: { input: 0.1, output: 0.5 } },
+  { id: 'ollama:qwen3', provider: 'ollama', label: null, context: 65_536, price: { input: 0, output: 0 } },
+];
 
 const input = (patch: Partial<PlannerInput> = {}): PlannerInput => ({
   agents: AGENTS,
@@ -112,10 +113,10 @@ Tools: Read, Write, AskUserQuestion
 
 # Models
 
-Use these ids for model. Local models (ollama:) run on this machine at no cost, and effort does not apply to them.
+Use these ids for model, or the model of the agent you pick, as its entry above names it. Local models (ollama:) run on this machine at no cost, and effort does not apply to them.
 
-- claude-opus-5-5 (Opus 5.5): $4 input and $20 output per million tokens, context 1000000 tokens
-- claude-haiku-5-5 (Haiku 5.5): $0.1 input and $0.5 output per million tokens, context 1000000 tokens
+- opus (Opus 5.5): $4 input and $20 output per million tokens, context 1000000 tokens
+- haiku (Haiku 5.5): $0.1 input and $0.5 output per million tokens, context 1000000 tokens
 - ollama:qwen3: local, free, context 65536 tokens
 
 # Limits
@@ -294,8 +295,8 @@ Keep it short.
 
 describe('buildRetryMessage', () => {
   it('lists the problems and asks for the whole plan again', () => {
-    expect(buildRetryMessage(['main: model "gpt-9" is not in models.yaml', 'total budget $6.00 exceeds the task cap $5.00'])).toBe(`The harness checked your plan and found these problems:
-- main: model "gpt-9" is not in models.yaml
+    expect(buildRetryMessage(['main: model "gpt-9" is not in the list of models', 'total budget $6.00 exceeds the task cap $5.00'])).toBe(`The harness checked your plan and found these problems:
+- main: model "gpt-9" is not in the list of models
 - total budget $6.00 exceeds the task cap $5.00
 
 Answer again with the whole plan: fix these and keep everything else unchanged.`);

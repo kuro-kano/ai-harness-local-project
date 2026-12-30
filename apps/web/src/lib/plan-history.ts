@@ -3,7 +3,8 @@ import { OLLAMA_PREFIX, assumedOption, diffLines, diffPlans } from '@harness/sha
 import type { LineDiff, Plan, PlanChange, PlanQuestion, PlanVersionDto, PlanWorker, TaskDetail } from '@harness/shared';
 import { useCooldown } from './cooldown.ts';
 import type { Cooldown } from './cooldown.ts';
-import { modelLabel, usdInputText } from './format.ts';
+import { usdInputText } from './format.ts';
+import type { ModelLabel } from './format.ts';
 import type { Change } from './tools.ts';
 
 /** The version list and the comparison with the current plan (DESIGN.md "ประวัติแผน"). */
@@ -38,7 +39,7 @@ export function questionText(q: PlanQuestion): string {
 
 const budgetText = (usd: number) => `$${usdInputText(usd)}`;
 
-function workerText(w: PlanWorker): string {
+function workerText(w: PlanWorker, modelLabel: ModelLabel): string {
   const effort = w.model.startsWith(OLLAMA_PREFIX) ? [] : [w.effort];
   return [w.agent, modelLabel(w.model), ...effort, budgetText(w.budget_usd), RUN_TEXT[w.run], ...(w.depends_on.length > 0 ? [afterText(w.depends_on)] : [])].join(' · ');
 }
@@ -87,14 +88,14 @@ export type ShownChange = {
 };
 
 // The values are unknown to diffPlans; each field has the type `Plan` gives it.
-const FIELDS: Record<string, { label: (session: string) => string; text: (value: unknown) => string }> = {
+const FIELDS: Record<string, { label: (session: string) => string; text: (value: unknown, modelLabel: ModelLabel) => string }> = {
   title: { label: () => 'ชื่องาน', text: String },
   summary_th: { label: () => 'สรุป', text: String },
   mode: { label: () => 'รูปแบบ', text: (v) => MODE_TEXT[v as Plan['mode']] },
   questions: { label: () => 'คำถามของ Planner', text: (v) => (v as PlanQuestion[]).map(questionText).join('\n') },
   assumptions: { label: () => 'สมมติฐาน', text: (v) => (v as string[]).join('\n') },
   agent: { label: (s) => `Agent ของ ${s}`, text: String },
-  model: { label: (s) => `Model ของ ${s}`, text: (v) => modelLabel(v as string) },
+  model: { label: (s) => `Model ของ ${s}`, text: (v, modelLabel) => modelLabel(v as string) },
   effort: { label: (s) => `Effort ของ ${s}`, text: String },
   budget_usd: { label: (s) => `Budget ของ ${s}`, text: (v) => budgetText(v as number) },
   run: { label: (s) => `การเริ่มของ ${s}`, text: (v) => RUN_TEXT[v as PlanWorker['run']] },
@@ -108,10 +109,10 @@ function fieldOf(path: string): { session: string; field: string } {
   return { session: path.slice(path.startsWith('workers.') ? 'workers.'.length : 0, Math.max(last, 0)), field: path.slice(last + 1) };
 }
 
-function showChange({ path, kind, before, after }: PlanChange): ShownChange {
+function showChange({ path, kind, before, after }: PlanChange, modelLabel: ModelLabel): ShownChange {
   if (kind !== 'changed') {
     const worker = (kind === 'added' ? after : before) as PlanWorker;
-    const text = workerText(worker);
+    const text = workerText(worker, modelLabel);
     return kind === 'added'
       ? { path, label: `เพิ่ม ${worker.key}`, values: { before: '', after: text }, diff: textDiff('', worker.brief) }
       : { path, label: `ตัด ${worker.key} ออก`, values: { before: text, after: '' }, diff: textDiff(worker.brief, '') };
@@ -119,16 +120,16 @@ function showChange({ path, kind, before, after }: PlanChange): ShownChange {
   const { session, field } = fieldOf(path);
   if (LONG_FIELDS.includes(field)) return { path, label: `${field} ของ ${session}`, values: null, diff: textDiff(before as string, after as string) };
   const { label, text } = FIELDS[field]!;
-  return { path, label: label(session), values: { before: text(before), after: text(after) }, diff: null };
+  return { path, label: label(session), values: { before: text(before, modelLabel), after: text(after, modelLabel) }, diff: null };
 }
 
 /**
  * What changed from one plan to another, in the order of the plan. A difference that nothing on the
  * page shows is left out: the `header` of a question, or the line end after a prompt.
  */
-export const planChanges = (before: Plan, after: Plan): ShownChange[] =>
+export const planChanges = (before: Plan, after: Plan, modelLabel: ModelLabel): ShownChange[] =>
   diffPlans(before, after)
-    .map(showChange)
+    .map((change) => showChange(change, modelLabel))
     .filter(({ values, diff }) => (values && values.before !== values.after) || (diff && diff.lines.length > 0));
 
 // --- which version the panel shows ----------------------------------------------

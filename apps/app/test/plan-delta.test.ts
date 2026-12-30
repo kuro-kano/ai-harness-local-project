@@ -360,12 +360,12 @@ describe('spawn_worker outside the plan', () => {
     const { taskId, main } = await startTask();
     expect(await spawnW3(main, {}, 'toolu_a')).toEqual(PENDING);
     const [card] = cards(taskId);
-    // From the agent: its model with the label of models.yaml, its effort and its budget. The switch is off.
+    // From the agent: its model with the name of the version behind it, its effort and its budget. The switch is off.
     expect(card!.request).toEqual({
       toolUseId: 'toolu_a',
       key: 'w3',
       agent: 'coder',
-      model: 'claude-sonnet-5-5',
+      model: 'sonnet',
       modelLabel: 'Sonnet 5.5',
       effort: 'high',
       provider: 'anthropic',

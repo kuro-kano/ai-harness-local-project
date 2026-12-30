@@ -3,10 +3,10 @@ import { useState } from 'react';
 import { plannerLamp } from '@harness/shared';
 import type { PlanVersionDto, TaskDetail } from '@harness/shared';
 import { errorText } from '@/lib/error-text.ts';
-import { formatClock, formatDuration, formatUpdated, formatUsd, modelLabel } from '@/lib/format.ts';
+import { formatClock, formatDuration, formatUpdated, formatUsd } from '@/lib/format.ts';
 import { mostlyCached, versionText } from '@/lib/plan-history.ts';
 import type { PlanHistory } from '@/lib/plan-history.ts';
-import { useTaskAction, useUsage } from '@/lib/queries.ts';
+import { useModelLabel, useTaskAction, useUsage } from '@/lib/queries.ts';
 import { useNow } from '@/lib/use-now.ts';
 import { Lamp } from './lamp.tsx';
 import { plannerText } from './session-line.tsx';
@@ -18,6 +18,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.tsx';
  * and in ⋯ the latest draft, what the Planner cost and every version of the plan.
  */
 export function PlannerStrip({ detail, history }: { detail: TaskDetail; history: PlanHistory }) {
+  const modelLabel = useModelLabel();
   const { planner } = detail;
   const [open, setOpen] = useState(false);
   const show = (planId: string) => {
@@ -54,6 +55,7 @@ export function PlannerStrip({ detail, history }: { detail: TaskDetail; history:
 }
 
 function PlannerDetails({ detail, shownId, onShow }: { detail: TaskDetail; shownId: string | undefined; onShow: (planId: string) => void }) {
+  const modelLabel = useModelLabel();
   const { planner, plans } = detail;
   const now = useNow(1000);
   const action = useTaskAction(detail.task.id);

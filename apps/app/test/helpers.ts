@@ -6,7 +6,7 @@ import { pino } from 'pino';
 import type { Logger } from 'pino';
 import type { WebSocket } from 'ws';
 import { JsonRpcPeer, RPC_ERROR, RUNNER_CHANNEL_PATH, RpcError, appApi, runnerApi } from '@harness/shared';
-import type { AppApi, AuthStatusResult, ListedSnapshot, RestoreResult, RunnerApi, RunnerTurnsParams, SessionConfig, SnapshotChanges, ToolResultFile, WorkspaceCreateResult, WorkspaceScanResult, WsEvent } from '@harness/shared';
+import type { AppApi, AuthStatusResult, ListedSnapshot, ModelRow, RestoreResult, RunnerApi, RunnerTurnsParams, SessionConfig, SnapshotChanges, ToolResultFile, WorkspaceCreateResult, WorkspaceScanResult, WsEvent } from '@harness/shared';
 import type { AppConfig } from '../src/config.ts';
 import { createHarness } from '../src/harness.ts';
 import type { Harness } from '../src/harness.ts';
@@ -142,6 +142,10 @@ export type FakeRunnerOptions = {
   authStatus?: () => AuthStatusResult | Promise<AuthStatusResult>;
   /** The SDK messages that limits.check returns; throw to refuse it. */
   limitsCheck?: (request: { model: string; effort: string }) => unknown[] | Promise<unknown[]>;
+  /** What Claude Code offers the login; throw to refuse. Without it: the families at version 5.5. */
+  models?: () => ModelRow[] | Promise<ModelRow[]>;
+  /** Answers models.check. Without it every ID exists. */
+  modelCheck?: (request: { model: string; exists: boolean }) => { row: ModelRow | null; exists: boolean | null; reason: string | null } | Promise<{ row: ModelRow | null; exists: boolean | null; reason: string | null }>;
   workspaceCreate?: (name: string) => WorkspaceCreateResult | Promise<WorkspaceCreateResult>;
   /** Send runner.hello after connecting (default true). */
   hello?: boolean;
@@ -189,6 +193,10 @@ export type FakeRunner = {
   authStatusCalls: number;
 };
 
+/** A row of supportedModels(). */
+export const modelRow = (value: string, resolvedModel: string, more: Partial<ModelRow> = {}): ModelRow => ({ value, resolvedModel, displayName: value, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], autoMode: true, ...more });
+const DEFAULT_ROWS = [modelRow('sonnet', 'claude-sonnet-5-5'), modelRow('fable', 'claude-fable-5-2'), modelRow('opus', 'claude-opus-5-5'), modelRow('haiku', 'claude-haiku-5-5')];
+
 export const OAUTH_STATUS: AuthStatusResult = {
   loggedIn: true,
   authMethod: 'oauth_token',
@@ -214,6 +222,8 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
           return options.authStatus ? options.authStatus() : OAUTH_STATUS;
         });
         peer.handle('limits.check', async (request) => ({ messages: (await options.limitsCheck?.(request)) ?? [] }));
+        peer.handle('models.list', async () => ({ models: options.models ? await options.models() : [modelRow('default', 'claude-opus-5-5'), ...DEFAULT_ROWS] }));
+        peer.handle('models.check', ({ model, exists }) => options.modelCheck?.({ model, exists }) ?? { row: modelRow(model, model), exists: exists ? true : null, reason: null });
         peer.handle('workspace.create', ({ name }) =>
           options.workspaceCreate
             ? options.workspaceCreate(name)

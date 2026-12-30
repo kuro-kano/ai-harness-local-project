@@ -23,6 +23,7 @@ export const WsEvent = z.discriminatedUnion('type', [
     kind: ApprovalKind,
   }),
   z.object({ type: z.literal('approval.resolved'), approvalId: z.string() }),
+  z.object({ type: z.literal('models.updated') }),
   z.object({ type: z.literal('usage.updated'), taskId: z.string().nullable() }),
 ]);
 export type WsEvent = z.infer<typeof WsEvent>;

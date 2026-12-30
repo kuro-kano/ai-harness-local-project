@@ -2,7 +2,7 @@
 name: writer
 description: Writes and edits documents in the workspace, such as guides, READMEs, reports and articles.
 role: both
-model: claude-sonnet-5-5
+model: sonnet
 effort: medium
 system_prompt: custom
 tools: [Read, Write, Edit, Glob, Grep]

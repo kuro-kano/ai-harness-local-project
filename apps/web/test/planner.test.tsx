@@ -150,7 +150,7 @@ describe('a plan that waits', () => {
     const plan = version();
     const { user } = openTask(planning({ state: 'waiting' }, [plan]));
     const strip = await screen.findByRole('group', { name: 'สถานะของ Planner' });
-    expect(strip).toHaveTextContent('Planner · Opus 5.5 · xhigh');
+    await waitFor(() => expect(strip).toHaveTextContent('Planner · Opus 5.5 · xhigh'));
     await user.click(within(strip).getByRole('button', { name: 'รายละเอียดของ Planner' }));
     const details = within(await screen.findByRole('dialog', { name: 'รายละเอียดของ Planner' }));
     expect(details.getByText('Opus 5.5 · effort xhigh')).toBeInTheDocument();
@@ -208,7 +208,7 @@ describe('words', () => {
 
   it('an error answer keeps its list of details, and only a list of strings', async () => {
     mockApi({
-      'POST /plans/p1/approve': errorResponse(400, 'plan_invalid', 'The plan does not pass its checks.', ['main: model "x" is not in models.yaml']),
+      'POST /plans/p1/approve': errorResponse(400, 'plan_invalid', 'The plan does not pass its checks.', ['main: model "x" is not in the list of models']),
       'POST /plans/p2/approve': errorResponse(400, 'plan_invalid', 'The plan does not pass its checks.', [{ path: 'main' }]),
       'POST /tasks/t1/done': errorResponse(409, 'task_active', 'Stop the task first.'),
     });
@@ -220,7 +220,7 @@ describe('words', () => {
       }
       throw new Error(`${path} was not refused`);
     };
-    expect(await refused('/plans/p1/approve')).toMatchObject({ status: 400, code: 'plan_invalid', details: ['main: model "x" is not in models.yaml'] });
+    expect(await refused('/plans/p1/approve')).toMatchObject({ status: 400, code: 'plan_invalid', details: ['main: model "x" is not in the list of models'] });
     expect((await refused('/plans/p2/approve')).details).toEqual([]);
     expect((await refused('/tasks/t1/done')).details).toEqual([]);
   });

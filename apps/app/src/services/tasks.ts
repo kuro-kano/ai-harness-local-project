@@ -7,7 +7,7 @@ import { events, plannerTurns, plans, sessions, tasks, usage, workspaces } from 
 import { isRetryMessage } from '../planner/input.ts';
 import { sessionMode } from '../sessions/config-builder.ts';
 import type { ApprovalsService } from './approvals.ts';
-import type { ModelsService } from './models.ts';
+import type { ModelCatalog } from './model-catalog.ts';
 import type { SessionEventsService } from './session-events.ts';
 import type { SettingsService } from './settings.ts';
 
@@ -16,7 +16,7 @@ export type TasksServiceDeps = {
   approvals: Pick<ApprovalsService, 'pendingForTask'>;
   events: Pick<SessionEventsService, 'last'>;
   agents: Pick<AgentsService, 'ready'>;
-  models: Pick<ModelsService, 'load'>;
+  models: Pick<ModelCatalog, 'ids'>;
   settings: Pick<SettingsService, 'get'>;
   /** What each node of the session line says (`SessionManager.nodesOf`). */
   lines: {
@@ -40,7 +40,7 @@ export class TasksService {
   planValidation(taskBudgetCapUsd: number): PlanValidationContext {
     let modelIds: string[] = [];
     try {
-      modelIds = this.#deps.models.load().models.map((m) => m.id);
+      modelIds = this.#deps.models.ids();
     } catch {
       // A broken models.yaml: every model is unknown, as the Agents page says too.
     }

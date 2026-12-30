@@ -19,6 +19,7 @@ import { HealthService } from './services/health.ts';
 import { LimitRefreshService } from './services/limit-refresh.ts';
 import { MailboxService } from './services/mailbox.ts';
 import { McpService } from './services/mcp.ts';
+import { ModelCatalog } from './services/model-catalog.ts';
 import { ModelsService } from './services/models.ts';
 import { OllamaClient } from './services/ollama.ts';
 import { PermissionRulesService } from './services/permission-rules.ts';
@@ -63,20 +64,34 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
   const models = new ModelsService(path.join(config.configDir, 'models.yaml'));
   if (models.ensureSeeded()) log.info({ file: models.file }, 'wrote default models.yaml');
   models.load();
+  try {
+    const added = models.addMissing(options.now?.() ?? new Date());
+    if (added.length > 0) log.info({ added, file: models.file }, 'added the models that models.yaml had not');
+  } catch (error) {
+    // Prices only: app works without them.
+    log.warn({ err: error, file: models.file }, 'could not add the missing models to models.yaml');
+  }
 
   const ollama = new OllamaClient(config.ollamaUrl, { fetch: options.fetch });
-  const settings = new SettingsService(db, models, ollama, log.child({ service: 'settings' }));
+  const catalog = new ModelCatalog({ db, file: models, ollama, log: log.child({ service: 'models' }), now: options.now });
+  const settings = new SettingsService(db, models, catalog, ollama, log.child({ service: 'settings' }));
 
   const mcp = new McpService(path.join(config.configDir, 'mcp.json'));
   const localModel = settings.get('ollama.worker_model') ?? settings.get('ollama.job_model') ?? models.byProvider('ollama')[0]?.id ?? null;
   const seededAgents = seedAgents(config.agentsDir, localModel);
   if (seededAgents.length > 0) log.info({ agents: seededAgents }, 'wrote the default agents');
-  const agents = new AgentsService({ dir: config.agentsDir, models, mcp, log: log.child({ service: 'agents' }) });
+  const agents = new AgentsService({ dir: config.agentsDir, models: catalog, mcp, log: log.child({ service: 'agents' }), onReload: () => void catalog.checkUsed() });
   agents.watch();
   const plannerPrompt = loadPlannerPrompt();
 
   const runner = new RunnerHub(log.child({ service: 'runner-hub' }), { heartbeatMs: options.runnerHeartbeatMs });
   const events = new EventsHub();
+  catalog.bind({
+    runner,
+    events,
+    used: () => [settings.get('planner.model'), ...agents.list().flatMap((a) => a.frontmatter?.model ?? [])],
+    apiCheck: () => (settings.get('claude.auth_mode') === 'api_key' ? (id) => health.hasModel(id) : null),
+  });
   const usage = new UsageService({ db, settings, models, events, log: log.child({ service: 'usage' }), now: options.now });
   const planLimits = new PlanLimitsService({ db, settings, events, now: options.now });
   const approvals = new ApprovalsService({ db, events, log: log.child({ service: 'approvals' }), now: options.now });
@@ -92,7 +107,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     db,
     log: log.child({ service: 'sessions' }),
     settings,
-    models,
+    models: catalog,
     mcp,
     agents,
     workspaces,
@@ -113,13 +128,13 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     queueCheckMs: options.queueCheckMs,
   });
   const undo = new UndoService({ db, runner, sessions, restores });
-  const tasks = new TasksService({ db, approvals, events: sessionEvents, agents, models, settings, lines: sessions });
+  const tasks = new TasksService({ db, approvals, events: sessionEvents, agents, models: catalog, settings, lines: sessions });
   const planner = new PlannerService({
     config,
     db,
     log: log.child({ service: 'planner' }),
     settings,
-    models,
+    models: catalog,
     agents,
     workspaces,
     runner,
@@ -133,12 +148,13 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     prompt: plannerPrompt,
   });
   runner.serve(routeTraffic(planner, sessions));
-  const limitRefresh = new LimitRefreshService({ settings, runner, planLimits, usage, health, log: log.child({ service: 'limit-refresh' }) });
+  const limitRefresh = new LimitRefreshService({ settings, models: catalog, runner, planLimits, usage, health, log: log.child({ service: 'limit-refresh' }) });
   const ctx: AppContext = {
     config,
     log,
     db,
     models,
+    catalog,
     mcp,
     agents,
     settings,

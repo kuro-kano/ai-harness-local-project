@@ -5,8 +5,8 @@ import { Link } from 'react-router';
 import { sessionLamp } from '@harness/shared';
 import type { SessionDto } from '@harness/shared';
 import { errorText } from '@/lib/error-text.ts';
-import { formatUsd, modelLabel, sessionName } from '@/lib/format.ts';
-import { useAutoAccept, useSessionAction } from '@/lib/queries.ts';
+import { formatUsd, sessionName } from '@/lib/format.ts';
+import { useAutoAccept, useModelLabel, useSessionAction } from '@/lib/queries.ts';
 import { canResume, canStop } from '@/lib/session-actions.ts';
 import { todoList } from '@/lib/todos.ts';
 import type { Todo, TodoStatus } from '@/lib/todos.ts';
@@ -37,6 +37,7 @@ type Props = {
 
 /** One line above the composer about the session it writes to. The ⋯ button opens the rest. */
 export function SessionStrip(props: Props) {
+  const modelLabel = useModelLabel();
   const { session } = props;
   const name = sessionName(session);
   // TODO(P4): Query.getContextUsage(), here and in the meter below.
@@ -127,6 +128,7 @@ function AutoAccept({ session }: { session: SessionDto }) {
 }
 
 function SessionDetails({ session, transcript, asks, undo }: Props) {
+  const modelLabel = useModelLabel();
   const action = useSessionAction(session.id);
   const { info } = transcript;
   const tools = info?.tools ?? [];

@@ -1,13 +1,14 @@
 import { FIXED_SETTINGS } from '@harness/shared';
-import type { AgentFrontmatter, ModelEntry, PlanAnswers, PlanChange } from '@harness/shared';
+import type { AgentFrontmatter, PlanAnswers, PlanChange } from '@harness/shared';
 import { dataBlock, visible } from '../data-block.ts';
+import type { PlannerModel } from '../services/model-catalog.ts';
 import { sessionTools } from '../sessions/config-builder.ts';
 
 /**
  * What the harness sends the Planner (DESIGN.md "วางแผน" items 3 and 6), as pure functions.
  *
  * The first message is the cached prefix of every draft of a task, so the same data always gives
- * the same bytes: agents sorted by name, models in models.yaml order, paths sorted by their
+ * the same bytes: agents sorted by name, models in the order of the list, paths sorted by their
  * characters (never by locale), numbers written without locale, and no time, random value or id
  * anywhere. The request and the file tree are data blocks, which the system prompt tells the
  * Planner to treat as content and not as instructions.
@@ -36,7 +37,7 @@ export type WorkspaceFiles = { files: readonly string[]; truncated: boolean };
 
 export type PlannerInput = {
   agents: readonly CatalogAgent[];
-  models: readonly ModelEntry[];
+  models: readonly PlannerModel[];
   limits: PlannerLimits;
   workspace: WorkspaceFiles;
   request: string;
@@ -70,15 +71,15 @@ function agentsSection(agents: readonly CatalogAgent[]): string {
   ].join('\n\n');
 }
 
-function modelsSection(models: readonly ModelEntry[]): string {
+function modelsSection(models: readonly PlannerModel[]): string {
   const lines = models.map((m) =>
     m.provider === 'ollama'
       ? `- ${m.id}: local, free, context ${m.context} tokens`
-      : `- ${m.id}${m.label ? ` (${m.label})` : ''}: $${m.price.input} input and $${m.price.output} output per million tokens, context ${m.context} tokens`,
+      : `- ${m.id}${m.label ? ` (${m.label})` : ''}: ${m.price ? `$${m.price.input} input and $${m.price.output} output per million tokens` : 'price unknown'}${m.context ? `, context ${m.context} tokens` : ''}`,
   );
   return [
     '# Models',
-    'Use these ids for model. Local models (ollama:) run on this machine at no cost, and effort does not apply to them.',
+    'Use these ids for model, or the model of the agent you pick, as its entry above names it. Local models (ollama:) run on this machine at no cost, and effort does not apply to them.',
     lines.length > 0 ? lines.join('\n') : 'No models.',
   ].join('\n\n');
 }

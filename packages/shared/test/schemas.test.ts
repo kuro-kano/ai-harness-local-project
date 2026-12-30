@@ -76,7 +76,7 @@ describe('settings', () => {
   it('seeds the values from DESIGN.md "Defaults & configuration"', () => {
     expect(SETTINGS_DEFAULTS).toMatchObject({
       'claude.auth_mode': 'subscription',
-      'planner.model': 'claude-opus-5-5',
+      'planner.model': 'opus',
       'planner.effort': 'xhigh',
       'planner.skip_by_default': false,
       'budget.task_usd': 5,

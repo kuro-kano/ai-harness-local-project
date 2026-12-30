@@ -146,13 +146,13 @@ describe('seedAgents', () => {
       return [name, f!.role, f!.model, f!.effort, f!.permission_mode, f!.budget_usd, f!.max_turns];
     });
     expect(rows).toEqual([
-      ['assistant', 'main', 'claude-sonnet-5-5', 'medium', 'default', 5, 30],
-      ['coder', 'both', 'claude-sonnet-5-5', 'high', 'acceptEdits', 5, 80],
+      ['assistant', 'main', 'sonnet', 'medium', 'default', 5, 30],
+      ['coder', 'both', 'sonnet', 'high', 'acceptEdits', 5, 80],
       ['local-helper', 'worker', 'ollama:qwen3:4b', undefined, 'dontAsk', 5, 15],
-      ['orchestrator', 'main', 'claude-opus-5-5', 'high', 'default', 5, 40],
-      ['researcher', 'worker', 'claude-sonnet-5-5', 'medium', 'dontAsk', 5, 40],
-      ['reviewer', 'worker', 'claude-sonnet-5-5', 'high', 'dontAsk', 5, 40],
-      ['writer', 'both', 'claude-sonnet-5-5', 'medium', 'acceptEdits', 5, 40],
+      ['orchestrator', 'main', 'opus', 'high', 'default', 5, 40],
+      ['researcher', 'worker', 'sonnet', 'medium', 'dontAsk', 5, 40],
+      ['reviewer', 'worker', 'sonnet', 'high', 'dontAsk', 5, 40],
+      ['writer', 'both', 'sonnet', 'medium', 'acceptEdits', 5, 40],
     ]);
   });
 
@@ -221,9 +221,9 @@ describe('agents in the app', () => {
     const { agents } = AgentsResponse.parse((await call('GET', '')).json());
     expect(agents.map((a) => [a.name, a.state])).toEqual(SEEDED.map((name) => [name, name === 'local-helper' ? 'warning' : 'valid']));
     expect(agents.find((a) => a.name === 'local-helper')!.issues).toEqual([
-      { severity: 'warning', message: `model: ${LOCAL_MODEL_PLACEHOLDER} is not in config/models.yaml.`, line: 5 },
+      { severity: 'warning', message: `model: ${LOCAL_MODEL_PLACEHOLDER} is not in the list of models.`, line: 5 },
     ]);
-    // The warning follows models.yaml without touching the agent.
+    // The warning follows the list without touching the agent.
     h.ctx.models.addOllamaModels(['choose-a-model']);
     expect(state('local-helper')).toBe('valid');
   });
@@ -281,10 +281,10 @@ describe('agents in the app', () => {
   it('validates without saving', async () => {
     const validate = async (content: string) => ValidateAgentResponse.parse((await call('POST', '/validate', { name: 'tester', content })).json());
     expect(await validate(agentMd())).toEqual({ state: 'valid', issues: [] });
-    expect(await validate(agentMd({ mcp: '[files]', model: 'claude-old' }))).toEqual({
+    expect(await validate(agentMd({ mcp: '[files]', model: 'gpt-9' }))).toEqual({
       state: 'warning',
       issues: [
-        { severity: 'warning', message: 'model: claude-old is not in config/models.yaml.', line: 5 },
+        { severity: 'warning', message: 'model: gpt-9 is not in the list of models.', line: 5 },
         { severity: 'warning', message: 'mcp: files is not in config/mcp.json.', line: 11 },
       ],
     });
@@ -301,7 +301,7 @@ describe('agents in the app', () => {
     expect(start('nobody', 'main')).toThrow('There is no agent "nobody"');
     expect(start('researcher', 'main')).toThrow('"researcher" is a worker agent and cannot run as main');
     expect(start('orchestrator', 'worker')).toThrow('cannot run as worker');
-    expect(start('local-helper', 'worker')).toThrow('is not in config/models.yaml');
+    expect(start('local-helper', 'worker')).toThrow('is not in the list of models');
     save({ mcp: '[files]' });
     expect(start('tester', 'main')).toThrow('files is not in config/mcp.json');
     writeFileSync(h.ctx.mcp.file, JSON.stringify({ mcpServers: { files: { command: 'mcp-files' } } }));

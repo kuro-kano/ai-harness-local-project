@@ -155,6 +155,22 @@ export class HealthService {
     return { state: 'error', code: 'api_unreachable', detail: `GET /v1/models answered HTTP ${res.status}.` };
   }
 
+  /** Whether the API key has a model. The runner cannot ask in API-key mode, because it holds no key. */
+  async hasModel(id: string): Promise<{ exists: boolean | null; reason: string | null }> {
+    const key = this.#deps.config.anthropicApiKey;
+    if (!key) return { exists: null, reason: 'ANTHROPIC_API_KEY is not set in .env.' };
+    try {
+      const { ok, status } = await this.#fetch(`${this.#deps.config.anthropicApiUrl}/v1/models/${encodeURIComponent(id)}`, {
+        headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (ok || status === 404) return { exists: ok, reason: null };
+      return { exists: null, reason: `GET /v1/models/${id} answered HTTP ${status}.` };
+    } catch (error) {
+      return { exists: null, reason: `GET /v1/models/${id} failed: ${errorMessage(error)}` };
+    }
+  }
+
   async checkOllama(): Promise<OllamaHealth> {
     const ollama = this.#deps.ollama;
     const base = { url: ollama.baseUrl, minVersion: OLLAMA_MIN_VERSION };

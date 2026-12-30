@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Plan, PlannerError, TaskDetail, TaskListItem } from '@harness/shared';
 import { plannerTurns, plans, tasks, usage, workspaces } from '../src/db/schema.ts';
 import { newId } from '../src/ids.ts';
-import { browser, login, startHarness } from './helpers.ts';
+import { browser, connectRunner, login, startHarness } from './helpers.ts';
 import type { TestHarness } from './helpers.ts';
 
 let h: TestHarness;
@@ -80,7 +80,7 @@ describe('a planning task', () => {
     const d = await detail(id);
     expect(d.planner).toMatchObject({ state: 'waiting', startedAt: 1500 });
     expect(d.plans.map((p) => [p.version, p.status, p.warnings])).toEqual([
-      [2, 'proposed', ['main: model "gpt-9" is not in models.yaml', 'total budget $3.00 exceeds the task cap $2.00']],
+      [2, 'proposed', ['main: model "gpt-9" is not in the list of models', 'total budget $3.00 exceeds the task cap $2.00']],
       [1, 'superseded', []],
     ]);
     expect(d.plans[0]).toMatchObject({ plan: { main: { budget_usd: 3 } }, edited: null, message: null, costUsd: null, durationMs: null, cacheHitRate: null });
@@ -120,7 +120,7 @@ describe('a planning task', () => {
     const id = planningTask({ plannerStatus: 'ready' });
     addPlan(id, 1, 'proposed', plan());
     h.ctx.db.update(plans).set({ editedJson: plan({ model: 'gpt-9' }) }).where(eq(plans.taskId, id)).run();
-    expect((await detail(id)).plans[0]).toMatchObject({ edited: plan({ model: 'gpt-9' }), warnings: ['main: model "gpt-9" is not in models.yaml'] });
+    expect((await detail(id)).plans[0]).toMatchObject({ edited: plan({ model: 'gpt-9' }), warnings: ['main: model "gpt-9" is not in the list of models'] });
   });
 
   it("charges the Planner's usage rows to the Planner, not other rows without a session", async () => {
@@ -144,6 +144,8 @@ describe('a planning task', () => {
 describe('plan validation for the card', () => {
   it('names the agents that can start, the models, the limit on workers of now, and the cap', async () => {
     const id = planningTask();
+    await connectRunner(h);
+    await h.ctx.catalog.refresh();
     const { planValidation } = await detail(id);
     // local-helper has no Ollama model in a fresh harness, so it cannot start and is left out.
     expect(planValidation).toEqual({
@@ -155,7 +157,7 @@ describe('plan validation for the card', () => {
         { name: 'reviewer', role: 'worker' },
         { name: 'writer', role: 'both' },
       ],
-      modelIds: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+      modelIds: ['opus', 'sonnet', 'haiku', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
       maxWorkers: 5,
       taskBudgetCapUsd: 2,
     });

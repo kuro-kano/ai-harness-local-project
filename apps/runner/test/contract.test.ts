@@ -643,6 +643,40 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     expect([...rows].map((r) => [r.model, r.tokens.input, r.tokens.output])).toEqual([['claude-sonnet-5-5', 10, 5], ['claude-sonnet-5-5', 10, 5]]);
   });
 
+  describe('the list of models', () => {
+    const messagesSince = (before: number) => api.calls.slice(before).filter((c) => c.path === '/v1/messages');
+    const leftovers = () => readdirSync(tmpdir()).filter((name) => name.startsWith('harness-models-'));
+    afterEach(() => api.modelFailures.clear());
+
+    it('models.list names every family with the version behind it, without a request to a model', async () => {
+      const before = api.calls.length;
+      const { models } = await peer().request('models.list', {}, { timeoutMs: SLOW });
+      console.info(`[contract] models.list: ${models.map((m) => `${m.value}=${m.resolvedModel}`).join(', ')}`);
+      expect(models.map((m) => m.value)).toEqual(expect.arrayContaining(['opus', 'sonnet', 'haiku', 'fable']));
+      for (const m of models.filter((one) => one.value !== 'default')) {
+        expect(m.resolvedModel).toMatch(new RegExp(`^claude-${m.value}-`));
+        expect(m).toMatchObject({ autoMode: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] });
+      }
+      expect(messagesSince(before)).toEqual([]);
+      expect(leftovers()).toEqual([]);
+    });
+
+    it('models.check knows an older ID, and refuses a made-up one', async () => {
+      const check = async (model: string, exists = true) => {
+        const before = api.calls.length;
+        const answer = await peer().request('models.check', { model, exists }, { timeoutMs: SLOW });
+        return { ...answer, requests: messagesSince(before).map((c) => [c.body?.model, c.body?.max_tokens]) };
+      };
+      expect(await check('claude-opus-5-5')).toMatchObject({ exists: true, reason: null, row: { value: 'claude-opus-5-5', autoMode: true }, requests: [['claude-opus-5-5', 1]] });
+      expect(await check('claude-opus-5-5', false)).toMatchObject({ exists: null, row: { value: 'claude-opus-5-5' }, requests: [] });
+      api.modelFailures.set('claude-made-up-1', { status: 404, message: 'model: claude-made-up-1' });
+      expect(await check('claude-made-up-1')).toMatchObject({ exists: false, reason: "Model 'claude-made-up-1' not found" });
+      api.modelFailures.set('claude-opus-5-5', { status: 403, message: 'Not allowed' });
+      expect(await check('claude-opus-5-5')).toMatchObject({ exists: null, reason: expect.stringContaining('model not changed') });
+      expect(leftovers()).toEqual([]);
+    });
+  });
+
   describe('plan limits', () => {
     const resetsAt = Math.floor(Date.now() / 1000) + 3600;
     const set = (status: string, utilization: string, more: Record<string, string> = {}) => {

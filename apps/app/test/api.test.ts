@@ -33,7 +33,8 @@ describe('settings API', () => {
     const body = SettingsResponse.parse(res.json());
     expect(body.values).toEqual(SETTINGS_DEFAULTS);
     expect(body.meta).toMatchObject({ anthropicApiKeySet: false, passwordSource: 'env', writersPerWorkspace: 1, ollamaModels: [] });
-    expect(body.meta.plannerModels.map((m) => m.id)).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(body.meta.plannerModels.map((m) => m.id)).toEqual(expect.arrayContaining(['opus', 'sonnet', 'haiku', 'claude-opus-5-5']));
+    expect(body.meta.plannerModels.filter((m) => m.id.includes('fable'))).toEqual([]);
     expect(JSON.stringify(body)).not.toContain('correct horse');
   });
 

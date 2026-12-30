@@ -9,7 +9,7 @@ import { NativeSelect } from '@/components/ui/native-select.tsx';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
 import { ApiRequestError } from '@/lib/api.ts';
-import { useOllamaModels, useSettings, useUpdateSettings } from '@/lib/queries.ts';
+import { useModelLabel, useOllamaModels, useSettings, useUpdateSettings } from '@/lib/queries.ts';
 import { applyTheme } from '@/lib/theme.ts';
 
 const headingClass = 'm-0 font-condensed text-title font-semibold tracking-[-0.015em]';
@@ -59,6 +59,7 @@ function SettingsForm({ data }: { data: SettingsResponse }) {
   const dirty = Object.keys(patch).length > 0;
   const invalid = !SettingsSchema.safeParse(draft).success;
 
+  const modelLabel = useModelLabel();
   const ollama = useOllamaModels();
   const ollamaOptions = mergeOllamaOptions(data.meta.ollamaModels, ollama.data?.map((m) => m.name) ?? []);
 
@@ -205,7 +206,7 @@ function SettingsForm({ data }: { data: SettingsResponse }) {
         </Row>
         {ollama.isError ? <p className="m-0 text-small text-muted">ดึงรายการ model จาก Ollama ไม่ได้ แสดงเฉพาะที่อยู่ใน models.yaml</p> : null}
         <SwitchRow
-          label={`Fallback เป็น ${FIXED_SETTINGS.fallbackModel} (effort ${FIXED_SETTINGS.fallbackEffort}) เมื่อ Ollama ล่ม`}
+          label={`Fallback เป็น ${modelLabel(FIXED_SETTINGS.fallbackModel)} (effort ${FIXED_SETTINGS.fallbackEffort}) เมื่อ Ollama ล่ม`}
           checked={draft['ollama.fallback_enabled']}
           onChange={(v) => set('ollama.fallback_enabled', v)}
         />

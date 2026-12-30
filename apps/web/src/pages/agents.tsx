@@ -10,8 +10,8 @@ import { Input } from '@/components/ui/input.tsx';
 import { Label } from '@/components/ui/label.tsx';
 import { ApiRequestError } from '@/lib/api.ts';
 import { errorText } from '@/lib/error-text.ts';
-import { modelLabel } from '@/lib/format.ts';
-import { useAgent, useAgents, useSaveAgent, validateAgent } from '@/lib/queries.ts';
+
+import { useAgent, useAgents, useModelLabel, useSaveAgent, validateAgent } from '@/lib/queries.ts';
 import { useUi } from '@/stores/ui.ts';
 
 const AgentEditor = lazy(() => import('@/components/agent-editor.tsx'));
@@ -27,7 +27,7 @@ export const agentTemplate = (name: string) => `---
 name: ${name}
 description: What this agent does, in one sentence.
 role: both                   # main | worker | both
-model: claude-sonnet-5-5     # or ollama:<model>, without effort
+model: sonnet                # or a full model ID, or ollama:<model> without effort
 effort: medium               # low | medium | high | xhigh | max
 system_prompt: custom        # custom | claude_code
 tools: [Read, Glob, Grep]    # or claude_code
@@ -96,6 +96,7 @@ export function AgentsPage() {
 }
 
 function AgentLink({ name, agent, unsaved }: { name: string; agent?: AgentDto; unsaved: boolean }) {
+  const modelLabel = useModelLabel();
   const { lamp, text } = agent ? STATE[agent.state] : { lamp: 'queue' as const, text: 'agent ใหม่' };
   const about = [text, agent?.frontmatter?.role, agent?.frontmatter && modelLabel(agent.frontmatter.model), unsaved && 'ยังไม่บันทึก'];
   return (

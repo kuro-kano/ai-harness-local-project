@@ -2,7 +2,7 @@
 name: orchestrator
 description: Leads a task that is split across worker sessions. Reads the workspace, delegates, checks the results and answers the user. Does not edit files.
 role: main
-model: claude-opus-5-5
+model: opus
 effort: high
 system_prompt: custom
 tools: [Read, Glob, Grep, AskUserQuestion]
