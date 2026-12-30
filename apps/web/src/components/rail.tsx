@@ -68,7 +68,7 @@ export function Rail() {
   const now = useNow(60_000);
 
   return (
-    <aside aria-label="รายการงาน" className="box-border flex flex-[1_1_240px] flex-col gap-5 px-4 py-5 min-[880px]:sticky min-[880px]:top-0 min-[880px]:h-screen min-[880px]:max-w-[300px] min-[880px]:overflow-y-auto">
+    <aside aria-label="รายการงาน" className="box-border flex min-w-0 flex-[1_1_240px] flex-col gap-5 px-4 py-5 min-[880px]:sticky min-[880px]:top-0 min-[880px]:h-screen min-[880px]:max-w-[300px] min-[880px]:overflow-y-auto">
       <Link to="/" className="px-2 font-condensed text-[22px] font-semibold tracking-[-0.01em] text-ink no-underline hover:text-ink">
         Harness
       </Link>
