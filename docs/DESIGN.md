@@ -785,6 +785,16 @@ task เป็น `idle` เมื่อไม่มี session ทำงาน�
 13. **extra usage**: ยอมให้ paid credit หนึ่ง message ตามที่เป็นมาตั้งแต่ P1 ข้างสวิตช์ Fable ใน Settings บอกว่ามีแค่การปิด usage credits ใน claude.ai (Settings > Usage) ที่กันได้ทั้งหมด step 8a วัดด้วย API ปลอมว่า Claude Code ส่ง field ไหนของ `rate_limit_event` (ดู "สิ่งที่ตรวจแล้ว") ถ้ามี event ที่บอกว่าใช้ส่วนของ Fable ไปเท่าไร app หยุดก่อน message ที่จะเสียเงิน ไม่ใช่หลังจากนั้น
 14. **แถว `default` ของ `supportedModels()`** ไม่ขึ้นใน picker เพราะมันคือตระกูลหนึ่งในรายการอยู่แล้ว
 
+ส่วนเพิ่มของ user (2026-12-30) ปิดช่องว่างของแผน commit ที่ทำอยู่ใน docs/PROGRESS.md:
+
+15. **ID ที่ `supportedModels()` ไม่มีในรายการ** ไม่มีแถวที่บอก effort และ auto mode ของมัน แต่ query ที่เริ่มด้วย ID นั้นได้แถวเพิ่มหนึ่งแถวที่บอกทั้งสองอย่าง (model ที่ไม่มี เช่น `claude-haiku-4-5` ไม่มี field ทั้งสอง) app อ่านจากแถวนั้น ID ผิดก็ได้แถวเพิ่มเหมือนกัน จึงมีแค่ `setModel()` ที่บอกได้ว่า ID มีจริง จนกว่าจะตรวจ ID ได้ เสนอเท่าที่มีให้วันนี้: effort ทุกระดับและอนุมัติอัตโนมัติ
+16. **Ollama ต่อไม่ได้**: model ของ Ollama ใน `config/models.yaml` ยังอยู่ในรายการ โดยบอกว่าใช้ไม่ได้พร้อมเหตุผล agent ที่ใช้ model นั้นไม่กลายเป็น invalid และ app ไม่รอ Ollama ตอนเริ่ม
+17. **รายการ model ใน Settings** (ที่ของข้อ 2): ทุก model พร้อม version และราคา, ปุ่มรีเฟรช, เพิ่ม ID และลบ ID ที่ user เพิ่มเอง ID ที่ agent หรือ setting ยังใช้อยู่ลบไม่ได้ และหน้านั้นบอกว่าอะไรใช้อยู่
+18. **การ์ด Plan delta**: picker อยู่บนการ์ดทั้งสองแบบ คือ worker นอกแผนและ "รอฉันกด" คำตอบของ user ส่ง model และ effort ที่เลือกไปด้วย
+19. **Planner ระหว่างที่ Ollama ต่อไม่ได้**: input ของ Planner ไม่มี model ของ Ollama และไม่มี agent ที่ใช้ model ของ Ollama เพราะ worker แบบนั้นจะค้างที่ "รอ Ollama ว่าง" ตลอดไป
+20. **จำนวน token ที่ model ใหม่อ่านซ้ำ** (ข้อ 5) มาจาก request ล่าสุดของ session ในตาราง usage ส่วน context meter ยังอยู่ใน P4
+21. **เครื่องหมายของค่าประมาณ** (ข้อ 8): หน้า Usage ยังเป็น placeholder จนถึง P4 เครื่องหมายจึงเป็นคำว่า "ประมาณ" หน้าจำนวนเงินทุกที่ที่หน้าเว็บแสดง (หัวของ task และ budget ของ session ใน ⋯)
+
 **ที่โค้ดหรือ doc นี้ตัดสินไว้แล้ว และยังเป็นแบบเดิม** (อ่านจากโค้ดที่ f8b70a9):
 
 - Planner effort มีแค่ `xhigh` และ `high` ("Defaults & configuration", `PlannerEffort`) picker ของ Planner จึงเสนอสองค่านี้เท่าที่ model รองรับ
