@@ -9,7 +9,7 @@ const AddAllowRules = z.object({
   rules: z.array(z.object({ toolName: z.string().min(1), ruleContent: z.string().optional() })),
 });
 
-/** Covers Write and NotebookEdit too; `Write(./**)` does nothing (SDK 0.3.337). */
+/** Covers Write and NotebookEdit too; `Write(./**)` does nothing (SDK 0.3.358). */
 const EDIT_WORKSPACE = 'Edit(./**)';
 const WRITES_FILES = ['Write', 'Edit', 'NotebookEdit'];
 /** They ask only outside the workspace, and the SDK then suggests the whole folder, for a Bash command that reads there too. */

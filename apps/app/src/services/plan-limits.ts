@@ -12,7 +12,7 @@ const WindowInfo = z.object({ status: maybe(PlanLimitStatus), utilization: maybe
 type WindowInfo = z.infer<typeof WindowInfo>;
 
 /**
- * `rate_limit_info` of the SDK's rate_limit_event (checked against SDK 0.3.337). Its own fields
+ * `rate_limit_info` of the SDK's rate_limit_event (checked against SDK 0.3.358). Its own fields
  * describe the window named by rateLimitType; `unifiedWindows` is not in the SDK's types.
  */
 const RateLimitInfo = WindowInfo.extend({

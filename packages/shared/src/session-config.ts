@@ -5,7 +5,7 @@ import { PermissionRule, ToolName } from './permission-rule.ts';
 /**
  * What app sends with session.start: every query() option the runner needs, already
  * decided by app (DESIGN.md "runner ↔ app"). Names follow the Agent SDK's `Options`
- * (checked against @anthropic-ai/claude-agent-sdk 0.3.337).
+ * (checked against @anthropic-ai/claude-agent-sdk 0.3.358).
  */
 
 /**
@@ -35,7 +35,7 @@ export const ALWAYS_DENIED_PATHS = ['Read(//proc/**)'] as const;
 export const ALWAYS_DENIED = [...ALWAYS_DENIED_TOOLS, ...ALWAYS_DENIED_PATHS] as const;
 
 /**
- * What `tools: claude_code` in an AGENT.md stands for: the claude_code preset of SDK 0.3.337
+ * What `tools: claude_code` in an AGENT.md stands for: the claude_code preset of SDK 0.3.358
  * without ALWAYS_DENIED_TOOLS. A list and not the preset itself, because Anthropic can add tools
  * to the preset from its server. The contract test fails when the two differ: decide for each new
  * tool whether it belongs here or above.

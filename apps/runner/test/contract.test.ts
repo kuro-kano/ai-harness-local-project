@@ -796,7 +796,7 @@ describe('contract with the bundled Claude Code', { timeout: 3 * SLOW }, () => {
     const alwaysDenied = preset.filter((t) => (ALWAYS_DENIED_TOOLS as readonly string[]).includes(t));
     expect(preset.filter((t) => !alwaysDenied.includes(t))).toEqual([...CLAUDE_CODE_TOOLS].sort());
     // Nothing denies these here, so they stand for a tool the server turns on. The list keeps them out.
-    expect(alwaysDenied).toEqual(expect.arrayContaining(['Agent', 'DesignSync']));
+    expect(alwaysDenied).toEqual(expect.arrayContaining(['Agent', 'CronCreate']));
     expect(await toolsWith([...CLAUDE_CODE_TOOLS])).toEqual([...CLAUDE_CODE_TOOLS].sort());
     // Why the schema refuses this name.
     expect(await toolsWith(['Default'])).toEqual(preset);
@@ -1170,7 +1170,7 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
     const id = 'auto-plan-mode';
     await startSession(id, { permissionMode: 'auto', tools });
     await turn(id, call('EnterPlanMode', {}));
-    expect(await attempt(id, call('ExitPlanMode', { plan: 'Do it.' }), () => ({ behavior: 'allow' }))).toMatchObject({ asked: 1 });
+    expect(await attempt(id, call('ExitPlanMode', {}), () => ({ behavior: 'allow' }))).toMatchObject({ asked: 1 });
     expect(await attempt(id, prints(1))).toEqual({ asked: 0, output: '2' });
     expect(modes(id)).toEqual(['auto', 'plan', 'auto']);
   });
@@ -1181,11 +1181,11 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
     await startSession(id, { permissionMode: 'acceptEdits', tools });
     const reported = () => messages(id).filter((m) => m.subtype === 'status' && m.permissionMode).map((m) => m.permissionMode);
     await turn(id, call('EnterPlanMode', {}));
-    expect(await attempt(id, call('ExitPlanMode', { plan: 'Do it.' }), () => ({ behavior: 'allow' }))).toMatchObject({ asked: 1 });
+    expect(await attempt(id, call('ExitPlanMode', {}), () => ({ behavior: 'allow' }))).toMatchObject({ asked: 1 });
     expect(reported()).toEqual(['plan', 'acceptEdits']);
     await turn(id, call('EnterPlanMode', {}));
     expect(await setMode(id, 'auto')).toEqual({ mode: 'auto' });
-    expect(await attempt(id, call('ExitPlanMode', { plan: 'Do it.' }))).toEqual({ asked: 0, output: expect.stringContaining('You are not in plan mode') });
+    expect(await attempt(id, call('ExitPlanMode', {}))).toEqual({ asked: 0, output: expect.stringContaining('You are not in plan mode') });
     expect(reported()).toEqual(['plan', 'acceptEdits', 'plan', 'auto']);
   });
 
@@ -1285,7 +1285,7 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
   });
 
   /** Why the runner has a hook and does not use these settings. If this fails, read DESIGN.md "ความต่างของ SDK" row 30 again. */
-  it("the SDK's own settings would also ask about every Bash command that names a path outside, in auto too, and take tools away", async () => {
+  it("the SDK's own settings would take tools away; in auto they no longer ask about a Bash command that names a path outside", async () => {
     const id = crypto.randomUUID();
     const { hooks: _hooks, ...options } = buildQueryOptions(sessionConfig(id, { workspace: 'auto-settings', permissionMode: 'auto' }), {
       env: runnerEnv(),
@@ -1308,7 +1308,8 @@ describe('auto-accept: the auto mode', { timeout: 3 * SLOW }, () => {
     const ours = await run(options.settings);
     const theirs = await run({ permissions: { blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true } });
     expect(ours.asked).toEqual([]);
-    expect(theirs.asked).toEqual(['Bash']);
+    // SDK 0.3.337 asked here too.
+    expect(theirs.asked).toEqual([]);
     expect(ours.available.filter((t) => !theirs.available.includes(t))).toEqual(['EnterWorktree', 'ExitWorktree']);
   });
 
@@ -1424,7 +1425,7 @@ describe('harness tools', { timeout: 3 * SLOW }, () => {
       expect(callsOf(id).slice(before)).toEqual([{ id, toolUseId: asksFor(id).at(-1)!.params.toolUseId, tool, args: input }]);
     }
 
-    await turn(id, call('ExitPlanMode', { plan: 'Do it.' }), allow);
+    await turn(id, call('ExitPlanMode', {}), allow);
     const asked = asksFor(id).length;
     await turn(id, use('spawn_worker', { key: 'w2' }));
     await turn(id, use('message_worker', { key: 'w2', text: 'Go on.' }));

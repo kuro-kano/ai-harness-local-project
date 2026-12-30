@@ -114,6 +114,9 @@ export function buildQueryOptions(
     // Read only in `auto`, which can be turned on at any time. Given to the process directly, so
     // settingSources below does not matter to it.
     ...(!local && { settings: { autoMode: { environment: ['$defaults', hostContainment(config.cwd, runner.sessionsDir, config.sessionId)] } } }),
+    // On the command line, as until now: left out, this SDK warns that its default will change. What is in
+    // there is no secret.
+    ...(!local && { settingsDelivery: 'argv' as const }),
     // Claude Code names a new session with a model call of its own, which sends the user's message
     // again (DESIGN.md "ความต่างของ SDK" row 19). The harness names its tasks itself: with a title
     // the session never makes that call. A resumed session keeps the title of its first start.

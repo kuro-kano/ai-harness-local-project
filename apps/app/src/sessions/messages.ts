@@ -2,7 +2,7 @@ import type { SessionErrorCode } from '@harness/shared';
 import { BUDGET_EXCEEDED_PREFIX } from '../gateway/errors.ts';
 
 /**
- * What app reads from the SDK's messages (checked against SDK 0.3.337). The runner forwards them
+ * What app reads from the SDK's messages (checked against SDK 0.3.358). The runner forwards them
  * unchecked, so every field can be missing.
  */
 export type SdkMessage = {

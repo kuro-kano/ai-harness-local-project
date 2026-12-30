@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 /**
  * Permission rules as the SDK writes them in allowedTools: `WebSearch`, `Bash(npm test *)`,
- * `Edit(./**)`. Checked against SDK 0.3.337.
+ * `Edit(./**)`. Checked against SDK 0.3.358.
  */
 
 /**

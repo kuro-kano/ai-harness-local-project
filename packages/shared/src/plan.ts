@@ -73,7 +73,7 @@ export type Plan = z.infer<typeof Plan>;
 /**
  * The JSON schema the Planner answers with, for at most `maxWorkers` workers (`workers.max_per_plan`).
  * Claude Code refuses an answer with more by itself, and one with a key that WorkerKey does not allow
- * (measured with SDK 0.3.337), so the Planner corrects it within the same draft. It checks answers with
+ * (measured with SDK 0.3.358), so the Planner corrects it within the same draft. It checks answers with
  * draft-07 and refuses to start with Zod's draft 2020-12 `$schema`, so the schema is made for draft-07
  * and sent without `$schema`.
  */

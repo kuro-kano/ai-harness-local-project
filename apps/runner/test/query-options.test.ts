@@ -96,7 +96,8 @@ describe('buildQueryOptions', () => {
 
   it("tells the check of auto mode about the shared container, next to Claude Code's own entries and nothing else", () => {
     for (const permissionMode of ['default', 'auto'] as const) {
-      const { settings } = build({ permissionMode });
+      const { settings, settingsDelivery } = build({ permissionMode });
+      expect(settingsDelivery).toBe('argv');
       expect(settings).toEqual({ autoMode: { environment: ['$defaults', hostContainment('/workspaces/demo', '/sessions', 's1')] } });
     }
     const entry = hostContainment('/workspaces/demo', '/sessions', 's1');

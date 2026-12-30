@@ -223,11 +223,11 @@ Order since 2026-12-25 (the user): 6a, then 7, 8, 8a, 8b and 9, one step per ses
   - [x] Every commit: no new model ID in code; every new table or column that points at `tasks`, `sessions` or `workspaces` has an explicit `ON DELETE`; nothing new on disk outside `snapshots/<workspace>` and `planner-<task id>` (decision 10)
 - [ ] Step 8a. Free choice of models (DESIGN.md "เลือก model ได้อิสระ", decided by the user on 2026-12-25)
   - [x] First: the user's answers to the open questions of 2026-12-25, written into DESIGN.md (2026-12-27: decisions 10 to 14 of "เลือก model ได้อิสระ"; the code's $0 for an unknown model and the seed written only when the file is missing are no longer listed as kept)
-  - [ ] Commit 1, the SDK (decision 1): the newest `@anthropic-ai/claude-agent-sdk` in `apps/runner/package.json` and `pnpm-lock.yaml` (0.3.358 on npm on 2026-12-25; 0.3.354 at least)
-    - [ ] The whole `contract.test.ts` once. If "the end of a turn, which the write lock waits for" fails: back to 0.3.337, stop, and show the user what changed
-    - [ ] A tool that is new in the `claude_code` preset makes "CLAUDE_CODE_TOOLS is the claude_code preset …" fail: it goes into `ALWAYS_DENIED_TOOLS` (`packages/shared/src/session-config.ts`) until the user decides
-    - [ ] Measured again with this version, into the log: the rows of `supportedModels()` and that it sends no model request; `setModel()` with a full ID (one small request, a wrong ID refused there, effort kept); a session started with a wrong ID; the cache after a switch; `system/model_refusal_fallback` if the fake API can cause one; `cleanupPeriodDays` in `settings` (for step 8b)
-    - [ ] Also measured (decisions 12, 13): the list with the user's real login, in both modes, from a query that names no model; which `rate_limit_event` fields Claude Code sends as Fable's share fills (`seven_day_overage_included`, `isUsingOverage`, `overageEnabled`, `utilization`, `surpassedThreshold`, `errorCode: "credits_required"`), if the fake API can play it
+  - [x] Commit 1, the SDK (decision 1): the newest `@anthropic-ai/claude-agent-sdk` in `apps/runner/package.json` and `pnpm-lock.yaml` (0.3.358 on npm on 2026-12-25; 0.3.354 at least)
+    - [x] The whole `contract.test.ts` once. If "the end of a turn, which the write lock waits for" fails: back to 0.3.337, stop, and show the user what changed
+    - [x] A tool that is new in the `claude_code` preset makes "CLAUDE_CODE_TOOLS is the claude_code preset …" fail: it goes into `ALWAYS_DENIED_TOOLS` (`packages/shared/src/session-config.ts`) until the user decides
+    - [x] Measured again with this version, into the log: the rows of `supportedModels()` and that it sends no model request; `setModel()` with a full ID (one small request, a wrong ID refused there, effort kept); a session started with a wrong ID; the cache after a switch; `system/model_refusal_fallback` if the fake API can cause one; `cleanupPeriodDays` in `settings` (for step 8b)
+    - [x] Also measured (decisions 12, 13): the list with the user's real login, in both modes, from a query that names no model; which `rate_limit_event` fields Claude Code sends as Fable's share fills (`seven_day_overage_included`, `isUsingOverage`, `overageEnabled`, `utilization`, `surpassedThreshold`, `errorCode: "credits_required"`), if the fake API can play it
     - Files: `apps/runner/package.json`, `pnpm-lock.yaml`, `apps/runner/test/contract.test.ts`, maybe `packages/shared/src/session-config.ts`, `docs/DESIGN.md`
     - DESIGN.md to correct: the heading and first paragraph of "ความต่างของ SDK (ตรวจกับ SDK 0.3.337)", and each "SDK 0.3.337" that says what was measured, only where it was measured again
   - [ ] Commit 2, one list of models (decisions 2, 3)
@@ -311,7 +311,8 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 - In progress: none.
 - The user's browser check of step 8 passed (reported on 2026-12-30). Step 8 is done.
 - The user added seven points to the plan of 8a on 2026-12-30 (decisions 15 to 21 of "เลือก model ได้อิสระ"). Commits 1 and 2 are one session, commits 3 and 4 the next.
-- Next: step 8a, commit 1 (the SDK), then commit 2 (one list of models). Order: 8a, 8b, 9.
+- Done: step 8a commit 1 (the SDK, 0.3.358).
+- Next: step 8a, commit 2 (one list of models). Order: 8a, 8b, 9.
 - Open:
   - New SDK version: the write lock goes by `command_lifecycle`, which nothing documents. When the contract tests "the end of a turn, which the write lock waits for" fail, do not take that version before this is solved.
   - Why a session waits is in the session line since step 8 commits 2a and 2b (`TaskDetail.nodes`). Main is told by `spawn_worker` and `list_workers`. A message that waits says "รอส่ง" since step 8 commit 3.
@@ -873,3 +874,15 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - `checks/ui.mjs` does not run through any more. (1) Started right after `stack.sh fresh`, as `checks/README.md` says, it stops at the login: `ready()` in `lib.mjs` logs in on every try while the stack starts, which uses up the 5 logins a minute. (2) Started once the runner is healthy, every check passes up to Confirm; then it waits for the row "คิด…" of main's transcript, which is inside the fold row of a finished round, most likely since step 6a. Nothing after that point ran. Not repaired: it belongs to step 9. `dod.mjs` was not run. Chromium had to be installed once (`pnpm exec playwright install chromium`).
 - Files: `apps/web/src/components/rail.tsx`, this file.
 - Tests: typecheck and lint pass; 1,626 tests pass in 75 files.
+
+### Step 8a, commit 1: the SDK (2026-12-30)
+
+- `@anthropic-ai/claude-agent-sdk` 0.3.337 to 0.3.358 (CLI 2.1.358), still npm's newest.
+- "the end of a turn, which the write lock waits for" passes. Unchanged, 9 of the 101 contract tests failed, for the user's three reasons and no other: `ExitPlanMode` with a plan in its input (6), `DesignSync` gone from the preset and no tool new (2), `blockReadsOutsideWorkingDirectories` no longer asks about Bash in auto mode (1). The tests are corrected, no code of ours was wrong.
+- `settingsDelivery: 'argv'` in `query-options.ts` keeps today's behaviour; the warning is gone from the log.
+- Measured (a script in the session's scratchpad, the real CLI, a fake API, fake credentials); the results are in DESIGN.md "เลือก model ได้อิสระ", "วัดซ้ำ 2026-12-30": `supportedModels()`, the extra row, `setModel()`, a session on a wrong ID, the refusal fallback, the fields of `rate_limit_event`.
+- For commit 2: a query started on an ID gives the extra row, and `setModel()` with the same ID on it still sends the check, so one query answers both. "Model '…' not found" is the only answer that says an ID is wrong. 401, 403, 429, 5xx, no network and no credential each have another text, and the model does not change.
+- For commit 3: how much of Fable's share is used can arrive in two fields, `unifiedWindows.seven_day_overage_included` and `usageScopes`. Neither is in the SDK's types, and only a real login shows which one Anthropic sends.
+- Not measurable here: the cache itself (a fake API has none), and the list with the real login (the browser check of commit 2 shows it). `cleanupPeriodDays` was measured: in the 45 seconds after a first message a transcript 40 days old was removed with 1, and was still there with 99999. It was also still there without the setting, so this SDK did not show the 30-day clean-up that step 8b guards against; 8b should look at that again and use a value of 1 as its control.
+- Files: `apps/runner/package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `apps/runner/src/query-options.ts`, `apps/runner/test/contract.test.ts`, `query-options.test.ts`, comments with the version in `packages/shared/src/` and `apps/app/src/`, `docs/DESIGN.md`, this file.
+- Tests: typecheck and lint pass; 1,525 tests outside the contract file and all 101 contract tests pass. Broken once: without `settingsDelivery` the new check in `query-options.test.ts` fails.

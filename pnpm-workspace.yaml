@@ -4,7 +4,7 @@ packages:
 allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
-  - '@anthropic-ai/claude-agent-sdk@0.3.337'
+  - '@anthropic-ai/claude-agent-sdk@0.3.358'
   - '@radix-ui/env-check@0.0.2'
   - '@radix-ui/number@1.1.4'
   - '@radix-ui/primitive@1.2.1'
