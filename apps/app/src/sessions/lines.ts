@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { HARNESS_EVENT, PlanDeltaRequest, SessionLimit } from '@harness/shared';
-import type { NodeCard, NodeState, PendingApproval, PlanWorker, SessionNode } from '@harness/shared';
+import type { NodeCard, NodeState, PendingApproval, PlanWorker, SessionNode, TaskLine, TaskStatus } from '@harness/shared';
 import type { Db } from '../db/client.ts';
 import { approvals, sessions, tasks } from '../db/schema.ts';
 import type { ApprovalsService } from '../services/approvals.ts';
@@ -31,6 +31,8 @@ export type SessionLinesDeps = {
   holds: () => Map<string, Hold | null>;
   /** The sessions in a turn that may be changing files in a workspace, of every task. */
   writersIn: (workspaceId: string) => Row[];
+  /** Nothing in the task goes on by itself, leaving out the sessions `besides` (`Rounds.atRest`). */
+  atRest: (taskId: string, besides?: readonly string[]) => boolean;
 };
 
 /** What is the same for every node of a task. */
@@ -41,17 +43,23 @@ const STATUS: NodeState = { kind: 'status' };
 /** The states of a worker that main will hear from by itself. */
 const AT_WORK: readonly NodeState['kind'][] = ['working', 'approval', 'depends_on', 'limit', 'lock', 'queued'];
 
+/** The tasks whose line in the rail can change without a change of a status. */
+const OPEN: readonly TaskStatus[] = ['running', 'waiting'];
+
 /**
  * What each node of a task's session line says (DESIGN.md "Session line"): what the session does, else why
  * it waits, the first of these that applies: its card waits for the user, the user refused it, it is held,
  * what holds it in the queue, main has not asked for it. Worked out from the database and from what the
  * queue knows, and never stored, so after a restart of app it comes out the same. The browser is told when
- * it changes, and only then, although the queue is looked at all the time.
+ * it changes, and only then, although the queue is looked at all the time. The task's line in the rail comes
+ * from the same nodes, and is told in the same way.
  */
 export class SessionLines {
   readonly #deps: SessionLinesDeps;
   /** What the browser was last given or told, by task, as JSON. */
   readonly #known = new Map<string, string>();
+  /** The same for the task's line in the rail. */
+  readonly #listed = new Map<string, string>();
   #soon: ReturnType<typeof setImmediate> | undefined;
   #closed = false;
 
@@ -73,12 +81,25 @@ export class SessionLines {
     return nodes;
   }
 
+  /** The same for the lines of the rail, by task. */
+  listed(tasks: readonly { id: string; status: TaskStatus }[]): Map<string, TaskLine> {
+    const queue = tasks.some((task) => OPEN.includes(task.status)) ? this.#deps.holds() : undefined;
+    return new Map(
+      tasks.map(({ id, status }) => {
+        const line = this.line(id, status, queue);
+        if (OPEN.includes(status)) this.#listed.set(id, JSON.stringify(line));
+        else this.#listed.delete(id);
+        return [id, line];
+      }),
+    );
+  }
+
   /**
    * Something may have changed. Soon, once for all that happens until then, every task that the browser has
    * read whose line is not what it was given is announced, so that the browser reads it again.
    */
   watch(): void {
-    if (this.#soon || this.#closed || this.#known.size === 0) return;
+    if (this.#soon || this.#closed || this.#known.size + this.#listed.size === 0) return;
     this.#soon = setImmediate(() => {
       this.#soon = undefined;
       this.#announce();
@@ -87,19 +108,61 @@ export class SessionLines {
 
   #announce(): void {
     const { db, holds, hub } = this.#deps;
-    const ids = [...this.#known.keys()];
+    const ids = [...new Set([...this.#known.keys(), ...this.#listed.keys()])];
     const open = db.select({ id: tasks.id, status: tasks.status }).from(tasks).where(inArray(tasks.id, ids)).all();
     // Gone (8b deletes tasks).
-    for (const id of ids) if (!open.some((task) => task.id === id)) this.#known.delete(id);
+    for (const id of ids) {
+      if (open.some((task) => task.id === id)) continue;
+      this.#known.delete(id);
+      this.#listed.delete(id);
+    }
     const queue = holds();
     for (const { id, status } of open) {
       // A closed task changes only by new work, which announces it.
       if (status === 'done' || status === 'cancelled') continue;
-      const text = JSON.stringify(this.of(id, queue));
-      if (text === this.#known.get(id)) continue;
-      this.#known.set(id, text);
-      hub.broadcast({ type: 'task.updated', taskId: id });
+      const nodes = changed(this.#known, id, () => this.of(id, queue));
+      const line = OPEN.includes(status) && changed(this.#listed, id, () => this.line(id, status, queue));
+      if (nodes || line) hub.broadcast({ type: 'task.updated', taskId: id });
     }
+  }
+
+  /**
+   * What the rail says about a task (DESIGN.md "บรรทัดของ task ใน rail"), the first that applies: what waits for
+   * the user, main's error, a limit, who works, who was stopped, who has not started. A worker's error is not
+   * among them: main got a report `blocked` about it.
+   */
+  line(taskId: string, status: TaskStatus, queue?: Map<string, Hold | null>): TaskLine {
+    if (status === 'planning' || status === 'done' || status === 'cancelled') return { kind: 'status' };
+    const rows = this.#deps.db.select().from(sessions).where(eq(sessions.taskId, taskId)).orderBy(asc(sessions.createdAt), asc(sessions.id)).all();
+    const main = rows.find((row) => row.role === 'main');
+    if (status === 'waiting') return this.#needs(taskId, rows);
+
+    // An idle task has nobody at work and nobody in the queue.
+    const nodes = status === 'running' ? this.of(taskId, queue) : [];
+    const limited = nodes.flatMap(({ key, sessionId, state }) => (state.kind === 'limit' && sessionId !== null ? [{ key, sessionId, resetsAt: state.resetsAt }] : []));
+    const goesOn = status === 'running' && !this.#deps.atRest(taskId, limited.map((one) => one.sessionId));
+    if (main?.status === 'error') return { kind: 'error', goesOn };
+    if (limited[0]) return { kind: 'limit', key: limited[0].key, resetsAt: limited[0].resetsAt, goesOn };
+    if (goesOn) {
+      const count = nodes.filter(({ state }) => state.kind === 'working').length;
+      return count === 0 && nodes.some(({ state }) => state.kind === 'queued' || state.kind === 'lock') ? { kind: 'queued' } : { kind: 'working', count };
+    }
+    if (main?.status === 'interrupted') return { kind: 'interrupted', keys: ['main'] };
+    const stopped = rows.filter((row) => row.status === 'interrupted').map((row) => row.key!);
+    if (stopped.length > 0) return { kind: 'interrupted', keys: stopped };
+    const held = nodes.filter(({ sessionId }) => rows.some((row) => row.id === sessionId && row.status === 'queued')).map((node) => node.key);
+    return held.length > 0 ? { kind: 'held', keys: held } : { kind: 'idle' };
+  }
+
+  /** The oldest card, by the session that waits at it, or by the worker that it starts. */
+  #needs(taskId: string, rows: readonly Row[]): TaskLine {
+    const cards = this.#deps.approvals.pendingForTask(taskId);
+    const card = cards[0];
+    // Answered just now: the status follows at once.
+    if (!card) return { kind: 'working', count: rows.filter((row) => row.status === 'running').length };
+    const more = cards.length - 1;
+    if (isDelta(card)) return { kind: 'needs', key: card.request.key, card: card.request.planned ? 'start' : 'approve', more };
+    return { kind: 'needs', key: rows.find((row) => row.id === card.sessionId)?.key ?? 'main', card: card.kind, more };
   }
 
   /** Main, the workers of the approved plan in its order, then those outside it as they came. Empty before main exists. */
@@ -147,7 +210,8 @@ export class SessionLines {
     if (cards.length > 0) return { kind: 'cards', cards };
     if (main.status === 'queued') return this.#queued(main, task);
     if (main.status === 'limited') return this.#limited(main);
-    if (main.status === 'idle' && busy.length > 0) return { kind: 'waits_for', keys: busy };
+    // At rest nobody works for main, also when a worker waits for one that is held.
+    if (main.status === 'idle' && busy.length > 0 && !this.#deps.atRest(task.id)) return { kind: 'waits_for', keys: busy };
     return STATUS;
   }
 
@@ -247,6 +311,15 @@ const OPENED = PlanDeltaRequest.pick({ key: true, agent: true, planned: true });
 /** The user's answer "ไม่อนุมัติ" or "ไม่เริ่ม" (`ApprovalDecision`). A card that was withdrawn is `expired`. */
 const REFUSED = z.object({ kind: z.literal('plan_delta'), decision: z.literal('refuse') });
 type Opened = { key: string; agent: string; planned: boolean; refused: boolean; at: number };
+
+/** Whether what the browser was given is not so any more, and what is so now is noted. False when it was given nothing. */
+function changed(given: Map<string, string>, id: string, now: () => unknown): boolean {
+  const before = given.get(id);
+  if (before === undefined) return false;
+  const text = JSON.stringify(now());
+  given.set(id, text);
+  return text !== before;
+}
 
 const isDelta = (card: PendingApproval): card is DeltaCard => card.kind === 'plan_delta';
 const keysOf = (missing: readonly Missing[], why: Missing['why']) => missing.flatMap((on) => (on.why === why ? [on.key] : []));

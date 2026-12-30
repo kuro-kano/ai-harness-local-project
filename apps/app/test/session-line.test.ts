@@ -1,7 +1,8 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { NodeState, PendingApproval, PlanWorker, SessionNode, TaskDetail, WsEvent } from '@harness/shared';
-import { plans, sessions, workspaces } from '../src/db/schema.ts';
+import { taskLamp } from '@harness/shared';
+import type { Lamp, NodeState, PendingApproval, PlanWorker, SessionNode, TaskDetail, TaskLine, TaskListItem, WsEvent } from '@harness/shared';
+import { events, plans, sessions, tasks, workspaces } from '../src/db/schema.ts';
 import { newId } from '../src/ids.ts';
 import { IDLE, addReader, browser, connectRunner, login, recordBroadcasts, startHarness, tell, waitUntil } from './helpers.ts';
 import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
@@ -84,6 +85,28 @@ async function nodes(taskId: string): Promise<SessionNode[]> {
   return (res.json() as TaskDetail).nodes;
 }
 const line = async (taskId: string): Promise<Record<string, NodeState>> => Object.fromEntries((await nodes(taskId)).map((node) => [node.key, node.state]));
+
+/** What the rail gets, and the lamp that the web shows for it. */
+async function listed(taskId: string): Promise<TaskListItem> {
+  const res = await h.publicServer.inject({ url: '/api/tasks', headers: { ...browser(), cookie } });
+  return (res.json() as { tasks: TaskListItem[] }).tasks.find((task) => task.id === taskId)!;
+}
+async function rail(taskId: string): Promise<[Lamp, TaskLine]> {
+  const task = await listed(taskId);
+  return [taskLamp(task.status, task.plannerState, task.line), task.line];
+}
+/** The session's turn ends at the plan's limit. */
+const hitsLimit = (id: string, resetsAt: number) =>
+  play(id, init(id), { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt } }, { ...SUCCESS, is_error: true, api_error_status: 429 }, IDLE);
+const fails = (id: string) => play(id, init(id), { type: 'result', subtype: 'error_max_turns', is_error: true, terminal_reason: 'max_turns', errors: ['too many'] }, IDLE);
+const asks = async (id: string) => {
+  const waits = h.ctx.approvals.pendingForSession(id).length;
+  runner.peer
+    .request('permission.request', { id, toolName: 'Bash', input: { command: 'ls' }, toolUseId: newId() } as Parameters<typeof runner.peer.request<'permission.request'>>[1], { timeoutMs: null })
+    .catch(() => {});
+  await waitUntil(() => h.ctx.approvals.pendingForSession(id).length > waits);
+};
+const inAnHour = () => Math.ceil(Date.now() / 1000) + 3600;
 
 const WORKING = { kind: 'working' };
 const STATUS = { kind: 'status' };
@@ -346,6 +369,199 @@ describe('the browser', () => {
   });
 });
 
+describe('the line in the rail, with its lamp', () => {
+  it('says how many sessions work, then that the task is free', async () => {
+    await boot();
+    const { taskId, main } = await startTask([{}]);
+    expect(await rail(taskId)).toEqual(['run', { kind: 'working', count: 1 }]);
+    const w1 = (await spawn(main))!;
+    expect(await rail(taskId)).toEqual(['run', { kind: 'working', count: 2 }]);
+    // Main waits for the report.
+    await play(main, SUCCESS, IDLE);
+    expect(await rail(taskId)).toEqual(['run', { kind: 'working', count: 1 }]);
+    await reports(w1, 'done');
+    await turn(main);
+    expect(await rail(taskId)).toEqual(['run', { kind: 'idle' }]);
+    await post(`/tasks/${taskId}/done`);
+    expect(await rail(taskId)).toEqual(['done', { kind: 'status' }]);
+  });
+
+  it('names the oldest card and counts the others, before a limit', async () => {
+    await boot();
+    const { taskId, main } = await startTask([{}, { key: 'w2', run: 'manual' }, { key: 'w3' }]);
+    const w1 = (await spawn(main, 'w1'))!;
+    const w3 = (await spawn(main, 'w3'))!;
+    await hitsLimit(w3, inAnHour());
+    await play(w1, init(w1));
+    await asks(w1);
+    expect(await rail(taskId)).toEqual(['need', { kind: 'needs', key: 'w1', card: 'tool', more: 0 }]);
+    await spawn(main, 'w2');
+    await spawn(main, 'x1', { brief: 'Check the docs.', agent: 'reader' });
+    expect(await rail(taskId)).toEqual(['need', { kind: 'needs', key: 'w1', card: 'tool', more: 2 }]);
+    await post(`/approvals/${h.ctx.approvals.pendingForSession(w1)[0]!.id}`, { kind: 'tool', decision: 'allow_once' });
+    await settle();
+    expect(await rail(taskId)).toEqual(['need', { kind: 'needs', key: 'w2', card: 'start', more: 1 }]);
+    await decide(taskId, 'w2', 'refuse');
+    await settle();
+    expect(await rail(taskId)).toEqual(['need', { kind: 'needs', key: 'x1', card: 'approve', more: 0 }]);
+  });
+
+  it('a limited worker: named at once, amber only when nothing else goes on', async () => {
+    await boot();
+    const { taskId, main } = await startTask([{}, { key: 'w2', depends_on: ['w1'] }]);
+    const w1 = (await spawn(main, 'w1'))!;
+    await spawn(main, 'w2');
+    const resetsAt = inAnHour();
+    await hitsLimit(w1, resetsAt);
+    const limit = { kind: 'limit', key: 'w1', resetsAt: resetsAt * 1000 };
+    expect(await rail(taskId)).toEqual(['run', { ...limit, goesOn: true }]);
+    // w2 waits for the report of w1, so nothing goes on.
+    await play(main, SUCCESS, IDLE);
+    expect(await rail(taskId)).toEqual(['hold', { ...limit, goesOn: false }]);
+    // The session line still says that main waits: w1 goes on by itself.
+    expect((await line(taskId)).main).toEqual({ kind: 'waits_for', keys: ['w1', 'w2'] });
+  });
+
+  it('a limited main comes before a limited worker, and is amber also while a worker works', async () => {
+    await boot();
+    const { taskId, main } = await startTask([{}, { key: 'w2' }]);
+    const w1 = (await spawn(main, 'w1'))!;
+    await spawn(main, 'w2');
+    const resetsAt = inAnHour();
+    await hitsLimit(w1, resetsAt);
+    await hitsLimit(main, resetsAt);
+    expect(await rail(taskId)).toEqual(['hold', { kind: 'limit', key: 'main', resetsAt: resetsAt * 1000, goesOn: true }]);
+  });
+
+  it("main's error: red when nothing goes on, although a worker that waits for reports keeps the task running", async () => {
+    await boot();
+    const { taskId, main } = await startTask([{}, { key: 'w2', depends_on: ['w1'] }, { key: 'w3' }]);
+    await spawn(main, 'w2');
+    const w3 = (await spawn(main, 'w3'))!;
+    await fails(main);
+    expect(await rail(taskId)).toEqual(['run', { kind: 'error', goesOn: true }]);
+    await reports(w3, 'done');
+    expect((await listed(taskId)).status).toBe('running');
+    expect(await rail(taskId)).toEqual(['err', { kind: 'error', goesOn: false }]);
+  });
+
+  it('a worker that the user stopped is named once nothing else goes on, and main alone when it was stopped too', async () => {
+    await boot();
+    const { taskId, main } = await startTask([{}, { key: 'w2' }]);
+    const w1 = (await spawn(main, 'w1'))!;
+    const w2 = (await spawn(main, 'w2'))!;
+    await play(main, SUCCESS, IDLE);
+    await play(w1, init(w1));
+    await post(`/sessions/${w1}/interrupt`);
+    await play(w1, IDLE);
+    expect(await rail(taskId)).toEqual(['run', { kind: 'working', count: 1 }]);
+    await reports(w2, 'done');
+    await turn(main);
+    expect(await rail(taskId)).toEqual(['hold', { kind: 'interrupted', keys: ['w1'] }]);
+    await post(`/sessions/${main}/messages`, { text: 'and now?' });
+    await settle();
+    await post(`/tasks/${taskId}/stop`);
+    await settle();
+    expect(await rail(taskId)).toEqual(['hold', { kind: 'interrupted', keys: ['main'] }]);
+  });
+
+  it('a session in the queue for something that comes by itself', async () => {
+    await boot();
+    await startTask();
+    // Another task has the write lock of the workspace.
+    const { taskId } = await startTask();
+    expect(await rail(taskId)).toEqual(['run', { kind: 'queued' }]);
+  });
+
+  /** E waits for D, and D for C, whose card waits for the user. */
+  async function chain() {
+    const ids = await startTask([{ key: 'C', run: 'manual' }, { key: 'D', depends_on: ['C'] }, { key: 'E', depends_on: ['D'] }]);
+    for (const key of ['D', 'E', 'C']) await spawn(ids.main, key);
+    await play(ids.main, SUCCESS, IDLE);
+    return ids;
+  }
+
+  it('only held workers left: they have not started, amber, and no line says that work goes on', async () => {
+    await boot();
+    const { taskId, main } = await chain();
+    await rail(taskId);
+    const seen = recordBroadcasts(h);
+    await decide(taskId, 'C', 'refuse');
+    await settle();
+    expect(await rail(taskId)).toEqual(['run', { kind: 'working', count: 1 }]);
+    await play(main, init(main), SUCCESS);
+    // Main's status is idle, and Claude Code has not said yet that the turn is over.
+    expect(row(main).status).toBe('idle');
+    expect(await rail(taskId)).toEqual(['run', { kind: 'working', count: 0 }]);
+    seen.length = 0;
+    await play(main, IDLE);
+    // No status changes, and the browser hears it.
+    await waitUntil(() => seen.some((event) => event.type === 'task.updated' && event.taskId === taskId));
+    expect(seen.filter((event) => event.type === 'session.updated')).toEqual([]);
+    expect((await listed(taskId)).status).toBe('running');
+    expect(await rail(taskId)).toEqual(['hold', { kind: 'held', keys: ['D', 'E'] }]);
+    expect(await line(taskId)).toEqual({
+      main: STATUS,
+      C: { kind: 'refused', planned: true },
+      D: { kind: 'held', blocked: [], refused: ['C'] },
+      E: { kind: 'depends_on', keys: ['D'] },
+    });
+  });
+
+  it('held workers are still named after a restart of app, until main works again', async () => {
+    await boot();
+    const { taskId, main } = await chain();
+    await decide(taskId, 'C', 'refuse');
+    await settle();
+    await turn(main);
+    await restartApp({ liveSessionIds: [], turns: { inTurn: [] } });
+    expect(await rail(taskId)).toEqual(['hold', { kind: 'held', keys: ['D', 'E'] }]);
+    // Main starts again: work goes on.
+    await post(`/sessions/${main}/messages`, { text: 'Start D anyway' });
+    await settle();
+    expect(await rail(taskId)).toEqual(['run', { kind: 'working', count: 1 }]);
+  });
+
+  it('tells the browser once when only the line changes, also for a task that is not open, and never for the same line', async () => {
+    await boot();
+    const { taskId, main } = await startTask([{}]);
+    const resetsAt = inAnHour();
+    const limit = (at: number) => h.ctx.planLimits.record({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.9, resetsAt: at });
+    limit(resetsAt);
+    await spawn(main);
+    expect(await rail(taskId)).toEqual(['run', { kind: 'limit', key: 'w1', resetsAt: resetsAt * 1000, goesOn: true }]);
+    const seen = recordBroadcasts(h);
+    const updates = () => seen.filter((event) => event.type === 'task.updated' && event.taskId === taskId);
+    await someChecks();
+    expect(updates()).toEqual([]);
+    limit(resetsAt + 60);
+    await waitUntil(() => updates().length > 0);
+    await someChecks();
+    expect(updates()).toHaveLength(1);
+    expect((await listed(taskId)).line).toMatchObject({ resetsAt: (resetsAt + 60) * 1000 });
+  });
+
+  it('finished at the last event of any of its sessions, else when the Planner finished, else when it was created', async () => {
+    await boot();
+    const { taskId, main } = await startTask([{}]);
+    const w1 = (await spawn(main))!;
+    const { db } = h.ctx;
+    db.update(events).set({ createdAt: 1000 }).run();
+    const last = db.select().from(events).where(eq(events.sessionId, w1)).all().at(-1)!;
+    db.update(events).set({ createdAt: 2000 }).where(eq(events.id, last.id)).run();
+    expect((await listed(taskId)).finishedAt).toBe(2000);
+
+    const { workspaceId } = db.select().from(tasks).where(eq(tasks.id, taskId)).get()!;
+    const planned = (plannerFinishedAt: number | null) => {
+      const id = newId();
+      db.insert(tasks).values({ id, title: 'T', request: 'R', workspaceId, status: 'cancelled', budgetCapUsd: 1, plannerEffort: 'high', plannerFinishedAt, createdAt: 500 }).run();
+      return id;
+    };
+    expect((await listed(planned(700))).finishedAt).toBe(700);
+    expect((await listed(planned(null))).finishedAt).toBe(500);
+  });
+});
+
 describe('after a restart of app', () => {
   it('every node says the same', async () => {
     await boot();
@@ -363,6 +579,7 @@ describe('after a restart of app', () => {
     await play(main, SUCCESS, IDLE);
     await play(w6, init(w6));
     const before = await nodes(taskId);
+    const railBefore = await rail(taskId);
     expect(Object.fromEntries(before.map((node) => [node.key, node.state.kind]))).toEqual({
       main: 'cards',
       w1: 'reported',
@@ -376,5 +593,6 @@ describe('after a restart of app', () => {
 
     await restartApp({ liveSessionIds: [w6], turns: { inTurn: [w6] } });
     expect(await nodes(taskId)).toEqual(before);
+    expect(await rail(taskId)).toEqual(railBefore);
   });
 });

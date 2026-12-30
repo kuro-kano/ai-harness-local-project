@@ -3,12 +3,15 @@ import { NavLink, Link } from 'react-router';
 import { taskLamp } from '@harness/shared';
 import type { TaskListItem } from '@harness/shared';
 import { useHealth, useLogout, useTasks } from '@/lib/queries.ts';
+import { formatDayName, formatTime } from '@/lib/format.ts';
+import { useNow } from '@/lib/use-now.ts';
 import { cn } from '@/lib/utils.ts';
 import { claudeHealthText, healthLamp, ollamaHealthText } from './health-text.ts';
 import { Lamp } from './lamp.tsx';
 import { RailMeters } from './rail-meters.tsx';
+import { OWN_CARD_TEXT, limitText } from './session-line.tsx';
 
-const lampOf = (task: TaskListItem) => taskLamp(task.status, task.plannerState, task.mainStatus);
+const lampOf = (task: TaskListItem) => taskLamp(task.status, task.plannerState, task.line);
 
 /** A planning task says what its Planner does (DESIGN.md "Planner", the states table). */
 const PLANNING_TEXT: Partial<Record<TaskListItem['plannerState'], string>> = {
@@ -18,23 +21,39 @@ const PLANNING_TEXT: Partial<Record<TaskListItem['plannerState'], string>> = {
   failed: 'ร่างแผนไม่สำเร็จ',
 };
 
-/** The status line under a task title in the rail. */
-export function taskStatusText(task: TaskListItem): string {
+const NEEDS_TEXT = { ...OWN_CARD_TEXT, approve: 'รอคุณอนุมัติ', start: 'รอคุณกดเริ่ม' } as const;
+
+/** "เสร็จ 14:30" today, "เสร็จเมื่อวาน", else "เสร็จ 3 ธ.ค." */
+function whenOver(word: string, at: number, now: number): string {
+  const day = formatDayName(at, now);
+  if (day === 'เมื่อวาน') return `${word}${day}`;
+  return `${word} ${day === 'วันนี้' ? formatTime(at) : day}`;
+}
+
+/** The status line under a task title in the rail (DESIGN.md "บรรทัดของ task ใน rail"), from what app says about it. */
+export function taskStatusText(task: TaskListItem, now = Date.now()): string {
   if (task.status === 'planning') return PLANNING_TEXT[task.plannerState] ?? 'กำลังวางแผน';
-  const lamp = lampOf(task);
-  if (lamp === 'err') return 'ผิดพลาด';
-  if (lamp === 'hold') return 'ถูกขัดจังหวะ';
-  switch (task.status) {
-    case 'waiting':
-      return 'รอคุณ';
-    case 'running':
-      return task.activeSessions > 0 ? `ทำงานอยู่ ${task.activeSessions} session` : 'ทำงานอยู่';
+  if (task.status === 'done') return whenOver('เสร็จ', task.finishedAt, now);
+  if (task.status === 'cancelled') return whenOver('ยกเลิก', task.finishedAt, now);
+  const { line } = task;
+  switch (line.kind) {
+    case 'needs':
+      return `${line.key} ${NEEDS_TEXT[line.card]}${line.more > 0 ? ` และอีก ${line.more} ใบ` : ''}`;
+    case 'error':
+      return line.goesOn ? 'main ผิดพลาด' : 'ผิดพลาด';
+    case 'limit':
+      return `${line.key} ${limitText(line.resetsAt, now)}`;
+    case 'working':
+      return line.count > 0 ? `ทำงานอยู่ ${line.count} session` : 'ทำงานอยู่';
+    case 'queued':
+      return 'รอคิว';
+    case 'interrupted':
+      return line.keys[0] === 'main' ? 'ถูกขัดจังหวะ' : `${line.keys.join(', ')} ถูกขัดจังหวะ`;
+    case 'held':
+      return `ยังไม่เริ่ม ${line.keys.join(', ')}`;
     case 'idle':
-      return 'ว่าง คุยต่อได้';
-    case 'cancelled':
-      return 'ยกเลิกแล้ว';
-    case 'done':
-      return 'เสร็จแล้ว';
+    case 'status':
+      return `ว่าง คุยต่อได้ ${whenOver('เสร็จ', task.finishedAt, now)}`;
   }
 }
 
@@ -45,6 +64,8 @@ export function Rail() {
   const tasks = useTasks();
   const health = useHealth();
   const logout = useLogout();
+  // "วันนี้" becomes "เมื่อวาน" while the page stays open.
+  const now = useNow(60_000);
 
   return (
     <aside aria-label="รายการงาน" className="box-border flex flex-[1_1_240px] flex-col gap-5 px-4 py-5 min-[880px]:sticky min-[880px]:top-0 min-[880px]:h-screen min-[880px]:max-w-[300px] min-[880px]:overflow-y-auto">
@@ -75,9 +96,10 @@ export function Rail() {
             }
           >
             <Lamp lamp={lampOf(task)} className="mt-[7px]" />
-            <span className="flex min-w-0 flex-col">
+            {/* A column of lines: the error of a deletion (P3 step 8b) is one more. */}
+            <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate font-medium">{task.title}</span>
-              <span className="text-small text-muted">{taskStatusText(task)}</span>
+              <span className="text-small text-muted">{taskStatusText(task, now)}</span>
             </span>
           </NavLink>
         ))}

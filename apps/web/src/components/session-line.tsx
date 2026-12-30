@@ -47,10 +47,13 @@ function plannerState(detail: TaskDetail): { lamp: LampKind; text: string } {
   return { lamp: plannerLamp(detail.planner.state), text: plannerText(detail) };
 }
 
-const OWN_CARD_TEXT = { tool: 'รอคุณอนุมัติ', question: 'รอคุณตอบ', budget: 'หยุดที่ budget รอคุณ' } as const;
+export const OWN_CARD_TEXT = { tool: 'รอคุณอนุมัติ', question: 'รอคุณตอบ', budget: 'หยุดที่ budget รอคุณ' } as const;
 const QUEUED_TEXT = { runner: 'รอ runner เชื่อมต่อ', own_turn: 'รอ turn เดิมจบ', ollama: 'รอ Ollama ว่าง', slot: 'รอคิว' } as const;
 const keys = (list: readonly string[]) => list.join(', ');
 const parts = (list: readonly (string | false)[]) => list.filter((part) => part !== false);
+
+/** The time as the rail's meters write it. */
+export const limitText = (resetsAt: number | null, now: number) => (resetsAt === null ? 'รอ limit รีเซ็ต' : `รอ limit รีเซ็ต ${formatReset(resetsAt, now)}`);
 
 /**
  * What a node says about why it waits, from the state that app works out (DESIGN.md "Session line"). Null:
@@ -78,8 +81,7 @@ export function nodeText(state: NodeState, now = Date.now()): string | null {
     case 'waits_for':
       return `รอ report จาก ${keys(state.keys)}`;
     case 'limit':
-      // As the rail's meters write it.
-      return state.resetsAt === null ? 'รอ limit รีเซ็ต' : `รอ limit รีเซ็ต ${formatReset(state.resetsAt, now)}`;
+      return limitText(state.resetsAt, now);
     case 'lock':
       return state.key === null ? 'รองานอื่นใน workspace เขียนไฟล์เสร็จ' : `รอ ${state.key} เขียนไฟล์เสร็จ`;
     case 'queued':

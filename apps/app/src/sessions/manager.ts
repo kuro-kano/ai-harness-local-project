@@ -45,6 +45,8 @@ import type {
   SessionNode,
   SessionRole,
   SessionStatus,
+  TaskLine,
+  TaskStatus,
   ToolResultFile,
 } from '@harness/shared';
 import type { HarnessMessageEvent as HarnessMessage } from '@harness/shared';
@@ -236,6 +238,7 @@ export class SessionManager implements SessionTraffic {
       missing: (worker) => this.#orchestrator.missingFor(worker),
       holds: () => this.#turns.holds(),
       writersIn: (workspaceId) => this.#turns.writersIn(workspaceId),
+      atRest: (taskId, besides) => this.#rounds.atRest(taskId, besides),
     });
     // Without the runner every session in the queue waits for it: the browser hears it at once, not at the next look.
     this.#offRunner = deps.runner.onChange(() => this.#lines.watch());
@@ -616,6 +619,11 @@ export class SessionManager implements SessionTraffic {
   /** What each node of a task's session line says, for the browser (DESIGN.md "Session line"). */
   nodesOf(taskId: string): SessionNode[] {
     return this.#lines.served(taskId);
+  }
+
+  /** What the rail says about each of these tasks, for the browser (DESIGN.md "บรรทัดของ task ใน rail"). */
+  linesOf(tasks: readonly { id: string; status: TaskStatus }[]): Map<string, TaskLine> {
+    return this.#lines.listed(tasks);
   }
 
   /** Holds the write lock of a workspace for a restore. Null when a session has it, or when the runner has not said yet. */

@@ -1,3 +1,4 @@
+import type { TaskLine } from './api.ts';
 import type { SessionStatus, TaskStatus } from './enums.ts';
 import type { PlannerState } from './planner.ts';
 
@@ -53,23 +54,35 @@ export function plannerLamp(state: PlannerState): Lamp {
 }
 
 /**
- * A planning task has its Planner's lamp. A task with nothing at work shows how its main session
- * ended. A `limited` main session keeps its task `running`, because it continues by itself, but
- * nothing works until the limit resets.
+ * The lamp of a task (DESIGN.md "UI/UX design", the lamp table and "ผลของ worker ต่อไฟของ task"). A planning
+ * task has its Planner's lamp. Otherwise it follows main, and is amber when nothing goes on and a worker was
+ * stopped, waits for the plan's limit or has not started. Main at the limit is amber also while workers work.
  */
-export function taskLamp(status: TaskStatus, plannerState: PlannerState, mainStatus: SessionStatus | null): Lamp {
+export function taskLamp(status: TaskStatus, plannerState: PlannerState, line: TaskLine): Lamp {
   switch (status) {
     case 'waiting':
       return 'need';
     case 'planning':
       return plannerLamp(plannerState);
-    case 'running':
-      return mainStatus === 'limited' ? 'hold' : 'run';
-    case 'idle':
-      if (mainStatus === 'error') return 'err';
-      return mainStatus === 'interrupted' || mainStatus === 'limited' ? 'hold' : 'run';
     case 'done':
     case 'cancelled':
       return 'done';
+    case 'running':
+    case 'idle':
+      return lineLamp(line);
+  }
+}
+
+function lineLamp(line: TaskLine): Lamp {
+  switch (line.kind) {
+    case 'error':
+      return line.goesOn ? 'run' : 'err';
+    case 'limit':
+      return line.goesOn && line.key !== 'main' ? 'run' : 'hold';
+    case 'interrupted':
+    case 'held':
+      return 'hold';
+    default:
+      return 'run';
   }
 }

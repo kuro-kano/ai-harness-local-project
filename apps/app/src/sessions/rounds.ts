@@ -48,11 +48,12 @@ export class Rounds {
    * Nothing goes on by itself: no session of the task is in a turn or on its way to one, no mail is on its
    * way, no card waits for the user, and nobody waits for the plan limit. A new worker that waits for the
    * report of another one does not count: of one that reported blocked, or of one that main has not
-   * started. Main has been told, and only main or the user can change that.
+   * started. Main has been told, and only main or the user can change that. `besides`: sessions to leave out,
+   * for whether anything else goes on.
    */
-  atRest(taskId: string): boolean {
+  atRest(taskId: string, besides: readonly string[] = []): boolean {
     if (this.#deps.approvals.pendingForTask(taskId).length > 0) return false;
-    return this.#sessions(taskId).every((session) => this.#still(session));
+    return this.#sessions(taskId).every((session) => besides.includes(session.id) || this.#still(session));
   }
 
   /**

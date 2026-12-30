@@ -929,7 +929,7 @@ UI ออกแบบเป็นแผงควบคุม: ไฟสถาน
 
 Task view:
 
-- **Rail ซ้าย**: ปุ่มงานใหม่ งานล่าสุดอยู่บน แต่ละงานมีไฟสถานะและบรรทัดสถานะ ล่างสุดคือ Agents, Usage, Settings, meter ตามโหมด auth (โหมด subscription: การใช้ limit 5 ชั่วโมงและรายสัปดาห์ · โหมด API key: ค่าใช้จ่ายวันนี้เทียบ budget ต่อวัน) และสถานะ Claude กับ Ollama
+- **Rail ซ้าย**: ปุ่มงานใหม่ งานล่าสุดอยู่บน แต่ละงานมีไฟสถานะและบรรทัดสถานะ (ดู "บรรทัดของ task ใน rail" ใต้ตารางไฟ) ล่างสุดคือ Agents, Usage, Settings, meter ตามโหมด auth (โหมด subscription: การใช้ limit 5 ชั่วโมงและรายสัปดาห์ · โหมด API key: ค่าใช้จ่ายวันนี้เทียบ budget ต่อวัน) และสถานะ Claude กับ Ollama
 - **หัวงาน**: ชื่องาน คำขอแบบย่อ workspace ค่าใช้จ่ายของงานเทียบ budget ปุ่มหยุดงาน (ขึ้นระหว่างร่างด้วย และหยุดร่าง) และปุ่มปิดงานซึ่งซ่อนระหว่างวางแผนและเมื่องานถูกยกเลิก
 - **Session line**: แถวบนสุดวาด Planner → main → workers แต่ละ node มีไฟสถานะและบรรทัดสถานะ เส้นประคือยังไม่เริ่ม กด node เพื่อเปิด transcript และรายละเอียดของ session นั้น บรรทัดสถานะของ session ที่ `running` คือสิ่งที่กำลังทำล่าสุด (ดู "Session กำลังทำอะไร") ทุก session ไม่ใช่เฉพาะตัวที่เปิดดูอยู่ ก่อน call แรกของ turn เป็น model กับ effort node ของ session ที่เปิดอนุมัติอัตโนมัติมีป้าย "อนุมัติอัตโนมัติ"
   - **node ไหนบ้าง** (P3 step 8): main, worker ทุกตัวในแผนที่อนุมัติแล้วตั้งแต่ user กดยืนยัน รวมตัวที่ยังไม่เริ่ม ตามลำดับในแผน แล้วจึง worker นอกแผนตามลำดับที่การ์ดของมันเปิด ตั้งแต่การ์ดเปิด
@@ -938,7 +938,7 @@ Task view:
     - ข้อ 4 คือ hold ที่คิวเองใช้ (`Turns.holdOf()`: runner, turn เดิม, `depends_on`, Ollama, limit, slot, write lock) ตามลำดับของคิว ไม่มีลำดับที่สองคิดแยก (ตัดสินใจ 2026-12-28 ตามที่ user ขอ แทนลำดับที่เคยให้ไว้ของ `depends_on`, limit, lock และ concurrency) write lock บอก key ของ session ใน task เดียวกันที่ถือมัน หรือว่าเป็นของงานอื่น (task อื่น หรือการย้อนไฟล์) limit บอกเวลา reset ของหน้าต่าง 5 ชั่วโมง
     - การ์ดของ session เอง (tool, คำถาม, budget) นับเป็นข้อ 1 session ที่ `limited` รอ reset ของ limit ที่มันชน worker ที่ถาม main และยังไม่ได้คำตอบบอกอย่างนั้น worker ที่ส่ง report แล้วบอกว่าส่งแบบ `done`, `partial` หรือ `blocked`
     - **การ์ดล่าสุดนับ** (ตัดสินจากโค้ดใน P3 step 8): worker ที่ user ไม่อนุมัติ แล้ว main ขออีกและการ์ดใบใหม่ถูกถอน ยังไม่เริ่ม ไม่ใช่ถูกปฏิเสธ เหมือนบรรทัด "ถอนคำขอ K agent แล้ว K ยังไม่เริ่ม" ใน transcript ของ main
-    - **main** บอกว่ารอ report จาก worker ตัวไหน: ตัวที่ทำงานอยู่ รอการ์ด รอ limit หรือรอในคิว ไม่รวมตัวที่ถูกพัก เพราะไม่มีอะไรรันให้มัน ระหว่างที่ Plan delta card รอ main ว่างแต่ task เป็น `waiting` (ไฟน้ำเงิน) บรรทัดของ main จึงบอกชื่อการ์ด main ถูกกั้นได้ด้วย runner, turn เดิม, limit (`limited`) หรือ write lock ไม่เคยด้วย slot
+    - **main** บอกว่ารอ report จาก worker ตัวไหน: ตัวที่ทำงานอยู่ รอการ์ด รอ limit หรือรอในคิว ไม่รวมตัวที่ถูกพัก เพราะไม่มีอะไรรันให้มัน และเมื่องานหยุดนิ่ง (`Rounds.atRest()`) main ไม่รอใครเลย แม้มี worker ที่รอตัวที่ถูกพักอยู่ บรรทัดจึงเป็น "ว่าง คุยต่อได้" (P3 step 8) ระหว่างที่ Plan delta card รอ main ว่างแต่ task เป็น `waiting` (ไฟน้ำเงิน) บรรทัดของ main จึงบอกชื่อการ์ด main ถูกกั้นได้ด้วย runner, turn เดิม, limit (`limited`) หรือ write lock ไม่เคยด้วย slot
   - **node ของ worker ที่ยังไม่มี session กดไม่ได้** (ตัดสินใจ 2026-12-28 ตามที่ user ขอ ทำใน P3 step 8): ไม่มี transcript ให้เปิด brief ของมันอยู่ในแผนหรือบนการ์ด
   - **คำของแต่ละ state** (P3 step 8): การ์ดของมันรอ "รอคุณอนุมัติ" หรือ "รอคุณกดเริ่ม" สำหรับ worker "รอฉันกด" (การ์ดของ session เอง: tool "รอคุณอนุมัติ", คำถาม "รอคุณตอบ", budget "หยุดที่ budget รอคุณ"); ไม่อนุมัติ "คุณไม่อนุมัติ" หรือ "คุณไม่ให้เริ่ม"; ถูกพัก "พักไว้ เพราะ K ติดปัญหา" หรือ "พักไว้ เพราะ K ยังไม่เริ่ม"; `depends_on` "รอ report จาก K, L"; limit "รอ limit รีเซ็ต HH:MM" มีวันด้วยเมื่อไม่ใช่วันนี้ แบบ meter ของ rail; write lock "รอ K เขียนไฟล์เสร็จ" หรือ "รองานอื่นใน workspace เขียนไฟล์เสร็จ"; slot "รอคิว"; runner "รอ runner เชื่อมต่อ"; turn เดิม "รอ turn เดิมจบ"; Ollama "รอ Ollama ว่าง"; ยังไม่ได้ขอ "ยังไม่เริ่ม"; ถาม main "รอคำตอบจาก main"; ส่ง report แล้วใช้คำและจุดของแถว report ("เสร็จแล้ว" ไม่มีจุด, "เสร็จบางส่วน" จุดอำพัน, "ติดปัญหา" จุดแดง); main รอ worker "รอ report จาก K, L"; main ระหว่างที่การ์ดรอ "รอคุณอนุมัติ r1" หรือ "รอคุณกดเริ่ม w2" หลายใบเป็น "รอคุณอนุมัติ r1, r2 และกดเริ่ม w2"
   - **ไฟของ node**: น้ำเงินเฉพาะที่มีอะไรรอ user: การ์ดของ session, การ์ดของ worker ที่ยังไม่มี session และ main ระหว่างที่การ์ดที่มันขอรออยู่ worker ที่ยังไม่มี session นอกจากนั้นเป็นวงกลวงกับกรอบประ ไม่มีสีสถานะบนข้อความ
@@ -1020,6 +1020,21 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 
 - มี worker ที่ถูกหยุดหรือชน limit ของ plan บรรทัดใต้ชื่องานบอกชื่อ worker นั้น
 - หรือมี worker ที่ไม่ได้เริ่มเพราะตัวที่มันรอส่ง report `blocked` และ main ไม่ได้ทำอะไรต่อ (ดู "Worker, คิว และ write lock")
+- รวมตัวที่ไม่ได้เริ่มเพราะ user ไม่ให้เริ่มตัวที่มันรอ หรือเพราะตัวที่มันรอยังไม่เริ่มเอง (ตัดสินใจ 2026-12-29 ตามที่ user ขอ ทำใน P3 step 8)
+
+"ไม่มีอะไรอื่นรันอยู่" คือหยุดนิ่งตาม `Rounds.atRest()` (ดู "ผลของงาน") โดยไม่นับ session ที่รอ limit ของ plan รวม worker ใหม่ที่คิวกั้นไว้เพราะ limit 5 ชั่วโมง `tasks.status` ยังเป็น `running` ได้ตอนนั้น เพราะ worker ที่ยังไม่เริ่มอยู่ใน `queued` ไฟแดงของ main จึงใช้เมื่อหยุดนิ่งแบบนี้ด้วย ไม่ใช่แค่ตอน task เป็น `idle`
+
+**บรรทัดของ task ใน rail** (ตัดสินใจ 2026-12-28 และ 2026-12-29 ตามที่ user ขอ ทำใน P3 step 8): บอกเรื่องที่สำคัญที่สุดเรื่องเดียว ข้อแรกที่ใช้ได้ตามลำดับนี้ ไฟกับข้อความคิดแยกกัน ไฟตามตารางด้านบน
+
+1. **อะไรรอ user และใน session ไหน**: การ์ดที่เก่าที่สุด "w2 รอคุณอนุมัติ", "main รอคุณตอบ", "w1 หยุดที่ budget รอคุณ" การ์ดของ worker ที่ยังไม่มี session ใช้ key ของ worker นั้น "x1 รอคุณอนุมัติ" หรือ "w3 รอคุณกดเริ่ม" มีการ์ดอื่นรอด้วยต่อท้ายว่า "และอีก 2 ใบ"
+2. **error หรือ limit**: main ที่ `error` "ผิดพลาด" หรือ "main ผิดพลาด" ถ้าอย่างอื่นยังทำงานอยู่ (ไฟเขียวตามตาราง) แล้วจึง session ที่รอ limit main ก่อน worker "w1 รอ limit รีเซ็ต 18:30" error ของ worker ไม่อยู่ในนี้ เพราะ main ได้ report `blocked` แล้ว
+3. **กี่ session ทำงาน**: "ทำงานอยู่ 2 session" นับเฉพาะตัวที่อยู่ใน turn ถ้ายังไม่มีตัวไหนทำงานและมีตัวที่รอ slot, write lock, runner หรือ Ollama เป็น "รอคิว"
+4. **ไม่มีอะไรเดินต่อ**: "ถูกขัดจังหวะ" (main), "w1 ถูกขัดจังหวะ" (worker ที่ถูกหยุด) หรือ "ยังไม่เริ่ม D, E" (worker ที่ค้างอยู่ในคิว) ไม่มีบรรทัดไหนบอกว่างานเดินอยู่
+5. **เสร็จเมื่อไร**: task ที่ปิดแล้ว "เสร็จ 14:30", "เสร็จเมื่อวาน" หรือ "เสร็จ 3 ธ.ค." ที่ยกเลิก "ยกเลิก 14:30" ที่ว่างอยู่ "ว่าง คุยต่อได้ เสร็จ 14:30" เวลาคือ event สุดท้ายของทุก session ใน task ถ้าไม่มีคือ `plannerFinishedAt` ถ้าไม่มีคือ `createdAt` ไม่มี column ใหม่
+
+- task `planning` บอกสิ่งที่ Planner ทำ (ดู "Planner")
+- เหมือน "Session line": app ส่งเป็นข้อมูล (`TaskListItem.line`) web เขียนเป็นคำ ไม่มีอะไรถูกเก็บ และ app บอก browser ด้วย `task.updated` เมื่อบรรทัดของ task ที่อยู่ในรายการเปลี่ยนโดยที่ status ไม่เปลี่ยน
+- แถวเป็นคอลัมน์ของบรรทัด จึงเพิ่มบรรทัด error สีแดงของการลบได้ (P3 step 8b ข้อ 11)
 
 ### Plan card
 
@@ -1132,7 +1147,7 @@ node ของ Planner ใน session line ใช้ไฟตามสถาน�
 | `POST /api/auth/login`, `POST /api/auth/logout` | รหัสผ่าน → cookie |
 | `GET /api/auth/me` | เช็คว่า cookie ยังใช้ได้ (UI ใช้ตัดสินว่าจะแสดงหน้า login หรือไม่) |
 | `POST /api/tasks` | สร้าง task แล้วเริ่ม Planner หรือข้าม body `{ request, workspaceId, budgetUsd?, skipPlanner?, plannerEffort?, agent? }` (`agent` ต้องมีเมื่อ `skipPlanner` และใช้ได้เฉพาะตอนนั้น ไม่ใส่ `skipPlanner` = ใช้ Planner) ตอบ `{ taskId, sessionId }` ซึ่ง `sessionId` เป็น null เมื่อใช้ Planner |
-| `GET /api/tasks`, `GET /api/tasks/:id` | รายการ (มี `plannerState`) / รายละเอียด + session tree + usage + `planner` (state, model, effort, startedAt, lastDraft `{ outcome, error, finishedAt }` ดู "Planner", costUsd) + `plans` (ทุก version ใหม่สุดก่อน แต่ละอันมีแผน, การแก้, คำเตือน, ข้อความที่ส่งแล้วได้แผนนี้, costUsd, durationMs และ cacheHitRate จากแถว `usage` ในช่วงเวลาของร่างนั้น) + ตัวเลขที่การ์ดใช้ตรวจการแก้ inline |
+| `GET /api/tasks`, `GET /api/tasks/:id` | รายการ (มี `plannerState`, `line` และ `finishedAt` ดู "บรรทัดของ task ใน rail") / รายละเอียด + session tree + usage + `planner` (state, model, effort, startedAt, lastDraft `{ outcome, error, finishedAt }` ดู "Planner", costUsd) + `plans` (ทุก version ใหม่สุดก่อน แต่ละอันมีแผน, การแก้, คำเตือน, ข้อความที่ส่งแล้วได้แผนนี้, costUsd, durationMs และ cacheHitRate จากแถว `usage` ในช่วงเวลาของร่างนั้น) + ตัวเลขที่การ์ดใช้ตรวจการแก้ inline |
 | `POST /api/tasks/:id/stop`, `POST /api/tasks/:id/done` | หยุด (ระหว่างร่าง interrupt Planner) / ปิด task: ตอบ 409 `task_active` เมื่อมี session ทำงานอยู่, `task_planning` ระหว่างวางแผน (ออกได้ด้วย Cancel หรือ Confirm เท่านั้น) และ `task_cancelled` เมื่องานถูกยกเลิกแล้ว |
 | `POST /api/tasks/:id/cancel` | ยกเลิก task ที่ยัง `planning` รวมระหว่างร่าง (ดู "Planner") ตอบ 409 `not_planning` เมื่อ task ไม่ได้วางแผนแล้ว |
 | `POST /api/tasks/:id/planner/retry` | ร่างใหม่หลังร่างที่ถูกหยุดหรือล้ม (รวม revise) โดยส่งข้อความที่ยังไม่ได้คำตอบซ้ำ (ดู "ลองใหม่" ใน "Planner") ตอบ 202 ตอบ 409 `planner_busy` ระหว่างร่าง, `nothing_to_retry` เมื่อร่างล่าสุดไม่ได้หยุดหรือล้ม และ `not_planning` หลัง Confirm หรือ Cancel |

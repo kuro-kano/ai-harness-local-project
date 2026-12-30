@@ -1,7 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { taskLamp } from '@harness/shared';
 import type { TaskListItem } from '@harness/shared';
 import { claudeHealthText, healthLamp, ollamaHealthText } from '@/components/health-text.ts';
 import { LAMP_LABEL, Lamp } from '@/components/lamp.tsx';
@@ -17,8 +16,8 @@ const task = (overrides: Partial<TaskListItem>): TaskListItem => ({
   createdAt: 0,
   workspaceName: 'demo',
   plannerState: 'approved',
-  mainStatus: 'running',
-  activeSessions: 2,
+  line: { kind: 'working', count: 2 },
+  finishedAt: 0,
   costUsd: 0.4,
   budgetCapUsd: 2,
   ...overrides,
@@ -40,27 +39,47 @@ describe('status lamps', () => {
     expect(healthLamp(undefined)).toBe('queue');
   });
 
-  it('writes a status line for each task status', () => {
-    expect(taskStatusText(task({ status: 'planning', plannerState: 'waiting' }))).toBe('รอคุณยืนยันแผน');
-    expect(taskStatusText(task({ status: 'planning', plannerState: 'drafting' }))).toBe('Planner กำลังร่างแผน');
-    expect(taskStatusText(task({ status: 'planning', plannerState: 'stopped' }))).toBe('หยุดร่างแผนแล้ว');
-    expect(taskStatusText(task({ status: 'planning', plannerState: 'failed' }))).toBe('ร่างแผนไม่สำเร็จ');
-    expect(taskLamp('planning', 'stopped', null)).toBe('hold');
-    expect(taskLamp('planning', 'failed', null)).toBe('err');
-    expect(taskStatusText(task({ status: 'cancelled', plannerState: 'cancelled' }))).toBe('ยกเลิกแล้ว');
-    expect(taskStatusText(task({ status: 'running' }))).toBe('ทำงานอยู่ 2 session');
-    expect(taskStatusText(task({ status: 'done' }))).toBe('เสร็จแล้ว');
-    expect(taskLamp('planning', 'waiting', null)).toBe('need');
-    expect(taskLamp('planning', 'drafting', null)).toBe('run');
+  const line = (value: TaskListItem['line']) => taskStatusText(task({ line: value }), NOW);
+  const NOW = new Date(2026, 11, 30, 15, 0).getTime();
+
+  it('writes a status line for a planning task by its Planner', () => {
+    const planning = (plannerState: TaskListItem['plannerState']) => taskStatusText(task({ status: 'planning', plannerState, line: { kind: 'status' } }));
+    expect(planning('waiting')).toBe('รอคุณยืนยันแผน');
+    expect(planning('drafting')).toBe('Planner กำลังร่างแผน');
+    expect(planning('stopped')).toBe('หยุดร่างแผนแล้ว');
+    expect(planning('failed')).toBe('ร่างแผนไม่สำเร็จ');
   });
 
-  it('says how the main session ended when nothing is at work', () => {
-    const idle = (mainStatus: TaskListItem['mainStatus']) => taskStatusText(task({ status: 'idle', activeSessions: 0, mainStatus }));
-    expect(idle('error')).toBe('ผิดพลาด');
-    expect(idle('interrupted')).toBe('ถูกขัดจังหวะ');
-    expect(idle('idle')).toBe('ว่าง คุยต่อได้');
-    expect(taskStatusText(task({ status: 'running', activeSessions: 0, mainStatus: 'limited' }))).toBe('ถูกขัดจังหวะ');
-    expect(taskStatusText(task({ status: 'done', mainStatus: 'error' }))).toBe('เสร็จแล้ว');
+  it('names what waits for the user and in which session', () => {
+    expect(line({ kind: 'needs', key: 'w2', card: 'tool', more: 0 })).toBe('w2 รอคุณอนุมัติ');
+    expect(line({ kind: 'needs', key: 'main', card: 'question', more: 0 })).toBe('main รอคุณตอบ');
+    expect(line({ kind: 'needs', key: 'w1', card: 'budget', more: 0 })).toBe('w1 หยุดที่ budget รอคุณ');
+    expect(line({ kind: 'needs', key: 'x1', card: 'approve', more: 0 })).toBe('x1 รอคุณอนุมัติ');
+    expect(line({ kind: 'needs', key: 'w3', card: 'start', more: 2 })).toBe('w3 รอคุณกดเริ่ม และอีก 2 ใบ');
+  });
+
+  it('names an error, a limit, who works, who was stopped and who has not started', () => {
+    expect(line({ kind: 'error', goesOn: false })).toBe('ผิดพลาด');
+    expect(line({ kind: 'error', goesOn: true })).toBe('main ผิดพลาด');
+    expect(line({ kind: 'limit', key: 'main', resetsAt: new Date(2026, 11, 30, 18, 30).getTime(), goesOn: false })).toBe('main รอ limit รีเซ็ต 18:30');
+    expect(line({ kind: 'limit', key: 'w1', resetsAt: null, goesOn: true })).toBe('w1 รอ limit รีเซ็ต');
+    expect(line({ kind: 'working', count: 2 })).toBe('ทำงานอยู่ 2 session');
+    expect(line({ kind: 'working', count: 0 })).toBe('ทำงานอยู่');
+    expect(line({ kind: 'queued' })).toBe('รอคิว');
+    expect(line({ kind: 'interrupted', keys: ['main'] })).toBe('ถูกขัดจังหวะ');
+    expect(line({ kind: 'interrupted', keys: ['w1', 'w2'] })).toBe('w1, w2 ถูกขัดจังหวะ');
+    expect(line({ kind: 'held', keys: ['D', 'E'] })).toBe('ยังไม่เริ่ม D, E');
+  });
+
+  it('says when a task finished: the time today, yesterday, else the date', () => {
+    const over = (status: TaskListItem['status'], finishedAt: Date) =>
+      taskStatusText(task({ status, line: { kind: status === 'idle' ? 'idle' : 'status' }, finishedAt: finishedAt.getTime() }), NOW);
+    expect(over('done', new Date(2026, 11, 30, 14, 5))).toBe('เสร็จ 14:05');
+    expect(over('done', new Date(2026, 11, 29, 23, 59))).toBe('เสร็จเมื่อวาน');
+    expect(over('done', new Date(2026, 11, 3, 9, 0))).toBe('เสร็จ 3 ธ.ค.');
+    expect(over('cancelled', new Date(2026, 11, 30, 14, 5))).toBe('ยกเลิก 14:05');
+    expect(over('cancelled', new Date(2026, 11, 29, 14, 5))).toBe('ยกเลิกเมื่อวาน');
+    expect(over('idle', new Date(2026, 11, 30, 14, 5))).toBe('ว่าง คุยต่อได้ เสร็จ 14:05');
   });
 
   it('words health in Thai from the code, with the subscription caveat', () => {
@@ -79,13 +98,13 @@ describe('status lamps', () => {
 describe('rail', () => {
   it('lists tasks with a lamp and a status line, and shows Claude and Ollama status', async () => {
     signedInApi({
-      'GET /tasks': { tasks: [task({ id: 't1', title: 'ตั้ง lab' }), task({ id: 't2', title: 'แก้ bug', status: 'waiting' })] },
+      'GET /tasks': { tasks: [task({ id: 't1', title: 'ตั้ง lab' }), task({ id: 't2', title: 'แก้ bug', status: 'waiting', line: { kind: 'needs', key: 'w2', card: 'tool', more: 0 } })] },
       'GET /health': healthResponse({}, { state: 'error', code: 'unreachable' }),
     });
     renderApp('/');
     const rail = await screen.findByRole('complementary', { name: 'รายการงาน' });
     expect(await within(rail).findByText('ตั้ง lab')).toBeInTheDocument();
-    expect(within(rail).getByText('รอคุณ')).toBeInTheDocument();
+    expect(within(rail).getByText('w2 รอคุณอนุมัติ')).toBeInTheDocument();
     expect(await within(rail).findByText('Claude พบ token ใช้ limit ของ plan')).toBeInTheDocument();
     expect(within(rail).getByText('ต่อ Ollama ไม่ได้')).toBeInTheDocument();
   });
@@ -94,8 +113,8 @@ describe('rail', () => {
     signedInApi({
       'GET /tasks': {
         tasks: [
-          task({ id: 't1', title: 'งานที่ล้ม', status: 'idle', mainStatus: 'error' }),
-          task({ id: 't2', title: 'งานที่หยุด', status: 'idle', mainStatus: 'interrupted' }),
+          task({ id: 't1', title: 'งานที่ล้ม', status: 'idle', line: { kind: 'error', goesOn: false } }),
+          task({ id: 't2', title: 'งานที่หยุด', status: 'idle', line: { kind: 'interrupted', keys: ['main'] } }),
         ],
       },
     });

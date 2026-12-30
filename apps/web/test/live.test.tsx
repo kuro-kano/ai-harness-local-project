@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { outsideRefusal } from '@harness/shared';
-import type { SessionEventDto, WsEvent } from '@harness/shared';
+import type { SessionEventDto, TaskListItem, WsEvent } from '@harness/shared';
 import { UNSENT_AFTER_MS } from '@/components/transcript.tsx';
 import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
 import { useUi } from '@/stores/ui.ts';
@@ -539,6 +539,30 @@ const openDetails = async (user: Awaited<ReturnType<typeof openTask>>['user']) =
   await user.click(screen.getByRole('button', { name: 'รายละเอียดของ main' }));
   return within(await screen.findByRole('dialog', { name: 'รายละเอียดของ main' }));
 };
+
+describe('the rail', () => {
+  it('follows app live, also when only its line changed, and reads the same after a reload', async () => {
+    let task: TaskListItem = {
+      id: 't1', title: 'แก้ README', status: 'running', createdAt: 0, workspaceName: 'demo', plannerState: 'approved',
+      line: { kind: 'working', count: 1 }, finishedAt: 0, costUsd: 0, budgetCapUsd: 2,
+    };
+    const { unmount } = await openTask([], { 'GET /tasks': () => ({ tasks: [task] }) });
+    const row = () => within(screen.getByRole('navigation', { name: 'งาน' })).findByRole('link', { name: /แก้ README/ });
+    const says = async (text: string, lamp: string) => {
+      await waitFor(async () => expect(await row()).toHaveTextContent(text));
+      expect((await row()).querySelector('[data-lamp]')).toHaveAttribute('data-lamp', lamp);
+    };
+    await says('ทำงานอยู่ 1 session', 'run');
+    task = { ...task, line: { kind: 'held', keys: ['D', 'E'] } };
+    FakeSocket.last.connect();
+    FakeSocket.last.send({ type: 'task.updated', taskId: 't1' });
+    await says('ยังไม่เริ่ม D, E', 'hold');
+    unmount();
+    renderApp('/tasks/t1');
+    await screen.findByRole('navigation', { name: 'งาน' });
+    await says('ยังไม่เริ่ม D, E', 'hold');
+  });
+});
 
 describe('a call that the harness refused', () => {
   it('has no red lamp, says why, and opens to the reason without the words about a hook', async () => {

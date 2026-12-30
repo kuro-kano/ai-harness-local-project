@@ -283,11 +283,11 @@ describe('a turn', () => {
 
   it('gives the rail the status of each task\'s own main session', async () => {
     const other = await createTask();
-    const list = async () => Object.fromEntries((await get<{ tasks: TaskListItem[] }>('/tasks')).tasks.map((t) => [t.id, [t.status, t.mainStatus, t.plannerState]]));
+    const list = async () => Object.fromEntries((await get<{ tasks: TaskListItem[] }>('/tasks')).tasks.map((t) => [t.id, [t.status, t.line, t.plannerState]]));
     await play(ids.sessionId, INIT, apiError(529, 'Overloaded'));
-    expect(await list()).toEqual({ [ids.taskId]: ['idle', 'error', 'skipped'], [other.taskId]: ['running', 'running', 'skipped'] });
+    expect(await list()).toEqual({ [ids.taskId]: ['idle', { kind: 'error', goesOn: false }, 'skipped'], [other.taskId]: ['running', { kind: 'working', count: 1 }, 'skipped'] });
     await post(`/tasks/${other.taskId}/stop`);
-    expect(await list()).toEqual({ [ids.taskId]: ['idle', 'error', 'skipped'], [other.taskId]: ['idle', 'interrupted', 'skipped'] });
+    expect(await list()).toEqual({ [ids.taskId]: ['idle', { kind: 'error', goesOn: false }, 'skipped'], [other.taskId]: ['idle', { kind: 'interrupted', keys: ['main'] }, 'skipped'] });
   });
 
   it('reports a crash in the middle of a turn, and not one between turns', async () => {

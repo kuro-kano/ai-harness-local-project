@@ -503,6 +503,32 @@ export const SessionEventsResponse = z.object({
 });
 export type SessionEventsResponse = z.infer<typeof SessionEventsResponse>;
 
+/**
+ * What the rail says about a task beyond its status and its Planner's (DESIGN.md "บรรทัดของ task ใน rail"): the
+ * first that applies. Data, like `NodeState`: app works it out whenever it is read, and stores nothing.
+ */
+export const TaskLine = z.discriminatedUnion('kind', [
+  /** The oldest card that waits for the user: of the session `key`, or the one that starts the worker `key`. `more`: how many others wait. */
+  z.object({ kind: z.literal('needs'), key: WorkerKey, card: z.enum(['tool', 'question', 'budget', 'approve', 'start']), more: z.number().int().nonnegative() }),
+  /** Main ended in an error. `goesOn`: something else in the task is still at work. */
+  z.object({ kind: z.literal('error'), goesOn: z.boolean() }),
+  /** A session waits for the plan's usage limit, main before the workers. Null: the reset time is not known. */
+  z.object({ kind: z.literal('limit'), key: WorkerKey, resetsAt: z.number().nullable(), goesOn: z.boolean() }),
+  /** This many sessions work. 0: something is on its way to one, or a turn is ending. */
+  z.object({ kind: z.literal('working'), count: z.number().int().nonnegative() }),
+  /** Nothing works yet, and a session waits in the queue for something that comes by itself. */
+  z.object({ kind: z.literal('queued') }),
+  /** Nothing goes on, and these were stopped: main alone, or workers. */
+  z.object({ kind: z.literal('interrupted'), keys: z.array(WorkerKey).min(1) }),
+  /** Nothing goes on, and these workers have not started: what they wait for reported `blocked`, or has not started itself. */
+  z.object({ kind: z.literal('held'), keys: z.array(WorkerKey).min(1) }),
+  /** Nothing goes on: the user can go on. */
+  z.object({ kind: z.literal('idle') }),
+  /** The task's status says it all: planning, done, cancelled. */
+  z.object({ kind: z.literal('status') }),
+]);
+export type TaskLine = z.infer<typeof TaskLine>;
+
 export const TaskListItem = z.object({
   id: z.string(),
   title: z.string(),
@@ -511,9 +537,9 @@ export const TaskListItem = z.object({
   workspaceName: z.string().nullable(),
   /** The lamp of a planning task follows its Planner. */
   plannerState: PlannerState,
-  /** The lamp of a task with nothing at work follows its main session. Null before there is one. */
-  mainStatus: SessionStatus.nullable(),
-  activeSessions: z.number().int(),
+  line: TaskLine,
+  /** The last event of its sessions, else when its Planner finished, else when it was created (ms). Says when a task that is over finished. */
+  finishedAt: z.number(),
   costUsd: z.number(),
   budgetCapUsd: z.number(),
 });

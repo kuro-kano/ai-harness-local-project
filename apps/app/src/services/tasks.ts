@@ -1,9 +1,9 @@
 import { and, asc, desc, eq, gt, lte, sql } from 'drizzle-orm';
 import { HARNESS_EVENT, PlannerError, SessionError, SessionLimit, plannerStateOf, validatePlan } from '@harness/shared';
-import type { LastDraft, PlanValidationContext, PlanVersionDto, PlannerDto, PlannerStatus, SessionDto, SessionNode, SessionStatus, TaskDetail, TaskListItem } from '@harness/shared';
+import type { LastDraft, PlanValidationContext, PlanVersionDto, PlannerDto, PlannerStatus, SessionDto, SessionNode, TaskDetail, TaskLine, TaskListItem, TaskStatus } from '@harness/shared';
 import type { AgentsService } from '../agents/service.ts';
 import type { Db } from '../db/client.ts';
-import { plannerTurns, plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
+import { events, plannerTurns, plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
 import { isRetryMessage } from '../planner/input.ts';
 import { sessionMode } from '../sessions/config-builder.ts';
 import type { ApprovalsService } from './approvals.ts';
@@ -19,7 +19,11 @@ export type TasksServiceDeps = {
   models: Pick<ModelsService, 'load'>;
   settings: Pick<SettingsService, 'get'>;
   /** What each node of the session line says (`SessionManager.nodesOf`). */
-  lines: { nodesOf(taskId: string): SessionNode[] };
+  lines: {
+    nodesOf(taskId: string): SessionNode[];
+    /** What the rail says about each task (`SessionManager.linesOf`). */
+    linesOf(tasks: readonly { id: string; status: TaskStatus }[]): Map<string, TaskLine>;
+  };
 };
 
 /** Read side of tasks for the rail and the Task view. SessionManager creates and changes them. */
@@ -59,8 +63,9 @@ export class TasksService {
         workspaceName: workspaces.name,
         plannerStatus: tasks.plannerStatus,
         hasProposedPlan: sql<number>`exists (select 1 from ${plans} where ${plans.taskId} = ${tasks.id} and ${plans.status} = 'proposed')`,
-        mainStatus: sql<SessionStatus | null>`(select ${sessions.status} from ${sessions} where ${sessions.taskId} = ${tasks.id} and ${sessions.role} = 'main' order by ${sessions.createdAt} limit 1)`,
-        activeSessions: sql<number>`(select count(*) from ${sessions} where ${sessions.taskId} = ${tasks.id} and ${sessions.status} in ('running', 'waiting'))`,
+        plannerFinishedAt: tasks.plannerFinishedAt,
+        // The newest event of each session by its seq, which the index has.
+        lastEventAt: sql<number | null>`(select max(${events.createdAt}) from ${sessions} join ${events} on ${events.sessionId} = ${sessions.id} and ${events.seq} = (select max(newest.seq) from ${events} newest where newest.session_id = ${sessions.id}) where ${sessions.taskId} = ${tasks.id})`,
         costUsd: sql<number>`coalesce((select sum(${usage.costUsd}) from ${usage} where ${usage.taskId} = ${tasks.id}), 0)`,
       })
       .from(tasks)
@@ -68,10 +73,12 @@ export class TasksService {
       .orderBy(desc(tasks.createdAt))
       .limit(limit)
       .all();
-    return rows.map(({ plannerStatus, hasProposedPlan, ...r }) => ({
+    const lines = this.#deps.lines.linesOf(rows);
+    return rows.map(({ plannerStatus, hasProposedPlan, plannerFinishedAt, lastEventAt, ...r }) => ({
       ...r,
       plannerState: plannerStateOf(r.status, plannerStatus, Boolean(hasProposedPlan)),
-      activeSessions: Number(r.activeSessions),
+      line: lines.get(r.id)!,
+      finishedAt: lastEventAt ?? plannerFinishedAt ?? r.createdAt,
     }));
   }
 

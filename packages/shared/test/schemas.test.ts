@@ -17,6 +17,7 @@ import {
   sessionLamp,
   taskLamp,
 } from '../src/index.ts';
+import type { TaskLine } from '../src/index.ts';
 
 describe('AgentFrontmatter', () => {
   const researcher = {
@@ -216,16 +217,19 @@ describe('lamps', () => {
     expect(sessionLamp('done')).toBe('done');
   });
 
+  const NOTHING: TaskLine = { kind: 'status' };
+
   it('maps task statuses, a planning task by its Planner', () => {
-    expect(taskLamp('planning', 'waiting', null)).toBe('need');
-    expect(taskLamp('planning', 'drafting', null)).toBe('run');
-    expect(taskLamp('planning', 'stopped', null)).toBe('hold');
-    expect(taskLamp('planning', 'failed', null)).toBe('err');
-    expect(taskLamp('waiting', 'skipped', null)).toBe('need');
-    expect(taskLamp('running', 'approved', null)).toBe('run');
-    expect(taskLamp('idle', 'skipped', null)).toBe('run');
-    expect(taskLamp('done', 'approved', null)).toBe('done');
-    expect(taskLamp('cancelled', 'cancelled', null)).toBe('done');
+    expect(taskLamp('planning', 'waiting', NOTHING)).toBe('need');
+    expect(taskLamp('planning', 'drafting', NOTHING)).toBe('run');
+    expect(taskLamp('planning', 'stopped', NOTHING)).toBe('hold');
+    expect(taskLamp('planning', 'failed', NOTHING)).toBe('err');
+    expect(taskLamp('waiting', 'skipped', { kind: 'needs', key: 'w1', card: 'tool', more: 0 })).toBe('need');
+    expect(taskLamp('running', 'approved', { kind: 'working', count: 1 })).toBe('run');
+    expect(taskLamp('running', 'approved', { kind: 'queued' })).toBe('run');
+    expect(taskLamp('idle', 'skipped', { kind: 'idle' })).toBe('run');
+    expect(taskLamp('done', 'approved', NOTHING)).toBe('done');
+    expect(taskLamp('cancelled', 'cancelled', NOTHING)).toBe('done');
   });
 
   it('maps Planner states as in DESIGN.md', () => {
@@ -240,17 +244,17 @@ describe('lamps', () => {
     ]);
   });
 
-  it('shows how the main session ended when nothing is at work', () => {
-    expect(taskLamp('idle', 'skipped', 'error')).toBe('err');
-    expect(taskLamp('idle', 'skipped', 'interrupted')).toBe('hold');
-    expect(taskLamp('idle', 'skipped', 'limited')).toBe('hold');
-    expect(taskLamp('idle', 'skipped', 'idle')).toBe('run');
-    expect(taskLamp('idle', 'skipped', 'done')).toBe('run');
-    // A limited session keeps its task running.
-    expect(taskLamp('running', 'approved', 'limited')).toBe('hold');
-    expect(taskLamp('running', 'approved', 'running')).toBe('run');
-    // Closed by the user: how it ended no longer matters.
-    expect(taskLamp('done', 'approved', 'error')).toBe('done');
-    expect(taskLamp('cancelled', 'cancelled', 'interrupted')).toBe('done');
+  it('follows main, and is amber for a worker only when nothing goes on', () => {
+    const lamp = (line: TaskLine) => taskLamp('running', 'approved', line);
+    expect(lamp({ kind: 'error', goesOn: false })).toBe('err');
+    expect(lamp({ kind: 'error', goesOn: true })).toBe('run');
+    expect(lamp({ kind: 'interrupted', keys: ['main'] })).toBe('hold');
+    expect(lamp({ kind: 'interrupted', keys: ['w1'] })).toBe('hold');
+    expect(lamp({ kind: 'held', keys: ['w1', 'w2'] })).toBe('hold');
+    // Main at the limit is amber whatever the workers do, a worker only when nothing else goes on.
+    expect(lamp({ kind: 'limit', key: 'main', resetsAt: null, goesOn: true })).toBe('hold');
+    expect(lamp({ kind: 'limit', key: 'main', resetsAt: null, goesOn: false })).toBe('hold');
+    expect(lamp({ kind: 'limit', key: 'w1', resetsAt: 5, goesOn: false })).toBe('hold');
+    expect(lamp({ kind: 'limit', key: 'w1', resetsAt: 5, goesOn: true })).toBe('run');
   });
 });
