@@ -163,6 +163,54 @@ describe('the models in Settings', () => {
     expect(screen.getByText('Opus 9')).toBeInTheDocument();
   });
 
+  const picksOf = (label: string) => screen.findByRole('switch', { name: `Planner เลือก ${label} เองได้` });
+
+  it('has a switch per model for what the Planner may pick, which works at once and leaves the settings alone', async () => {
+    let answer!: (response: object) => void;
+    const calls = signedInApi({
+      'GET /models': list(OPUS, { ...ADDED, plannerPicks: false }),
+      'PUT /models/planner': () => new Promise<object>((resolve) => (answer = resolve)),
+    });
+    const { user } = renderApp('/settings');
+    const [opus, added] = [await picksOf('Opus 9'), await picksOf('Opus 8')];
+    expect([opus, added].map((s) => s.getAttribute('aria-checked'))).toEqual(['true', 'false']);
+    // Something to save, which has to be there still afterwards.
+    await user.click(screen.getByRole('switch', { name: 'ข้าม Planner เป็นค่าเริ่มต้น' }));
+
+    await user.click(added);
+    // It shows what was asked for before app has answered.
+    expect(added).toBeChecked();
+    answer(list({ ...OPUS, plannerPicks: false }, ADDED));
+    await waitFor(() => expect(opus).not.toBeChecked());
+    expect(added).toBeChecked();
+    expect(calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.path, c.body])).toEqual([['PUT', '/models/planner', { id: 'claude-opus-8', on: true }]]);
+    expect(screen.getByRole('switch', { name: 'ข้าม Planner เป็นค่าเริ่มต้น' })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'บันทึก' })).toBeEnabled();
+  });
+
+  it("goes back when that fails, and says why at the model's row", async () => {
+    signedInApi({ 'GET /models': list(OPUS), 'PUT /models/planner': errorResponse(404, 'model_not_listed') });
+    const { user } = renderApp('/settings');
+    await user.click(await picksOf('Opus 9'));
+    expect(within(await rowOf('Opus 9')).getByRole('alert')).toHaveTextContent('model นี้ไม่อยู่ในรายการแล้ว');
+    expect(await picksOf('Opus 9')).toBeChecked();
+  });
+
+  it("Fable's cannot be turned while Fable is off: it shows what is stored, and the reason. Any other model's can", async () => {
+    const fable = { id: 'fable', model: 'claude-fable-9', label: 'Fable 9', unavailable: 'fable_off' } as const;
+    const local = { id: 'ollama:x', label: 'x', provider: 'ollama', source: 'ollama', unavailable: 'ollama_unreachable', plannerPicks: false } as const;
+    const calls = signedInApi({ 'GET /models': list(fable, local), 'PUT /models/planner': list(fable, { ...local, plannerPicks: true }) });
+    const { user } = renderApp('/settings');
+    const off = await picksOf('Fable 9');
+    expect(off).toBeDisabled();
+    expect(off).toBeChecked();
+    expect(off).toHaveAccessibleDescription('ใช้ไม่ได้: ปิดอยู่ เพราะอาจใช้ paid credit');
+    await user.click(off);
+    await user.click(await picksOf('x'));
+    await waitFor(async () => expect(await picksOf('x')).toBeChecked());
+    expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ id: 'ollama:x', on: true }]);
+  });
+
   it('has the Fable switch, off, with the note about the one message that can cost money', async () => {
     const calls = signedInApi({ 'PUT /settings': putSettings });
     const { user } = renderApp('/settings');

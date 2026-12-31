@@ -60,6 +60,8 @@ export const ModelDto = z.object({
   /** False while an ID could not be checked (offline, limit reached). It can be used meanwhile. */
   checked: z.boolean(),
   unavailable: ModelUnavailable.nullable(),
+  /** Its switch: whether the Planner may pick it by itself. For its own agent a model is always allowed, and the user picks any. */
+  plannerPicks: z.boolean(),
   /** From models.yaml; null when it has no entry. */
   price: z.object({ input: z.number(), output: z.number() }).nullable(),
   context: z.number().nullable(),
@@ -79,6 +81,10 @@ export const ModelsResponse = z.object({
   error: z.string().nullable(),
 });
 export type ModelsResponse = z.infer<typeof ModelsResponse>;
+
+/** PUT /api/models/planner. The ID is not in the path: a name of Ollama can have slashes. */
+export const PlannerPicksRequest = z.strictObject({ id: z.string().min(1), on: z.boolean() });
+export type PlannerPicksRequest = z.infer<typeof PlannerPicksRequest>;
 
 /** USD per 1M tokens. Cache prices are optional (Ollama entries only list input and output). */
 export const ModelPrice = z.object({

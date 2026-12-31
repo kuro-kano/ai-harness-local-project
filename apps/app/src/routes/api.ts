@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { CreateWorkspaceRequest, RestoreRequest, SnapshotId } from '@harness/shared';
+import { CreateWorkspaceRequest, PlannerPicksRequest, RestoreRequest, SnapshotId } from '@harness/shared';
 import type { SettingsResponse, WorkspaceScanResponse } from '@harness/shared';
 import type { AppContext } from '../context.ts';
 import { HttpError } from '../http-error.ts';
@@ -62,6 +62,12 @@ export async function apiRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext
 
   app.post('/models', async (request) => {
     await ctx.catalog.add(z.object({ id: z.string() }).parse(request.body).id);
+    return ctx.catalog.list();
+  });
+
+  app.put('/models/planner', async (request) => {
+    const { id, on } = PlannerPicksRequest.parse(request.body);
+    await ctx.catalog.setPlannerPicks(id, on);
     return ctx.catalog.list();
   });
 

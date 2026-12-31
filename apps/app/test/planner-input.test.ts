@@ -2,9 +2,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentFrontmatter, diffPlans } from '@harness/shared';
+import { AgentFrontmatter, diffPlans, providerOf } from '@harness/shared';
 import type { Plan } from '@harness/shared';
-import { TREE_MAX_PATHS, buildPlannerInput, buildRedraftMessage, buildReplayMessage, buildRetryMessage, buildRevisionMessage, isRetryMessage } from '../src/planner/input.ts';
+import { TREE_MAX_PATHS, buildPlannerInput, buildRedraftMessage, buildReplayMessage, buildRetryMessage, buildRevisionMessage, catalogText, hasCatalog, hasThisCatalog, isRetryMessage, withNewCatalog } from '../src/planner/input.ts';
 import type { CatalogAgent, PlannerInput } from '../src/planner/input.ts';
 import { PLANNER_PROMPT_FILE, loadPlannerPrompt } from '../src/planner/prompt.ts';
 import type { PlannerModel } from '../src/services/model-catalog.ts';
@@ -13,9 +13,11 @@ import { startHarness, tempDir } from './helpers.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
-const agent = (fields: Record<string, unknown>): CatalogAgent => {
+/** `model`: what is known about its own model. */
+const agent = (fields: Record<string, unknown>, model: Partial<PlannerModel> = {}): CatalogAgent => {
   const frontmatter = AgentFrontmatter.parse({ system_prompt: 'custom', permission_mode: 'default', tools: ['Read'], ...fields });
-  return { name: frontmatter.name, frontmatter };
+  const id = frontmatter.model;
+  return { name: frontmatter.name, frontmatter, model: { id, provider: providerOf(id), label: null, price: { input: 2, output: 10 }, context: 1_000_000, ...model } };
 };
 
 const AGENTS = [
@@ -64,6 +66,14 @@ describe('the Planner system prompt', () => {
     expect(prompt).toContain('Use "manual" only when the user wants to start that worker themselves.');
   });
 
+  it('allows the list and the own model of an agent, and the families that it names are only examples', () => {
+    const rule = loadPlannerPrompt().split('\n').find((line) => line.startsWith('- Pick agent, model and effort'))!;
+    expect(rule).toContain("A model is an id from the list of models, or the agent's own model, which is always allowed for that agent.");
+    expect(rule).toContain('Never name any other model, not even one from the examples below when it is not in the list.');
+    expect(rule).toContain('Only a model that the user picked in the card stays');
+    expect(rule).toMatch(/Prefer the cheapest fit of what you may use, for example haiku .* sonnet .* opus .* local models/);
+  });
+
   it('is read at start-up, and an empty file stops the app', async () => {
     const h = await startHarness();
     try {
@@ -93,6 +103,7 @@ The agents you can choose from. Role "main" runs only the main session, "worker"
 Description: Edits code and runs tests.
 Role: both
 Model: claude-sonnet-5-5
+Model price: $2 input and $10 output per million tokens, context 1000000 tokens
 Effort: high
 Tools: ${sessionTools(AGENTS[1]!.frontmatter, 'main').join(', ')}
 
@@ -108,12 +119,13 @@ MCP servers: files
 Description: Writes docs.
 Role: both
 Model: claude-sonnet-5-5
+Model price: $2 input and $10 output per million tokens, context 1000000 tokens
 Effort: medium
 Tools: Read, Write, AskUserQuestion
 
 # Models
 
-Use these ids for model, or the model of the agent you pick, as its entry above names it. Local models (ollama:) run on this machine at no cost, and effort does not apply to them.
+The ids you may use for any agent. Besides these, an agent may always run on its own model, as its entry above names it, also when that model is not in this list. Local models (ollama:) run on this machine at no cost, and effort does not apply to them.
 
 - opus (Opus 5.5): $4 input and $20 output per million tokens, context 1000000 tokens
 - haiku (Haiku 5.5): $0.1 input and $0.5 output per million tokens, context 1000000 tokens
@@ -227,6 +239,23 @@ with install steps
     expect(buildPlannerInput(input({ agents: [] }))).toContain('No agent can start a session now.\n\n# Models');
   });
 
+  it("gives the price of an agent's own model where the list has it not, and says what nobody knows", () => {
+    const own = (model: string, known: Partial<PlannerModel>) =>
+      agent({ name: 'writer', description: 'Writes.', role: 'both', model, ...(providerOf(model) === 'ollama' ? {} : { effort: 'low' }) }, { price: null, context: null, ...known });
+    const priceLine = (a: CatalogAgent) => /^Model price: .*$/mu.exec(catalogText({ agents: [a], models: MODELS }))?.[0];
+    expect(priceLine(own('opus', { price: { input: 4, output: 20 } }))).toBeUndefined();
+    // The list says "opus" for this version, but an id is only what stands in it.
+    expect(priceLine(own('claude-opus-5-5', { price: { input: 4, output: 20 }, context: 200_000 }))).toBe('Model price: $4 input and $20 output per million tokens, context 200000 tokens');
+    expect(priceLine(own('claude-saga-1', {}))).toBe('Model price: price unknown');
+    expect(priceLine(own('ollama:gemma3:4b', { context: 8_192 }))).toBe('Model price: local, free, context 8192 tokens');
+    const models: PlannerModel[] = [{ id: 'claude-saga-1', provider: 'anthropic', label: 'claude-saga-1', price: null, context: null }, { id: 'ollama:gemma3:4b', provider: 'ollama', label: 'gemma3:4b', price: null, context: null }];
+    expect(catalogText({ agents: [], models })).toContain('\n\n- claude-saga-1: price unknown\n- ollama:gemma3:4b: local, free');
+  });
+
+  it('says so when there is no model to pick', () => {
+    expect(buildPlannerInput(input({ models: [] }))).toContain('effort does not apply to them.\n\nThere is no model in this list now: give every session the model of its agent.\n\n# Limits');
+  });
+
   it('writes the limits it is given', () => {
     expect(buildPlannerInput(input({ limits: { taskBudgetUsd: 12.5, maxConcurrentSessions: 2, maxWorkers: 8 } }))).toContain(
       '- Task budget: $12.50 for all sessions of the plan together.\n- Sessions running at once: at most 2.\n- Sessions that can edit files (Write, Edit, NotebookEdit or Bash): at most 1 at a time in the workspace.\n- Workers per plan: at most 8.',
@@ -300,6 +329,32 @@ describe('buildRetryMessage', () => {
 - total budget $6.00 exceeds the task cap $5.00
 
 Answer again with the whole plan: fix these and keep everything else unchanged.`);
+  });
+});
+
+describe('a later message with the agents and models', () => {
+  // None of these agents runs on a model of the list, so only the list differs.
+  const agents = AGENTS.slice(0, 2);
+  const before = catalogText({ agents, models: MODELS });
+  const after = catalogText({ agents, models: MODELS.slice(0, 1) });
+  const revision = buildRevisionMessage({ feedback: 'Cheaper.' });
+
+  it('has them in front, in the words of the first message, and then the message', () => {
+    const message = withNewCatalog(after, revision);
+    expect(message.startsWith('The agents and models that you can choose from have changed. These two lists replace the earlier ones.')).toBe(true);
+    expect(message.endsWith(`\n\n${after}\n\n# Message\n\n${revision}`)).toBe(true);
+    expect(buildPlannerInput(input({ agents })).startsWith(`${before}\n\n# Limits`)).toBe(true);
+  });
+
+  it('is told from the others, and from one with another list', () => {
+    const first = buildPlannerInput(input({ agents }));
+    expect([first, withNewCatalog(after, revision), revision, buildRedraftMessage('x'), buildRetryMessage(['x'])].map(hasCatalog)).toEqual([true, true, false, false, false]);
+    expect([hasThisCatalog(first, before), hasThisCatalog(withNewCatalog(before, revision), before)]).toEqual([true, true]);
+    // One list is the start of the other here.
+    expect(before.startsWith(after)).toBe(true);
+    expect([hasThisCatalog(first, after), hasThisCatalog(withNewCatalog(before, revision), after), hasThisCatalog(revision, after)]).toEqual([false, false, false]);
+    // Words of the user never count: they come behind what the harness writes.
+    expect(hasCatalog(buildRevisionMessage({ feedback: withNewCatalog(after, revision) }))).toBe(false);
   });
 });
 

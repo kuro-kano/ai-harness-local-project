@@ -92,7 +92,7 @@ describe('the list', () => {
 
   it('needs a login', async () => {
     await boot();
-    for (const [method, url] of [['GET', '/api/models'], ['POST', '/api/models'], ['POST', '/api/models/refresh']] as const) {
+    for (const [method, url] of [['GET', '/api/models'], ['POST', '/api/models'], ['POST', '/api/models/refresh'], ['PUT', '/api/models/planner']] as const) {
       expect((await h.publicServer.inject({ method, url, headers: browser() })).statusCode).toBe(401);
     }
   });
@@ -374,12 +374,151 @@ describe('Ollama', () => {
   });
 });
 
-describe('the input of the Planner', () => {
-  it('names the families with their price, and no ID', async () => {
+describe('what the Planner may pick by itself', () => {
+  const turn = (id: string, on: boolean) => call('PUT', '/models/planner', { id, on });
+  const picks = async () => (await h.ctx.catalog.forPlanner()).map((m) => m.id);
+  /** The rows of the page whose switch is on. */
+  const on = async () => (await list()).models.filter((m) => m.plannerPicks).map((m) => m.id);
+
+  it('is opus, sonnet and haiku by name with their price, until a switch is turned: no ID, no Fable, and no family that comes later', async () => {
     await boot();
     h.ctx.agents.save('old', agentMd('old', 'claude-opus-5'));
-    await connect();
-    expect((await h.ctx.catalog.forPlanner()).map((m) => [m.id, m.label, m.price?.output])).toEqual([['opus', 'Opus 5.5', 20], ['sonnet', 'Sonnet 5.5', 10], ['haiku', 'Haiku 5.5', 0.5]]);
+    await connect({ models: () => [modelRow('saga', 'claude-saga-1'), modelRow('fable', 'claude-fable-5-2'), modelRow('haiku', 'claude-haiku-5-5'), modelRow('sonnet', 'claude-sonnet-5-5'), modelRow('opus', 'claude-opus-5-5')] });
+    await h.ctx.settings.update({ 'models.fable_included': true });
+    await call('POST', '/models', { id: 'claude-opus-4-8' });
+    expect((await list()).models.map((m) => [m.id, m.plannerPicks])).toEqual([
+      ['opus', true],
+      ['sonnet', true],
+      ['fable', false],
+      ['haiku', true],
+      ['saga', false],
+      ['claude-opus-4-8', false],
+      ['claude-opus-5', false],
+    ]);
+    expect((await h.ctx.catalog.forPlanner()).map((m) => [m.id, m.label, m.price?.output, m.context])).toEqual([['opus', 'Opus 5.5', 20, 1_000_000], ['sonnet', 'Sonnet 5.5', 10, 1_000_000], ['haiku', 'Haiku 5.5', 0.5, 1_000_000]]);
+  });
+
+  it('is what the user turned: told to every page, and kept over a new answer of Claude Code and a restart of app', async () => {
+    await boot();
+    await connect({ models: () => FAMILIES });
+    await call('POST', '/models', { id: 'claude-opus-8' });
+    const seen = recordBroadcasts(h);
+    const answered = await turn('opus', false);
+    expect([answered.status, ModelsResponse.parse(answered.body).models.find((m) => m.id === 'opus')?.plannerPicks]).toEqual([200, false]);
+    expect(seen.filter((e) => e.type === 'models.updated')).toHaveLength(1);
+    await turn('claude-opus-8', true);
+    expect(await picks()).toEqual(['sonnet', 'haiku', 'claude-opus-8']);
+
+    await h.ctx.catalog.refresh();
+    expect(await picks()).toEqual(['sonnet', 'haiku', 'claude-opus-8']);
+    await h.close();
+    h = await startHarness({ root: h.root });
+    cookie = await login(h);
+    expect(await on()).toEqual(['sonnet', 'haiku', 'claude-opus-8']);
+    await turn('opus', true);
+    await turn('sonnet', false);
+    expect(await on()).toEqual(['opus', 'haiku', 'claude-opus-8']);
+  });
+
+  it("a family's switch covers its newest version by full ID, which the Planner reads once; an older version has its own", async () => {
+    await boot();
+    let opus = 'claude-opus-8';
+    h.ctx.agents.save('old', agentMd('old', 'claude-opus-7'));
+    await connect({ models: () => [modelRow('opus', opus), modelRow('sonnet', 'claude-sonnet-9')] });
+    await call('POST', '/models', { id: 'claude-opus-8' });
+    expect([await on(), await picks()]).toEqual([['opus', 'sonnet', 'claude-opus-8'], ['opus', 'sonnet']]);
+    // Turned at the version, it is the family's.
+    await turn('claude-opus-8', false);
+    expect(await on()).toEqual(['sonnet']);
+    await turn('opus', true);
+    await turn('claude-opus-7', true);
+    expect([await on(), await picks()]).toEqual([['opus', 'sonnet', 'claude-opus-7', 'claude-opus-8'], ['opus', 'sonnet', 'claude-opus-7']]);
+
+    // A newer version comes: the one before it is an older one from now on.
+    opus = 'claude-opus-9';
+    await h.ctx.catalog.refresh();
+    expect([await on(), await picks()]).toEqual([['opus', 'sonnet', 'claude-opus-7'], ['opus', 'sonnet', 'claude-opus-7']]);
+  });
+
+  it('forgets the switch of an added ID that is removed, but not that of the family it stood for', async () => {
+    await boot();
+    await connect({ models: () => FAMILIES });
+    for (const id of ['claude-opus-8', 'claude-sonnet-9']) await call('POST', '/models', { id });
+    await turn('claude-opus-8', true);
+    await turn('sonnet', false);
+    for (const id of ['claude-opus-8', 'claude-sonnet-9']) expect((await call('DELETE', `/models/${id}`)).status).toBe(200);
+    expect(await on()).toEqual(['opus', 'haiku']);
+    await call('POST', '/models', { id: 'claude-opus-8' });
+    expect(await on()).toEqual(['opus', 'haiku']);
+  });
+
+  it("Fable's switch cannot be turned while Fable is off, and keeps what it was", async () => {
+    await boot();
+    await connect({ models: () => FAMILIES });
+    expect(await turn('fable', true)).toMatchObject({ status: 400, body: { error: { code: 'fable_off', message: expect.stringContaining('paid credits') } } });
+    expect(await row('fable')).toMatchObject({ plannerPicks: false });
+    await h.ctx.settings.update({ 'models.fable_included': true });
+    expect((await turn('fable', true)).status).toBe(200);
+    expect(await picks()).toEqual(['opus', 'sonnet', 'fable', 'haiku']);
+
+    await h.ctx.settings.update({ 'models.fable_included': false });
+    expect(await row('fable')).toMatchObject({ plannerPicks: true, unavailable: 'fable_off' });
+    expect(await turn('fable', false)).toMatchObject({ status: 400 });
+    expect(await picks()).toEqual(['opus', 'sonnet', 'haiku']);
+    await h.ctx.settings.update({ 'models.fable_included': true });
+    expect(await picks()).toEqual(['opus', 'sonnet', 'fable', 'haiku']);
+  });
+
+  it('of Ollama is the model for workers and what is turned on, while Ollama answers and has it', async () => {
+    await boot({ ollama: { models: [{ name: 'qwen3:8b' }, { name: 'hf.co/some-one/a-model-GGUF:Q4_K_M' }] } });
+    await connect({ models: () => [modelRow('opus', 'claude-opus-9')] });
+    h.ctx.models.addOllamaModels(['qwen3:8b', 'gemma3:4b']);
+    expect(await picks()).toEqual(['opus']);
+    await h.ctx.settings.update({ 'ollama.worker_model': 'ollama:qwen3:8b' });
+    // A name with slashes, of a model that is not in models.yaml: nobody knows its context.
+    expect((await turn('ollama:hf.co/some-one/a-model-GGUF:Q4_K_M', true)).status).toBe(200);
+    expect((await turn('ollama:gemma3:4b', true)).status).toBe(200);
+    expect((await h.ctx.catalog.forPlanner()).map((m) => [m.id, m.context])).toEqual([['opus', null], ['ollama:qwen3:8b', 65_536], ['ollama:hf.co/some-one/a-model-GGUF:Q4_K_M', null]]);
+
+    h.ollama.version = null;
+    expect(await picks()).toEqual(['opus']);
+    // The switches say what they said. Only the input goes by what can run now.
+    expect(await on()).toEqual(['opus', 'ollama:qwen3:8b', 'ollama:gemma3:4b', 'ollama:hf.co/some-one/a-model-GGUF:Q4_K_M']);
+    expect(h.ctx.catalog.ids()).toContain('ollama:qwen3:8b');
+    h.ollama.version = '0.14.2';
+    h.ollama.models = [{ name: 'gemma3:4b' }];
+    expect(await picks()).toEqual(['opus', 'ollama:gemma3:4b']);
+
+    // Another model for workers takes the default with it, but not what the user turned.
+    await turn('ollama:qwen3:8b', false);
+    await h.ctx.settings.update({ 'ollama.worker_model': 'ollama:gemma3:4b' });
+    await h.ctx.settings.update({ 'ollama.worker_model': 'ollama:qwen3:8b' });
+    expect(await row('ollama:qwen3:8b')).toMatchObject({ plannerPicks: false });
+  });
+
+  it('has a reason for each model that cannot run now, and an Ollama name without a tag means the latest', async () => {
+    await boot({ ollama: { models: [{ name: 'qwen3:latest' }] } });
+    await connect({ models: () => FAMILIES });
+    h.ctx.models.addOllamaModels(['qwen3', 'gemma3']);
+    await list();
+    const why = () => ['opus', 'claude-fable-5-1', 'ollama:qwen3', 'ollama:gemma3'].map((id) => h.ctx.catalog.cannotRun(id));
+    expect(why()).toEqual([null, expect.stringMatching(/^Fable 5\.1 is off, because it can use paid credits\./), null, 'ollama:gemma3 is not installed in Ollama.']);
+    expect((await row('ollama:qwen3'))?.unavailable).toBeNull();
+    h.ollama.version = null;
+    await list();
+    expect(why().slice(2)).toEqual(['ollama:qwen3 runs on Ollama, which does not answer.', 'ollama:gemma3 runs on Ollama, which does not answer.']);
+  });
+
+  it('has no switch for what is not in the list', async () => {
+    await boot();
+    h.ctx.agents.save('teller', agentMd('teller', 'claude-opus-8'));
+    await connect({ models: () => FAMILIES });
+    expect((await turn('claude-opus-8', true)).status).toBe(200);
+    h.ctx.agents.save('teller', agentMd('teller', 'opus'));
+    for (const id of ['claude-opus-8', 'claude-opus-1', 'nothing', 'ollama:nothing']) expect(await turn(id, true), id).toMatchObject({ status: 404, body: { error: { code: 'model_not_listed' } } });
+    // One that nothing names any more is not in the input either, whatever its switch said.
+    expect(await picks()).toEqual(['opus', 'sonnet', 'haiku']);
+    for (const body of [{ id: 'opus' }, { id: 'opus', on: 'yes' }, { on: true }]) expect((await call('PUT', '/models/planner', body)).status).toBe(400);
   });
 });
 

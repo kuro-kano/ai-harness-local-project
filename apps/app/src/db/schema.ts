@@ -40,6 +40,17 @@ export const models = sqliteTable('models', {
   checkedAt: integer('checked_at'),
 });
 
+/**
+ * The switches that say which models the Planner may pick by itself, as far as the user turned them (DESIGN.md
+ * "เลือก model ได้อิสระ", decision 6). Not in `models`: its `claude` rows are written again at every refresh, and
+ * it has no Ollama models.
+ */
+export const plannerModels = sqliteTable('planner_models', {
+  /** A family, a full ID or `ollama:<name>`. */
+  id: text('id').primaryKey(),
+  allowed: integer('allowed', { mode: 'boolean' }).notNull(),
+});
+
 export const tasks = sqliteTable(
   'tasks',
   {

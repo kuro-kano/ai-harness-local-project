@@ -23,8 +23,11 @@ const indented = (text: string) => text.trim().replace(/\r?\n/gu, '\n  ');
 
 // --- the first message -------------------------------------------------------
 
-/** An agent of the catalog: one that can start a session now (AgentsService.ready()). */
-export type CatalogAgent = { name: string; frontmatter: AgentFrontmatter };
+/** An agent of the catalog: one that can start a session now (AgentsService.ready()), and its own model. */
+export type CatalogAgent = { name: string; frontmatter: AgentFrontmatter; model: PlannerModel };
+
+/** What the Planner chooses from. `models`: those that it may give to any agent. */
+export type PlannerCatalog = { agents: readonly CatalogAgent[]; models: readonly PlannerModel[] };
 
 export type PlannerLimits = {
   taskBudgetUsd: number;
@@ -35,9 +38,7 @@ export type PlannerLimits = {
 /** A workspace scan: paths relative to the workspace; `truncated` when the scan stopped at its limit. */
 export type WorkspaceFiles = { files: readonly string[]; truncated: boolean };
 
-export type PlannerInput = {
-  agents: readonly CatalogAgent[];
-  models: readonly PlannerModel[];
+export type PlannerInput = PlannerCatalog & {
   limits: PlannerLimits;
   workspace: WorkspaceFiles;
   request: string;
@@ -45,44 +46,47 @@ export type PlannerInput = {
 
 /** The first message of a task's Planner: agents, models, limits, the workspace's files, then the task. */
 export function buildPlannerInput(input: PlannerInput): string {
-  return [agentsSection(input.agents), modelsSection(input.models), limitsSection(input.limits), filesSection(input.workspace), taskSection(input.request)].join(
-    '\n\n',
-  );
+  return [catalogText(input), limitsSection(input.limits), filesSection(input.workspace), taskSection(input.request)].join('\n\n');
 }
 
-function agentsSection(agents: readonly CatalogAgent[]): string {
+const CATALOG_START = '# Agents\n\n';
+
+/** The agents and models as the first message begins with them, and a later one when they have changed. */
+export const catalogText = ({ agents, models }: PlannerCatalog) => `${CATALOG_START}${[agentsSection(agents, models), modelsSection(models)].join('\n\n')}`;
+
+function agentsSection(agents: readonly CatalogAgent[], models: readonly PlannerModel[]): string {
   const entries = [...agents]
     .sort((a, b) => byCharacters(a.name, b.name))
-    .map(({ name, frontmatter: agent }) =>
+    .map(({ name, frontmatter: agent, model }) =>
       [
         `## ${name}`,
         `Description: ${oneLine(agent.description)}`,
         `Role: ${agent.role}`,
         `Model: ${agent.model}`,
+        ...(models.some((m) => m.id === agent.model) ? [] : [`Model price: ${figures(model)}`]),
         `Effort: ${agent.effort ?? 'none (local model)'}`,
         `Tools: ${sessionTools(agent, agent.role === 'worker' ? 'worker' : 'main').join(', ') || 'none'}`,
         ...(agent.mcp.length > 0 ? [`MCP servers: ${agent.mcp.join(', ')}`] : []),
       ].join('\n'),
     );
   return [
-    '# Agents',
     'The agents you can choose from. Role "main" runs only the main session, "worker" only workers, "both" either. Tools are the built-in tools a session of the agent gets; a worker never has AskUserQuestion.',
     ...(entries.length > 0 ? entries : ['No agent can start a session now.']),
   ].join('\n\n');
 }
 
 function modelsSection(models: readonly PlannerModel[]): string {
-  const lines = models.map((m) =>
-    m.provider === 'ollama'
-      ? `- ${m.id}: local, free, context ${m.context} tokens`
-      : `- ${m.id}${m.label ? ` (${m.label})` : ''}: ${m.price ? `$${m.price.input} input and $${m.price.output} output per million tokens` : 'price unknown'}${m.context ? `, context ${m.context} tokens` : ''}`,
-  );
+  const lines = models.map((m) => `- ${m.id}${m.provider === 'anthropic' && m.label && m.label !== m.id ? ` (${m.label})` : ''}: ${figures(m)}`);
   return [
     '# Models',
-    'Use these ids for model, or the model of the agent you pick, as its entry above names it. Local models (ollama:) run on this machine at no cost, and effort does not apply to them.',
-    lines.length > 0 ? lines.join('\n') : 'No models.',
+    'The ids you may use for any agent. Besides these, an agent may always run on its own model, as its entry above names it, also when that model is not in this list. Local models (ollama:) run on this machine at no cost, and effort does not apply to them.',
+    lines.length > 0 ? lines.join('\n') : 'There is no model in this list now: give every session the model of its agent.',
   ].join('\n\n');
 }
+
+/** What a model costs and how much it holds, as far as anyone knows. */
+const figures = ({ provider, price, context }: PlannerModel) =>
+  [provider === 'ollama' ? 'local, free' : price ? `$${price.input} input and $${price.output} output per million tokens` : 'price unknown', ...(context ? [`context ${context} tokens`] : [])].join(', ');
 
 function limitsSection(limits: PlannerLimits): string {
   return [
@@ -145,6 +149,20 @@ function taskSection(request: string): string {
 }
 
 // --- later messages ------------------------------------------------------------
+
+/** How a message begins that carries the agents and models again. */
+const NEW_CATALOG =
+  'The agents and models that you can choose from have changed. These two lists replace the earlier ones. Where the plan uses an agent or a model that is not in them any more, choose another, except a model that the user picked in the card.';
+
+/** A message after the first, behind the agents and models of now (DESIGN.md "เลือก model ได้อิสระ", decision 40). */
+export const withNewCatalog = (catalog: string, message: string) => [NEW_CATALOG, catalog, '# Message', message].join('\n\n');
+
+/** The start of a message that carries agents and models, up to their text. Null: it carries none. */
+const catalogStart = (message: string) => ['', `${NEW_CATALOG}\n\n`].find((start) => message.startsWith(start + CATALOG_START)) ?? null;
+/** Whether a message to the Planner carries agents and models. Nothing that the user writes stands so far in front. */
+export const hasCatalog = (message: string) => catalogStart(message) !== null;
+/** Whether it carries exactly these. */
+export const hasThisCatalog = (message: string, catalog: string) => message.startsWith(`${catalogStart(message) ?? ''}${catalog}\n\n`);
 
 /** Fields whose new text goes in an edited_text block instead of the list of changes. */
 const LONG_TEXT = /^(?:main\.prompt|workers\.[^.]+\.brief)$/u;

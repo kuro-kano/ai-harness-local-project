@@ -22,7 +22,7 @@ import {
   WorkspaceDto,
   WorkspaceScanResponse,
 } from '@harness/shared';
-import type { ApprovalDecision, CreateTaskRequest, PlanAnswers, SettingsPatch } from '@harness/shared';
+import type { ApprovalDecision, CreateTaskRequest, PlanAnswers, PlannerPicksRequest, SettingsPatch } from '@harness/shared';
 import { ApiRequestError, api } from './api.ts';
 import { modelLabelFrom } from './format.ts';
 import type { ModelLabel } from './format.ts';
@@ -287,6 +287,7 @@ function useModelsMutation<V>(mutationFn: (variables: V) => Promise<ModelsRespon
 export const useRefreshModels = () => useModelsMutation((_: void) => api('/models/refresh', { method: 'POST', schema: ModelsResponse }));
 export const useAddModel = () => useModelsMutation((id: string) => api('/models', { method: 'POST', body: { id }, schema: ModelsResponse }));
 export const useRemoveModel = () => useModelsMutation((id: string) => api(`/models/${encodeURIComponent(id)}`, { method: 'DELETE', schema: ModelsResponse }));
+export const usePlannerPicks = () => useModelsMutation((body: PlannerPicksRequest) => api('/models/planner', { method: 'PUT', body, schema: ModelsResponse }));
 
 /** The name of a model on the page. Its ID until the list is here. */
 export function useModelLabel(): ModelLabel {

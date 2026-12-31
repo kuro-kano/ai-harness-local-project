@@ -8,6 +8,7 @@ import {
   RPC_ERROR,
   RpcError,
   assumedOption,
+  canRunAs,
   clipPlanTitle,
   diffPlans,
   planJsonSchema,
@@ -59,8 +60,8 @@ import type { SessionManager } from '../sessions/manager.ts';
 import { asSdkMessage, isRecord, turnOutcome } from '../sessions/messages.ts';
 import type { SdkMessage } from '../sessions/messages.ts';
 import { UsageTracker } from '../sessions/usage-tracker.ts';
-import { buildPlannerInput, buildRedraftMessage, buildReplayMessage, buildRetryMessage, buildRevisionMessage, isRetryMessage } from './input.ts';
-import type { PlannerTurn } from './input.ts';
+import { buildPlannerInput, buildRedraftMessage, buildReplayMessage, buildRetryMessage, buildRevisionMessage, catalogText, hasCatalog, hasThisCatalog, isRetryMessage, withNewCatalog } from './input.ts';
+import type { PlannerCatalog, PlannerTurn } from './input.ts';
 import type { PlannerTraffic } from './traffic.ts';
 
 /** Runner session ids of Planners: `planner-<task id>` (DESIGN.md "Planner"). */
@@ -113,8 +114,8 @@ export type PlannerServiceDeps = {
   db: Db;
   log: Logger;
   settings: Pick<SettingsService, 'get'>;
-  models: Pick<ModelCatalog, 'effort' | 'forStart' | 'forPlanner' | 'isOff' | 'problem' | 'requirePick'>;
-  agents: Pick<AgentsService, 'ready' | 'forSession'>;
+  models: Pick<ModelCatalog, 'cannotRun' | 'describe' | 'effort' | 'forStart' | 'forPlanner' | 'isOff' | 'problem' | 'requirePick'>;
+  agents: Pick<AgentsService, 'list' | 'ready' | 'forSession'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
   runner: Pick<RunnerHub, 'request' | 'hello'>;
   hub: Pick<EventsHub, 'broadcast'>;
@@ -160,11 +161,12 @@ export class PlannerService implements PlannerTraffic {
     // The full ID, so every revision runs on the same model.
     const model = await this.#deps.models.forStart(picked);
     this.#requireModel(model);
+    const catalog = await this.#catalog();
+    this.#requireMainAgent(catalog);
     const scan = await this.#deps.workspaces.scan(workspace.name);
     const budgetCapUsd = request.budgetUsd ?? settings.get('budget.task_usd');
     const first = buildPlannerInput({
-      agents: this.#deps.agents.ready(),
-      models: await this.#deps.models.forPlanner(),
+      ...catalog,
       limits: { taskBudgetUsd: budgetCapUsd, maxConcurrentSessions: settings.get('sessions.max_concurrent'), maxWorkers: settings.get('workers.max_per_plan') },
       workspace: { files: scan.files, truncated: scan.truncated },
       request: request.request,
@@ -196,15 +198,18 @@ export class PlannerService implements PlannerTraffic {
 
   /** A new version from feedback, answers and the card's stored edits (DESIGN.md "วางแผน" item 6). */
   async revise(planId: string, request: RevisePlanRequest): Promise<void> {
+    // Before the checks: nothing may come between them and the draft, or two revises at once would both pass.
+    const catalog = await this.#catalog();
     const plan = this.#plan(planId);
     const task = this.#requireCurrent(plan);
     this.#requireRunner();
     this.#requireModel(task.plannerModel);
-    const text = buildRevisionMessage({
+    const revision = buildRevisionMessage({
       feedback: request.feedback,
       answers: request.answers,
       edits: plan.editedJson ? diffPlans(plan.json, plan.editedJson) : [],
     });
+    const text = this.#withCatalogIfNew(task, catalog, revision);
     this.#newDraft(task.id, () => this.#addTurn(task.id, 'user', text));
     await this.#inOrder(task.id, () => this.#begin(task.id, text)).finally(() => this.#starting.delete(task.id));
   }
@@ -238,13 +243,15 @@ export class PlannerService implements PlannerTraffic {
    * With a plan, the plan's own revise carries the card's answers and edits.
    */
   async redraft(taskId: string, { feedback }: RevisePlannerRequest): Promise<void> {
+    // Before the checks, as in revise().
+    const catalog = await this.#catalog();
     const task = this.#task(taskId);
     if (task.status !== 'planning') throw new HttpError(409, 'not_planning', 'The task is not being planned.');
     if (task.plannerStatus === 'drafting') throw new HttpError(409, 'planner_busy', 'The Planner is drafting. Stop the draft first.');
     if (this.#proposed(taskId)) throw new HttpError(409, 'plan_proposed', 'A plan waits for you: revise that plan.');
     this.#requireRunner();
     this.#requireModel(task.plannerModel);
-    const text = buildRedraftMessage(feedback);
+    const text = this.#withCatalogIfNew(task, catalog, buildRedraftMessage(feedback));
     this.#newDraft(taskId, () => this.#addTurn(taskId, 'user', text));
     await this.#inOrder(taskId, () => this.#begin(taskId, text)).finally(() => this.#starting.delete(taskId));
   }
@@ -609,6 +616,48 @@ export class PlannerService implements PlannerTraffic {
       { taskId, sessionId: null, kind: 'planner', source: 'sdk', provider: providerOf(model), reportedModel: tracked.model, sessionModel: model, tokens: tracked.tokens },
       tracked.rowId,
     );
+  }
+
+  // --- what the Planner chooses from ----------------------------------------
+
+  /**
+   * The agents that can start and the models whose switch is on, without what cannot run now: a model, and the
+   * agents whose own it is (DESIGN.md "เลือก model ได้อิสระ", decisions 6, 19 and 29). They are left out of what the
+   * Planner reads and of nothing else: a plan that waits stays as it is (decision 38).
+   */
+  async #catalog(): Promise<PlannerCatalog> {
+    const { agents, models } = this.#deps;
+    // First, because it asks Ollama, and the agents go by the same answer.
+    const picks = await models.forPlanner();
+    const ready = agents.ready().filter(({ frontmatter }) => models.cannotRun(frontmatter.model) === null);
+    return { agents: ready.map((agent) => ({ ...agent, model: models.describe(agent.frontmatter.model) })), models: picks };
+  }
+
+  /** Without an agent for main there is no plan, and a draft would only cost money (decision 39). `details`: why, for each agent that could be one. */
+  #requireMainAgent({ agents }: PlannerCatalog): void {
+    if (agents.some(({ frontmatter }) => canRunAs(frontmatter.role, 'main'))) return;
+    const reasons = this.#deps.agents.list().flatMap(({ name, frontmatter, issues }) => {
+      if (frontmatter && !canRunAs(frontmatter.role, 'main')) return [];
+      const why = issues.length > 0 ? issues.map((i) => i.message).join(' ') : frontmatter && this.#deps.models.cannotRun(frontmatter.model);
+      return why ? [`${name}: ${why}`] : [];
+    });
+    throw new HttpError(409, 'no_main_agent', 'No agent can run as main now, so the Planner has nothing to make a plan with.', reasons);
+  }
+
+  /**
+   * A message after the first carries the agents and models only when they are not the ones that this Planner has
+   * (decision 40). Every turn goes again to a Planner without an SDK session, and an SDK session always began with
+   * the first one. That a later message arrived shows only in its answer, so a list without one goes again.
+   */
+  #withCatalogIfNew(task: TaskRow, catalog: PlannerCatalog, message: string): string {
+    const text = catalogText(catalog);
+    const turns = this.#turns(task.id);
+    for (const [i, turn] of [...turns.entries()].reverse()) {
+      if (turn.role !== 'user' || !hasCatalog(turn.content)) continue;
+      if (!hasThisCatalog(turn.content, text)) break;
+      if (task.plannerSdkSessionId === null || i === 0 || turns[i + 1]?.role === 'assistant') return message;
+    }
+    return withNewCatalog(text, message);
   }
 
   // --- the runner -----------------------------------------------------------

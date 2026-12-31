@@ -41,6 +41,8 @@ const TEXT: Record<string, string> = {
   invalid_model: 'ID ของ model Claude ขึ้นต้นด้วย claude- และมีแค่ตัวพิมพ์เล็ก ตัวเลข จุด และขีด',
   model_check_failed: 'ตรวจ ID นี้ไม่ได้ตอนนี้ จึงยังไม่เพิ่ม ลองใหม่อีกครั้ง',
   model_not_added: 'ลบได้เฉพาะ ID ที่คุณเพิ่มเอง',
+  model_not_listed: 'model นี้ไม่อยู่ในรายการแล้ว กดรีเฟรชรายการแล้วดูอีกครั้ง',
+  no_main_agent: 'ตอนนี้ไม่มี agent ที่เริ่มเป็น main ได้ Planner จึงทำแผนไม่ได้ แก้ตามรายการนี้แล้วลองใหม่',
   model_in_use: 'ลบไม่ได้ เพราะยังมี agent หรือ setting ใช้อยู่',
   models_unavailable: 'อ่านรายการจาก Claude Code ไม่ได้ รายการเดิมยังใช้ได้ ลองใหม่อีกครั้ง',
   auto_accept_failed: 'เปลี่ยนไม่สำเร็จ ลองใหม่อีกครั้ง',

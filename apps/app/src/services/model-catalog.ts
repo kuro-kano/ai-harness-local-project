@@ -4,7 +4,7 @@ import type { Logger } from 'pino';
 import { MODEL_FAMILIES, OLLAMA_PREFIX, RPC_ERROR, RpcError, isFable, nearestEffort, ollamaModelId, providerOf } from '@harness/shared';
 import type { Effort, ModelDto, ModelEntry, ModelUnavailable, ModelsResponse, SettingKey } from '@harness/shared';
 import type { Db } from '../db/client.ts';
-import { models as modelsTable } from '../db/schema.ts';
+import { models as modelsTable, plannerModels } from '../db/schema.ts';
 import { HttpError } from '../http-error.ts';
 import type { EventsHub } from './events-hub.ts';
 import type { ModelsService } from './models.ts';
@@ -16,12 +16,20 @@ const RUNNER_TIMEOUT_MS = 45_000;
 /** How long the list waits for Ollama before it says that Ollama does not answer. */
 const OLLAMA_WAIT_MS = 1_000;
 
-/** The families the Planner may pick by itself (decision 6). The switches come with commit 4 of P3 step 8a. */
-const PLANNER_FAMILIES: readonly string[] = ['opus', 'sonnet', 'haiku'];
+/** The families that the Planner may pick until the user turns their switch (decision 6). One that comes later starts as off (decision 29). */
+const PICKED_BY_DEFAULT: readonly string[] = ['opus', 'sonnet', 'haiku'];
+
+/** Why a model cannot run now, as it goes on after its name. */
+const CANNOT_RUN: Record<ModelUnavailable, string> = {
+  fable_off: 'is off, because it can use paid credits. Turn on "plan ของฉันรวม Fable" in Settings if your plan includes it.',
+  not_found: 'does not exist for this login.',
+  ollama_unreachable: 'runs on Ollama, which does not answer.',
+  not_installed: 'is not installed in Ollama.',
+};
 
 type Row = typeof modelsTable.$inferSelect;
 
-/** What the Planner reads about a model it may pick. */
+/** What the Planner reads about a model: one that it may pick, or an agent's own. */
 export type PlannerModel = Pick<ModelEntry, 'provider'> & { id: string; label: string | null; price: { input: number; output: number } | null; context: number | null };
 
 export type ModelCatalogDeps = {
@@ -99,9 +107,9 @@ export class ModelCatalog {
       if (this.#deps.file.has(id, 'ollama') || this.#pulled.some((name) => ollamaModelId(name) === id)) return null;
       return `${id} is not in the list of models.`;
     }
-    if (this.isOff(id, options.fableIncluded)) return `${this.label(id)} is off, because it can use paid credits. Turn on "plan ของฉันรวม Fable" in Settings if your plan includes it.`;
+    if (this.isOff(id, options.fableIncluded)) return this.#why(id, 'fable_off');
     const row = this.#row(id);
-    if (row?.state === 'missing') return `${id} does not exist for this login.`;
+    if (row?.state === 'missing') return this.#why(id, 'not_found');
     if (this.#claude().some((r) => r.id === id || r.model === id) || row?.source === 'user') return null;
     // Only an agent or a setting named it. The agents ask here themselves, and always with `unlisted`.
     if (row && (options.unlisted || this.#uses().some((use) => use.model === id))) return null;
@@ -110,6 +118,25 @@ export class ModelCatalog {
     // Before Claude Code's first answer the file is all there is.
     if (options.unlisted || (this.#claude().length === 0 && this.#deps.file.has(id, 'anthropic'))) return null;
     return `${id} is not in the list of models.`;
+  }
+
+  /**
+   * Why a model cannot run now, in a sentence that starts with its name, or null. Unlike problem() it counts Ollama
+   * being away, as of the last time that app asked Ollama: only what the Planner chooses from goes by that (decision 38).
+   */
+  cannotRun(id: string): string | null {
+    const code = this.#unavailable(id);
+    return code && this.#why(id, code);
+  }
+
+  #why = (id: string, code: ModelUnavailable) => `${code === 'fable_off' ? this.label(id) : id} ${CANNOT_RUN[code]}`;
+
+  #unavailable(id: string): ModelUnavailable | null {
+    if (providerOf(id) === 'ollama') {
+      const name = tagged(id.slice(OLLAMA_PREFIX.length));
+      return !this.#ollamaAnswers ? 'ollama_unreachable' : this.#pulled.some((pulled) => tagged(pulled) === name) ? null : 'not_installed';
+    }
+    return this.isOff(id) ? 'fable_off' : this.#row(id)?.state === 'missing' ? 'not_found' : null;
   }
 
   /** A Fable model while its switch is off, whatever version it is (decision 25). */
@@ -167,35 +194,61 @@ export class ModelCatalog {
     return this.#fullId(id) ?? id;
   }
 
-  /** What the Planner may pick (decision 6): families with a price, and the Ollama models. */
+  // --- the Planner ------------------------------------------------------------
+
+  /**
+   * What the Planner may pick by itself (decision 6): every model of the list whose switch is on and that can run
+   * now. Asks Ollama. A family's newest version is in it once, under the name of the family.
+   */
   async forPlanner(): Promise<PlannerModel[]> {
     if (this.#claude().length === 0) await this.refresh().catch(() => {});
-    const entries = this.#deps.file.load().models;
-    const claude = this.#families()
-      .filter((f) => PLANNER_FAMILIES.includes(f.id) && this.problem(f.id) === null)
-      .map(({ id, model }): PlannerModel => {
-        const entry = entries.find((m) => m.id === model);
-        return { id, provider: 'anthropic', label: model === null ? null : this.label(model), price: entry?.price ?? null, context: entry?.context ?? null };
-      });
-    const local = entries.filter((m) => m.provider === 'ollama').map((m): PlannerModel => ({ id: m.id, provider: m.provider, label: m.label ?? null, price: m.price, context: m.context }));
-    return [...claude, ...local];
+    await this.#lookAtOllama();
+    const others = this.#listed().filter((r) => r.source !== 'claude' && this.#switchOf(r.id) === r.id);
+    return [...this.#families(), ...others]
+      .map((r) => r.id)
+      .concat(this.#local())
+      .filter((id) => this.#plannerPicks(id) && this.#unavailable(id) === null)
+      .map((id) => this.describe(id));
   }
+
+  /** What the Planner reads about one model. A family is the version behind it, once Claude Code has named that. */
+  describe(id: string): PlannerModel {
+    const full = this.#fullId(id);
+    const entry = this.#deps.file.load().models.find((m) => m.id === full);
+    return { id, provider: providerOf(id), label: full && this.label(full), price: entry?.price ?? null, context: entry?.context ?? null };
+  }
+
+  /** Turns the switch of one model of the list. Fable's stays as it is while Fable is off (decision 35). */
+  async setPlannerPicks(id: string, on: boolean): Promise<void> {
+    if (providerOf(id) === 'ollama') await this.#lookAtOllama();
+    if (!this.#listed().some((r) => r.id === id) && !this.#local().includes(id)) throw new HttpError(404, 'model_not_listed', `"${id}" is not in the list of models.`);
+    if (this.isOff(id)) throw this.#refusal(id, this.#why(id, 'fable_off'));
+    this.#deps.db.insert(plannerModels).values({ id: this.#switchOf(id), allowed: on }).onConflictDoUpdate({ target: plannerModels.id, set: { allowed: on } }).run();
+    this.#changed();
+  }
+
+  /** As the user turned it, else on for three families and for the model that Settings gives to workers on Ollama (decisions 6 and 29). */
+  #plannerPicks(id: string): boolean {
+    const key = this.#switchOf(id);
+    const turned = this.#deps.db.select().from(plannerModels).where(eq(plannerModels.id, key)).get();
+    return turned?.allowed ?? (PICKED_BY_DEFAULT.includes(key) || this.#uses().some((use) => use.model === key && 'setting' in use && use.setting === 'ollama.worker_model'));
+  }
+
+  /** A family's switch covers its newest version by full ID too. An older exact version has one of its own (decision 34). */
+  #switchOf = (id: string) => this.#claude().find((r) => r.model === id)?.id ?? id;
+
+  // --- the page ---------------------------------------------------------------
 
   /** The whole list, for the page. Ollama gets a second to answer. */
   async list(): Promise<ModelsResponse> {
     await this.#lookAtOllama();
     const entries = this.#deps.file.load().models;
-    const covered = new Set(this.#claude().map((r) => r.model));
     const uses = this.#uses();
     const usedBy = (id: string): ModelDto['usedBy'] => {
       const by = uses.filter((use) => use.model === id);
       return { agents: by.flatMap((use) => ('agent' in use ? [use.agent] : [])), settings: by.flatMap((use) => ('setting' in use ? [use.setting] : [])) };
     };
-    const claude = [
-      ...this.#families().flatMap(({ row }) => row ?? []),
-      // An ID in use that a family stands for by now is that family's row, and one that nothing uses any more is gone.
-      ...this.#rowsOf('user', 'used').filter((r) => r.source === 'user' || (!covered.has(r.id) && uses.some((use) => use.model === r.id))),
-    ].map((r): ModelDto => ({
+    const claude = this.#listed().map((r): ModelDto => ({
       id: r.id,
       model: r.model,
       label: this.label(r.model),
@@ -204,14 +257,27 @@ export class ModelCatalog {
       efforts: r.effortsJson,
       autoMode: r.autoMode,
       checked: r.state !== 'unchecked',
-      unavailable: this.isOff(r.id) ? 'fable_off' : r.state === 'missing' ? 'not_found' : null,
+      unavailable: this.#unavailable(r.id),
+      plannerPicks: this.#plannerPicks(r.id),
       ...figures(entries.find((m) => m.id === r.model)),
       usedBy: usedBy(r.id),
     }));
-    const local = [...new Set([...entries.filter((m) => m.provider === 'ollama').map((m) => m.id), ...this.#pulled.map(ollamaModelId)])].map((id): ModelDto => {
+    const local = this.#local().map((id): ModelDto => {
       const entry = entries.find((m) => m.id === id);
-      const unavailable: ModelUnavailable | null = !this.#ollamaAnswers ? 'ollama_unreachable' : this.#pulled.includes(id.slice(OLLAMA_PREFIX.length)) ? null : 'not_installed';
-      return { id, model: id, label: entry?.label ?? id.slice(OLLAMA_PREFIX.length), provider: 'ollama', source: 'ollama', efforts: [], autoMode: false, checked: true, unavailable, ...figures(entry), usedBy: usedBy(id) };
+      return {
+        id,
+        model: id,
+        label: entry?.label ?? id.slice(OLLAMA_PREFIX.length),
+        provider: 'ollama',
+        source: 'ollama',
+        efforts: [],
+        autoMode: false,
+        checked: true,
+        unavailable: this.#unavailable(id),
+        plannerPicks: this.#plannerPicks(id),
+        ...figures(entry),
+        usedBy: usedBy(id),
+      };
     });
     const list = [...claude, ...local];
     const labels = Object.fromEntries([...entries.map((m) => m.id), ...list.flatMap((m) => [m.id, m.model])].map((id) => [id, list.find((m) => m.id === id)?.label ?? this.label(id)]));
@@ -267,12 +333,18 @@ export class ModelCatalog {
     this.#changed();
   }
 
-  /** Only one that the user added, and not while an agent or a setting names it (decision 26). A session that runs on it keeps it. */
+  /**
+   * Only one that the user added, and not while an agent or a setting names it (decision 26). A session that runs on
+   * it keeps it. Its switch goes with it, so added again it starts as off (decision 34).
+   */
   remove(id: string): void {
     if (this.#row(id)?.source !== 'user') throw new HttpError(404, 'model_not_added', `"${id}" is not an ID that you added.`);
     const by = this.#uses().filter((use) => use.model === id).map((use) => ('agent' in use ? use.agent : use.setting));
     if (by.length > 0) throw new HttpError(409, 'model_in_use', `"${id}" is in use by ${by.join(', ')}.`);
-    this.#deps.db.delete(modelsTable).where(eq(modelsTable.id, id)).run();
+    this.#deps.db.transaction((tx) => {
+      tx.delete(modelsTable).where(eq(modelsTable.id, id)).run();
+      tx.delete(plannerModels).where(eq(plannerModels.id, id)).run();
+    });
     this.#rows = null;
     this.#changed();
   }
@@ -360,6 +432,16 @@ export class ModelCatalog {
   #rowsOf = (...sources: Row['source'][]) => this.#all().filter((r) => sources.includes(r.source));
   #claude = () => this.#rowsOf('claude');
 
+  /** The Claude models of the page. An ID in use that a family stands for by now is that family's row, and one that nothing uses any more is gone. */
+  #listed(): Row[] {
+    const covered = new Set(this.#claude().map((r) => r.model));
+    const uses = this.#uses();
+    return [...this.#families().flatMap(({ row }) => row ?? []), ...this.#rowsOf('user', 'used').filter((r) => r.source === 'user' || (!covered.has(r.id) && uses.some((use) => use.model === r.id)))];
+  }
+
+  /** The Ollama models of the page: those of models.yaml, then what else is installed. */
+  #local = () => [...new Set([...this.#deps.file.byProvider('ollama').map((m) => m.id), ...this.#pulled.map(ollamaModelId)])];
+
   /** In the order of the page. Before Claude Code's first answer: the names alone. */
   #families(): { id: string; model: string | null; row: Row | null }[] {
     const rows = this.#claude();
@@ -388,6 +470,8 @@ export class ModelCatalog {
 }
 
 const isFamily = (id: string) => (MODEL_FAMILIES as readonly string[]).includes(id);
+/** Ollama reads a name without a tag as its `latest`. */
+const tagged = (name: string) => (/:[^/]*$/.test(name) ? name : `${name}:latest`);
 const figures = (entry: ModelEntry | undefined): Pick<ModelDto, 'price' | 'context' | 'maxOutput'> => ({
   price: entry ? { input: entry.price.input, output: entry.price.output } : null,
   context: entry?.context ?? null,

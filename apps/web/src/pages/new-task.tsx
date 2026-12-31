@@ -3,6 +3,7 @@ import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { PlannerEffort, canRunAs } from '@harness/shared';
 import type { AgentDto, CreateTaskRequest, Effort, Settings, WorkspaceDto } from '@harness/shared';
+import { ErrorText } from '@/components/cards/card.tsx';
 import { EmptyState } from '@/components/empty-state.tsx';
 import { EffortSelect, ModelSelect } from '@/components/model-picker.tsx';
 import { Button } from '@/components/ui/button.tsx';
@@ -14,6 +15,7 @@ import { Textarea } from '@/components/ui/textarea.tsx';
 import { errorText } from '@/lib/error-text.ts';
 import { parseUsd } from '@/lib/format.ts';
 import { NO_EFFORT, PRICE_HINT, effortChoice, modelProblem, versionOf } from '@/lib/models.ts';
+import type { ModelList } from '@/lib/models.ts';
 import { useAgents, useCreateTask, useModelLabel, useModels, useSettings, useWorkspaces } from '@/lib/queries.ts';
 import { cn } from '@/lib/utils.ts';
 
@@ -29,11 +31,15 @@ export const mainAgents = (agents: readonly AgentDto[]) => agents.filter((a) => 
 
 /**
  * What the Planner can put in a plan, as main or as a worker: the agents a session can start as (no
- * warnings, like `AgentsService.ready()`). None when no agent can be main, which every plan needs.
+ * warnings, like `AgentsService.ready()`) and whose own model can run now. None when no agent can be
+ * main, which every plan needs. `held`: left out only because of their model, with the reason.
  */
-export const plannerAgents = (agents: readonly AgentDto[]) => {
-  const ready = agents.filter((a) => a.state === 'valid' && a.frontmatter);
-  return ready.some((a) => canRunAs(a.frontmatter!.role, 'main')) ? ready : [];
+export const plannerAgents = (agents: readonly AgentDto[], models: ModelList) => {
+  const ready = agents.flatMap(({ name, state, frontmatter }) =>
+    state === 'valid' && frontmatter ? [{ name, frontmatter, why: modelProblem(models, frontmatter.model, { unlisted: true }) }] : [],
+  );
+  const able = ready.filter((a) => a.why === null);
+  return { listed: able.some((a) => canRunAs(a.frontmatter.role, 'main')) ? able : [], held: ready.filter((a) => a.why !== null) };
 };
 
 /** New task (docs/ui NewTask.dc.html): the Planner drafts a plan first, unless "ข้าม Planner" is on. */
@@ -236,11 +242,7 @@ function NewTaskForm({ agents, workspaces, settings }: { agents: AgentDto[]; wor
             <Link to={`/agents/${agent.name}`}>{agent.state === 'warning' ? 'มีคำเตือน ดูก่อนเริ่ม' : 'ดู AGENT.md'}</Link>
           </p>
         ) : null}
-        {create.isError ? (
-          <p role="alert" className="m-0 rounded-[8px] border border-err px-3 py-2">
-            {skip ? 'เริ่มงานไม่ได้' : 'ส่งให้ Planner ไม่ได้'}: {errorText(create.error)}
-          </p>
-        ) : null}
+        {create.isError ? <ErrorText error={create.error} prefix={`${skip ? 'เริ่มงานไม่ได้' : 'ส่งให้ Planner ไม่ได้'}: `} /> : null}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           <Button type="submit" disabled={!ready} className="font-semibold">
             {create.isPending ? (skip ? 'กำลังเริ่ม…' : 'กำลังส่งให้ Planner…') : skip ? 'เริ่มงาน' : 'ร่างแผน'}
@@ -255,16 +257,16 @@ function NewTaskForm({ agents, workspaces, settings }: { agents: AgentDto[]; wor
           </span>
         </div>
       </form>
-      <PlannerAgents agents={agents} />
+      <PlannerAgents agents={agents} models={models} />
     </>
   );
 }
 
 /** The agents beside the form: what the Planner chooses from. */
-function PlannerAgents({ agents }: { agents: AgentDto[] }) {
+function PlannerAgents({ agents, models }: { agents: AgentDto[]; models: ModelList }) {
   const modelLabel = useModelLabel();
   const id = useId();
-  const listed = plannerAgents(agents);
+  const { listed, held } = plannerAgents(agents, models);
   const warned = agents.filter((a) => a.state === 'warning').length;
   return (
     <section aria-labelledby={id} className="border-t border-hair pt-6">
@@ -277,7 +279,7 @@ function PlannerAgents({ agents }: { agents: AgentDto[] }) {
         </Link>
       </div>
       {listed.length === 0 ? (
-        <p className="m-0 py-2.5 text-muted">ยังไม่มี agent ที่ Planner ให้เป็น main ได้ แก้ AGENT.md ที่หน้า Agents ก่อนร่างแผน</p>
+        <p className="m-0 py-2.5 text-muted">ตอนนี้ไม่มี agent ที่ Planner ให้เป็น main ได้ จึงยังร่างแผนไม่ได้ แก้ที่หน้า Agents ก่อน</p>
       ) : (
         <ul className="m-0 list-none p-0">
           {listed.map((a) => (
@@ -285,13 +287,18 @@ function PlannerAgents({ agents }: { agents: AgentDto[] }) {
               <strong className="truncate font-semibold" title={a.name}>
                 {a.name}
               </strong>
-              <span className="text-muted">{a.frontmatter?.description}</span>
-              <span className="whitespace-nowrap">{a.frontmatter ? modelLabel(a.frontmatter.model) : ''}</span>
+              <span className="text-muted">{a.frontmatter.description}</span>
+              <span className="whitespace-nowrap">{modelLabel(a.frontmatter.model)}</span>
             </li>
           ))}
         </ul>
       )}
       {warned > 0 ? <p className="mt-2 mb-0 text-small text-muted">อีก {warned} agent มีคำเตือน Planner จึงไม่เลือก ดูที่หน้า Agents</p> : null}
+      {held.length > 0 ? (
+        <p className="mt-2 mb-0 text-small text-muted">
+          อีก {held.length} agent ใช้ model ที่ใช้ไม่ได้ตอนนี้ Planner จึงไม่เลือก: {held.map((a) => `${a.name} (${a.why})`).join(', ')}
+        </p>
+      ) : null}
     </section>
   );
 }

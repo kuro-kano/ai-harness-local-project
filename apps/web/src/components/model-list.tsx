@@ -6,15 +6,17 @@ import { ApiRequestError } from '@/lib/api.ts';
 import { errorText } from '@/lib/error-text.ts';
 import { formatUpdated } from '@/lib/format.ts';
 import { SOURCE_TEXT, UNAVAILABLE_TEXT, priceText, usedByText } from '@/lib/models.ts';
-import { useAddModel, useModels, useRefreshModels, useRemoveModel } from '@/lib/queries.ts';
+import { useAddModel, useModels, usePlannerPicks, useRefreshModels, useRemoveModel } from '@/lib/queries.ts';
 import { Button } from './ui/button.tsx';
 import { Input } from './ui/input.tsx';
 import { Label } from './ui/label.tsx';
+import { Switch } from './ui/switch.tsx';
 
 /**
  * Every model of the one list (DESIGN.md "เลือก model ได้อิสระ", decision 17): version, price, where it comes
- * from and why it cannot be used, with a refresh and the IDs that the user adds. What is done here is done at
- * once: "บันทึก" of the form around it is for the settings. So it has no <form> of its own.
+ * from, why it cannot be used and whether the Planner may pick it by itself (decision 6), with a refresh and the
+ * IDs that the user adds. What is done here is done at once: "บันทึก" of the form around it is for the settings.
+ * So it has no <form> of its own.
  */
 export function ModelList() {
   const models = useModels();
@@ -42,11 +44,20 @@ export function ModelList() {
       {refresh.isError ? <Problem>{errorText(refresh.error)}</Problem> : null}
       {models.isError ? <Problem>โหลดรายการ model ไม่ได้: {errorText(models.error)}</Problem> : null}
       {models.data ? (
-        <ul aria-label="รายการ model" className="m-0 list-none border-t border-hair p-0">
-          {models.data.models.map((model) => (
-            <ModelRow key={model.id} model={model} />
-          ))}
-        </ul>
+        <div>
+          <p className="m-0 text-small text-muted">
+            สวิตช์ท้ายแถวบอกว่า Planner เลือก model นั้นเองได้หรือไม่ มีผลทันทีโดยไม่ต้องกดบันทึก agent ใช้ model ของตัวเองได้เสมอ และในการ์ดแผนคุณเลือก model ไหนก็ได้
+          </p>
+          {/* Each switch says this by itself. */}
+          <p aria-hidden="true" className="mt-3 mb-1 text-right text-small text-muted">
+            Planner เลือกเองได้
+          </p>
+          <ul aria-label="รายการ model" className="m-0 list-none border-t border-hair p-0">
+            {models.data.models.map((model) => (
+              <ModelRow key={model.id} model={model} />
+            ))}
+          </ul>
+        </div>
       ) : null}
       <div>
         <Label htmlFor={inputId}>เพิ่ม model ด้วย ID</Label>
@@ -90,6 +101,8 @@ export function ModelList() {
 
 function ModelRow({ model }: { model: ModelDto }) {
   const remove = useRemoveModel();
+  const picks = usePlannerPicks();
+  const why = useId();
   const used = usedByText(model.usedBy);
   const added = model.source === 'user';
   const notes = [SOURCE_TEXT[model.source], ...(model.checked ? [] : ['ยังตรวจกับ login ไม่ได้ ใช้ได้ไปก่อน']), ...(used ? [used] : [])];
@@ -103,7 +116,11 @@ function ModelRow({ model }: { model: ModelDto }) {
             </span>
             <span className="text-small whitespace-nowrap tabular-nums">{priceText(model)}</span>
           </div>
-          {model.unavailable ? <p className="m-0 text-small text-ink">ใช้ไม่ได้: {UNAVAILABLE_TEXT[model.unavailable]}</p> : null}
+          {model.unavailable ? (
+            <p id={why} className="m-0 text-small text-ink">
+              ใช้ไม่ได้: {UNAVAILABLE_TEXT[model.unavailable]}
+            </p>
+          ) : null}
           <p className="m-0 text-small [overflow-wrap:anywhere] text-muted">
             {notes.join(' · ')}
             {added && used ? ' จึงลบไม่ได้' : ''}
@@ -114,8 +131,17 @@ function ModelRow({ model }: { model: ModelDto }) {
             <Trash2 aria-hidden="true" className="size-4" />
           </Button>
         ) : null}
+        {/* Fable's cannot be turned while Fable is off, and shows what it will be after that (decision 35). */}
+        <Switch
+          aria-label={`Planner เลือก ${model.label} เองได้`}
+          aria-describedby={model.unavailable ? why : undefined}
+          checked={picks.isPending ? picks.variables.on : model.plannerPicks}
+          disabled={model.unavailable === 'fable_off'}
+          onCheckedChange={(on) => picks.mutate({ id: model.id, on })}
+        />
       </div>
       {remove.isError ? <Problem>{errorText(remove.error)}</Problem> : null}
+      {picks.isError ? <Problem>{errorText(picks.error)}</Problem> : null}
     </li>
   );
 }

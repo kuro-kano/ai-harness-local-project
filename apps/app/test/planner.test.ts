@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { asc, eq } from 'drizzle-orm';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -6,7 +8,7 @@ import type { Plan, PlanWorker, TaskDetail, WsEvent } from '@harness/shared';
 import { events, planLimits, plannerTurns, plans, sessions, tasks, usage, workspaces } from '../src/db/schema.ts';
 import { newId, sha256Hex } from '../src/ids.ts';
 import { RETRY_MESSAGE_START } from '../src/planner/input.ts';
-import { ANTHROPIC_API_URL_FOR_TEST, ANTHROPIC_MODELS_URL_FOR_TEST, IDLE, browser, connectRunner, fakeFetch, login, recordBroadcasts, startHarness, tell, waitUntil } from './helpers.ts';
+import { ANTHROPIC_API_URL_FOR_TEST, ANTHROPIC_MODELS_URL_FOR_TEST, IDLE, browser, connectRunner, fakeFetch, login, recordBroadcasts, startHarness, tell, tempDir, waitUntil } from './helpers.ts';
 import type { FakeRunner, FakeRunnerOptions, TestHarness } from './helpers.ts';
 
 /** The Planner through the public API and PlannerService, with a fake runner that plays the SDK's messages. */
@@ -1059,3 +1061,211 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
   });
 });
 
+describe('the agents and models that the Planner gets', () => {
+  const agentMd = (name: string, model: string, role = 'both') =>
+    `---\nname: ${name}\ndescription: Tests\nrole: ${role}\nmodel: ${model}\n${model.startsWith('ollama:') ? '' : 'effort: low\n'}max_turns: 10\ntools: [Read]\npermission_mode: default\nsystem_prompt: custom\n---\nTest.\n`;
+  const QWEN = { ollama: { models: [{ name: 'qwen3:8b' }] } };
+  const CHANGED = 'The agents and models that you can choose from have changed.';
+  /** What a message offers: the agents and the models, by name. */
+  const offered = (message: string) => ({
+    agents: [...message.matchAll(/^## (.+)$/gmu)].map((m) => m[1]),
+    models: message.slice(message.indexOf('# Models')).split('\n').flatMap((line) => /^- (\S+)(?: \(.+\))?: (?:\$|local|price)/u.exec(line)?.[1] ?? []),
+  });
+  const pick = (id: string, on: boolean) => h.ctx.catalog.setPlannerPicks(id, on);
+  /** With the list of models read: only what is in it has a switch. */
+  const start = async (options: Parameters<typeof startHarness>[0] = {}) => {
+    await boot(options);
+    await h.ctx.catalog.refresh();
+  };
+  /** An app with only these agents from the start. */
+  const bootWith = async (agents: Record<string, string>, options: Parameters<typeof startHarness>[0] = {}) => {
+    const { dir } = tempDir();
+    for (const [name, text] of Object.entries(agents)) {
+      mkdirSync(path.join(dir, 'agents', name), { recursive: true });
+      writeFileSync(path.join(dir, 'agents', name, 'AGENT.md'), text);
+    }
+    await start({ root: dir, ...options });
+  };
+  async function waiting(plan: Plan = PLAN): Promise<string> {
+    const taskId = await createTask();
+    await play(taskId, INIT, answer(plan));
+    await settled(taskId);
+    return taskId;
+  }
+  /** Revises the plan that waits, gives what went to the Planner, and lets it answer. */
+  async function revise(taskId: string, feedback: string, { answered = true } = {}): Promise<string> {
+    expect(await post(`/plans/${versions(taskId).at(-1)!.id}/revise`, { feedback })).toMatchObject({ status: 202 });
+    const message = messages().at(-1)!;
+    expect(message.endsWith(`Revise the plan.\n\nFeedback from the user:\n${feedback}`)).toBe(true);
+    if (answered) {
+      await play(taskId, INIT, answer(PLAN));
+      await settled(taskId);
+    }
+    return message;
+  }
+
+  it('are the models that are on, and each agent with the price of its own model when the list has that not', async () => {
+    await start();
+    h.ctx.agents.save('old', agentMd('old', 'claude-opus-5'));
+    await pick('haiku', false);
+    await createTask();
+    expect(offered(messages()[0]!).models).toEqual(['opus', 'sonnet']);
+    expect(messages()[0]).toContain('## old\nDescription: Tests\nRole: both\nModel: claude-opus-5\nModel price: $5 input and $25 output per million tokens, context 1000000 tokens\nEffort: low');
+    expect(messages()[0]).toMatch(/## coder\n.*\nRole: both\nModel: sonnet\nEffort: high/u);
+
+    // Every switch off: the agents keep their own models, which have a price each now.
+    for (const id of ['opus', 'sonnet']) await pick(id, false);
+    await createTask();
+    expect(offered(messages()[1]!)).toEqual({ agents: ['assistant', 'coder', 'old', 'orchestrator', 'researcher', 'reviewer', 'writer'], models: [] });
+    expect(messages()[1]).toContain('There is no model in this list now: give every session the model of its agent.');
+    expect(messages()[1]).toMatch(/## coder\n.*\nRole: both\nModel: sonnet\nModel price: \$2 input and \$10 output/u);
+  });
+
+  it('are without Ollama while it does not answer, in what the Planner reads and nowhere else', async () => {
+    await start(QWEN);
+    h.ctx.models.addOllamaModels(['qwen3:8b']);
+    h.ctx.agents.save('local', agentMd('local', 'ollama:qwen3:8b', 'worker'));
+    await h.ctx.settings.update({ 'ollama.worker_model': 'ollama:qwen3:8b' });
+    const plan: Plan = { ...PLAN, mode: 'orchestrated', main: { ...PLAN.main, agent: 'orchestrator' }, workers: [worker('w1', { agent: 'local', model: 'ollama:qwen3:8b' })] };
+    const taskId = await waiting(plan);
+    expect(offered(messages()[0]!)).toMatchObject({ agents: expect.arrayContaining(['local']), models: ['opus', 'sonnet', 'haiku', 'ollama:qwen3:8b'] });
+
+    h.ollama.version = null;
+    await createTask();
+    expect(offered(messages()[1]!)).toEqual({ agents: ['assistant', 'coder', 'orchestrator', 'researcher', 'reviewer', 'writer'], models: ['opus', 'sonnet', 'haiku'] });
+    // The plan that waits is as good as it was, and the agent is ready.
+    expect((await detail(taskId)).plans[0]!.warnings).toEqual([]);
+    expect(h.ctx.agents.ready().map((a) => a.name)).toContain('local');
+    expect(await post(`/plans/${versions(taskId)[0]!.id}/approve`)).toMatchObject({ status: 200 });
+  });
+
+  it('go again with a revise only when they have changed since the last ones that the Planner got', async () => {
+    await start(QWEN);
+    const taskId = await waiting();
+    const first = turns(taskId)[0]!.content;
+    expect(await revise(taskId, 'One.')).not.toContain(CHANGED);
+
+    await pick('opus', false);
+    const news = await revise(taskId, 'Two.');
+    expect(news.startsWith(CHANGED)).toBe(true);
+    expect(offered(news)).toEqual({ agents: offered(first).agents, models: ['sonnet', 'haiku'] });
+    expect(await revise(taskId, 'Three.')).not.toContain(CHANGED);
+
+    // Back to the first ones: the last that it got are the others.
+    await pick('opus', true);
+    expect(offered(await revise(taskId, 'Four.')).models).toEqual(['opus', 'sonnet', 'haiku']);
+    expect(await revise(taskId, 'Five.')).not.toContain(CHANGED);
+
+    // Fable, Ollama and an AGENT.md change them too.
+    await h.ctx.settings.update({ 'models.fable_included': true });
+    expect(await revise(taskId, 'Six.')).not.toContain(CHANGED);
+    await pick('fable', true);
+    expect(offered(await revise(taskId, 'Seven.')).models).toEqual(['opus', 'sonnet', 'fable', 'haiku']);
+    h.ctx.models.addOllamaModels(['qwen3:8b']);
+    await h.ctx.settings.update({ 'models.fable_included': false, 'ollama.worker_model': 'ollama:qwen3:8b' });
+    expect(offered(await revise(taskId, 'Eight.')).models).toEqual(['opus', 'sonnet', 'haiku', 'ollama:qwen3:8b']);
+    h.ollama.version = null;
+    expect(offered(await revise(taskId, 'Nine.')).models).toEqual(['opus', 'sonnet', 'haiku']);
+    h.ctx.agents.save('late', agentMd('late', 'sonnet'));
+    expect(offered(await revise(taskId, 'Ten.')).agents).toContain('late');
+
+    expect(turns(taskId)[0]!.content).toBe(first);
+    expect(messages()[0]).toBe(first);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it('go again until an answer shows that they arrived', async () => {
+    await start();
+    const taskId = await waiting();
+    await pick('opus', false);
+    expect(await revise(taskId, 'One.', { answered: false })).toContain(CHANGED);
+    expect((await post(`/tasks/${taskId}/stop`)).status).toBe(200);
+    await play(taskId, ABORTED);
+    expect(await revise(taskId, 'Two.', { answered: false })).toContain(CHANGED);
+    expect((await post(`/tasks/${taskId}/stop`)).status).toBe(200);
+    await play(taskId, ABORTED);
+    // Turned back meanwhile: which ones it has is not known, so these go.
+    await pick('opus', true);
+    expect(offered(await revise(taskId, 'Three.')).models).toEqual(['opus', 'sonnet', 'haiku']);
+    expect(await revise(taskId, 'Four.')).not.toContain(CHANGED);
+  });
+
+  it('go with a message without a plan by the same rule, and Retry sends its message as it was', async () => {
+    await start();
+    const taskId = await createTask();
+    await play(taskId, INIT, NO_PLAN);
+    await waitUntil(() => messages().length === 2);
+    await play(taskId, INIT, NO_PLAN);
+    await settled(taskId);
+    const redraft = async (feedback: string) => {
+      expect(await post(`/tasks/${taskId}/planner/revise`, { feedback })).toMatchObject({ status: 202 });
+      expect(messages().at(-1)!.endsWith(`Draft the plan.\n\nFeedback from the user:\n${feedback}`)).toBe(true);
+      expect((await post(`/tasks/${taskId}/stop`)).status).toBe(200);
+      await play(taskId, ABORTED);
+      return messages().at(-1)!;
+    };
+    expect(await redraft('One.')).not.toContain(CHANGED);
+    await pick('opus', false);
+    const news = await redraft('Two.');
+    expect(offered(news).models).toEqual(['sonnet', 'haiku']);
+    await pick('opus', true);
+    expect((await post(`/tasks/${taskId}/planner/retry`)).status).toBe(202);
+    expect(messages().at(-1)).toBe(news);
+  });
+
+  it('do not let a second revise pass while Ollama is asked for the first', async () => {
+    const ollama = fakeFetch({ version: '0.14.2', models: [], calls: [] });
+    let slow = false;
+    const asked: (() => void)[] = [];
+    await start({
+      fetch: (async (...request: Parameters<typeof fetch>) => {
+        if (slow) await new Promise<void>((resolve) => asked.push(resolve));
+        return ollama(...request);
+      }) as typeof fetch,
+    });
+    /** Ollama answers only when both messages wait for it. */
+    const both = async (url: string) => {
+      slow = true;
+      const sent = ['One.', 'Two.'].map((feedback) => post(url, { feedback }));
+      await waitUntil(() => asked.length === 2);
+      slow = false;
+      for (const answer of asked.splice(0)) answer();
+      return (await Promise.all(sent)).map((r) => r.code ?? r.status).sort();
+    };
+    const taskId = await waiting();
+    expect(await both(`/plans/${versions(taskId)[0]!.id}/revise`)).toEqual([202, 'planner_busy']);
+    expect(turns(taskId).map((t) => t.role)).toEqual(['user', 'assistant', 'user']);
+
+    const other = await createTask();
+    expect((await post(`/tasks/${other}/stop`)).status).toBe(200);
+    expect(await both(`/tasks/${other}/planner/revise`)).toEqual([202, 'planner_busy']);
+    expect(turns(other)).toHaveLength(2);
+  });
+
+  it('without an agent for main: New task is refused with the reason for each, before anything is stored or sent', async () => {
+    await bootWith(
+      {
+        local: agentMd('local', 'ollama:qwen3:8b'),
+        lead: agentMd('lead', 'claude-fable-5-1', 'main'),
+        broken: '---\nname: broken\n---\nNothing.\n',
+        reader: agentMd('reader', 'sonnet', 'worker'),
+      },
+      QWEN,
+    );
+    h.ctx.models.addOllamaModels(['qwen3:8b']);
+    h.ollama.version = null;
+    const refused = await post('/tasks', { request: REQUEST, workspaceId: addWorkspace() });
+    expect(refused).toMatchObject({ status: 409, code: 'no_main_agent' });
+    expect(refused.body.error.details).toEqual([
+      expect.stringMatching(/^broken: /),
+      expect.stringMatching(/^lead: model: Fable 5\.1 is off, because it can use paid credits\./),
+      'local: ollama:qwen3:8b runs on Ollama, which does not answer.',
+    ]);
+    expect(h.ctx.db.select().from(tasks).all()).toEqual([]);
+    expect(runner.calls).toEqual([]);
+
+    h.ollama.version = '0.14.2';
+    await createTask();
+    expect(offered(messages()[0]!).agents).toEqual(['local', 'reader']);
+  });
+});

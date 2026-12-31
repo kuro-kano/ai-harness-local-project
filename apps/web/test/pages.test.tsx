@@ -132,8 +132,34 @@ describe('New task', () => {
     start({ 'GET /agents': { agents: [agent('coder', { state: 'warning' }), agent('local-helper', { state: 'warning' }, 'worker'), agent('reviewer', {}, 'worker')] } });
     const list = within(await screen.findByRole('region', { name: 'Agents ที่ Planner เลือกได้' }));
     expect(list.queryAllByRole('listitem')).toEqual([]);
-    expect(list.getByText(/ยังไม่มี agent ที่ Planner ให้เป็น main ได้/)).toBeInTheDocument();
+    expect(list.getByText(/ไม่มี agent ที่ Planner ให้เป็น main ได้/)).toBeInTheDocument();
     expect(list.getByText(/อีก 2 agent มีคำเตือน/)).toBeInTheDocument();
+  });
+
+  it('leaves out an agent whose own model cannot run now, as app does, and says why', async () => {
+    const local = (name: string, role?: 'worker') => agent(name, { frontmatter: { ...agent(name, {}, role).frontmatter!, model: QWEN.id, effort: undefined } }, role);
+    const away = withModels({ ...QWEN, unavailable: 'ollama_unreachable' });
+    start({ ...away, 'GET /agents': { agents: [agent('coder'), local('local-helper', 'worker')] } });
+    const list = within(await screen.findByRole('region', { name: 'Agents ที่ Planner เลือกได้' }));
+    expect(await list.findByText('อีก 1 agent ใช้ model ที่ใช้ไม่ได้ตอนนี้ Planner จึงไม่เลือก: local-helper (ต่อ Ollama ไม่ได้)')).toBeInTheDocument();
+    expect(list.getAllByRole('listitem').map((li) => li.firstChild?.textContent)).toEqual(['coder']);
+  });
+
+  it('lists none when the only agent for main cannot run now, and shows the reasons when app refuses the task', async () => {
+    const lead = agent('lead', { frontmatter: { ...agent('lead').frontmatter!, model: QWEN.id, effort: undefined } });
+    const { user } = start({
+      ...withModels({ ...QWEN, unavailable: 'ollama_unreachable' }),
+      'GET /agents': { agents: [lead, agent('reviewer', {}, 'worker')] },
+      'POST /tasks': () => errorResponse(409, 'no_main_agent', 'No agent can run as main now.', ['lead: ollama:qwen3:8b runs on Ollama, which does not answer.']),
+    });
+    const list = within(await screen.findByRole('region', { name: 'Agents ที่ Planner เลือกได้' }));
+    expect(await list.findByText(/ไม่มี agent ที่ Planner ให้เป็น main ได้/)).toBeInTheDocument();
+    expect(list.queryAllByRole('listitem')).toEqual([]);
+    await user.type(screen.getByRole('textbox', { name: 'อยากให้ทำอะไร' }), 'x');
+    await user.click(screen.getByRole('button', { name: /ร่างแผน/ }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('ส่งให้ Planner ไม่ได้: ตอนนี้ไม่มี agent ที่เริ่มเป็น main ได้');
+    expect(within(alert).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['lead: ollama:qwen3:8b runs on Ollama, which does not answer.']);
   });
 
   it('skip Planner: the agent with its own model and effort, and the task starts at once', async () => {

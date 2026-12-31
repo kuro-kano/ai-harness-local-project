@@ -58,7 +58,7 @@ export function settingsResponse(values: Partial<Settings> = {}, meta: Partial<S
 /** A model of the list, Claude's unless it says otherwise. */
 export const modelDto = (m: Partial<ModelDto> = {}): ModelDto => {
   const id = m.id ?? 'sonnet';
-  return { id, model: id, label: id, provider: 'anthropic', source: 'claude', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], autoMode: true, checked: true, unavailable: null, price: { input: 2, output: 10 }, context: 1_000_000, maxOutput: 128_000, usedBy: { agents: [], settings: [] }, ...m };
+  return { id, model: id, label: id, provider: 'anthropic', source: 'claude', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], autoMode: true, checked: true, unavailable: null, plannerPicks: true, price: { input: 2, output: 10 }, context: 1_000_000, maxOutput: 128_000, usedBy: { agents: [], settings: [] }, ...m };
 };
 
 /** Three families at version 5.5, under the names that app gives them. */
