@@ -7,7 +7,7 @@ import { useUi } from '@/stores/ui.ts';
 import { taskDetail } from './events.ts';
 import { errorResponse, modelDto, modelsResponse, renderApp, settingsResponse, signedInApi } from './utils.tsx';
 
-// Monaco needs a real browser. The page's own logic is what is tested here.
+// Monaco has agent-editor.test.tsx. The page's own logic is what is tested here.
 vi.mock('@/components/agent-editor.tsx', () => ({
   default: ({ value, label, issues, onChange }: AgentEditorProps) => (
     <textarea aria-label={label} data-markers={issues.map((i) => i.line).join()} value={value} onChange={(e) => onChange(e.target.value)} />
@@ -304,6 +304,20 @@ describe('Agents', () => {
     expect(await editor('coder')).toHaveValue('coder text!');
     await user.click(screen.getByRole('button', { name: 'ทิ้งที่แก้' }));
     expect(await editor('coder')).toHaveValue('coder text');
+  });
+
+  it('is not changed once the text is back, also when the line ends of the editor differ from those of the file', async () => {
+    // Two kinds in one file. The editor has one, as a text field does.
+    const { user, refresh } = start('/agents/coder');
+    const text = await editor('coder');
+    files.coder = 'one\r\ntwo\nthree';
+    await refresh();
+    await waitFor(() => expect(text).toHaveValue('one\ntwo\nthree'));
+    await user.type(text, '!');
+    expect(useUi.getState().agentDrafts.coder?.content).toBe('one\ntwo\nthree!');
+    await user.type(text, '{Backspace}');
+    expect(useUi.getState().agentDrafts).toEqual({});
+    expect(screen.queryByRole('button', { name: 'ทิ้งที่แก้' })).toBeNull();
   });
 
   it('warns before a save that would overwrite a newer file', async () => {

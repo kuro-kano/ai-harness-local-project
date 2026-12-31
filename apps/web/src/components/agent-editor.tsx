@@ -4,7 +4,7 @@ import 'monaco-editor/languages/definitions/markdown/register';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import { useEffect, useRef } from 'react';
 import type { AgentIssue } from '@harness/shared';
-import { changedSpan } from '@/lib/agent-text.ts';
+import { changedSpan, editorText } from '@/lib/agent-text.ts';
 
 /**
  * Monaco for AGENT.md. Bundled with its worker, nothing comes from a CDN, and only the Markdown
@@ -47,6 +47,8 @@ export type AgentEditorProps = {
 export default function AgentEditor({ value, label, issues, onChange, onSave }: AgentEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor>(null);
+  /** While the page's own text goes in. */
+  const fromPage = useRef(false);
   const latest = useRef({ value, label, onChange, onSave });
   useEffect(() => {
     latest.current = { value, label, onChange, onSave };
@@ -72,7 +74,10 @@ export default function AgentEditor({ value, label, issues, onChange, onSave }: 
       unicodeHighlight: { ambiguousCharacters: false },
     });
     editor.current = created;
-    created.onDidChangeModelContent(() => latest.current.onChange(created.getValue()));
+    // With the BOM of the file, if it has one.
+    created.onDidChangeModelContent(() => {
+      if (!fromPage.current) latest.current.onChange(created.getModel()!.getValue(undefined, true));
+    });
     for (const key of [monaco.KeyCode.KeyS, monaco.KeyCode.Enter]) created.addCommand(monaco.KeyMod.CtrlCmd | key, () => latest.current.onSave());
     // Monaco measures letters once. The web font may arrive later.
     void document.fonts.ready.then(() => monaco.editor.remeasureFonts());
@@ -87,16 +92,18 @@ export default function AgentEditor({ value, label, issues, onChange, onSave }: 
   }, []);
 
   // Text from outside: the picker wrote a line, another version was loaded, or the draft was thrown away. As one
-  // edit of what differs, so that the cursor and the undo steps stay.
+  // edit of what differs, so that the cursor and the undo steps stay. The page does not hear of it: it has this text
+  // with the line ends of the file, which can differ from the editor's.
   useEffect(() => {
     const model = editor.current?.getModel();
-    if (!model || model.getValue() === value) return;
-    const { from, to, text } = changedSpan(model.getValue(), value);
+    const wanted = editorText(value, model?.getEOL());
+    if (!model || model.getValue() === wanted) return;
+    const { from, to, text } = changedSpan(model.getValue(), wanted);
+    fromPage.current = true;
     editor.current!.pushUndoStop();
     editor.current!.executeEdits('page', [{ range: monaco.Range.fromPositions(model.getPositionAt(from), model.getPositionAt(to)), text }]);
     editor.current!.pushUndoStop();
-    // Other line ends, for example.
-    if (model.getValue() !== value) model.setValue(value);
+    fromPage.current = false;
   }, [value]);
 
   useEffect(() => {

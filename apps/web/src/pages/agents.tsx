@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { Label } from '@/components/ui/label.tsx';
 import { NativeSelect } from '@/components/ui/native-select.tsx';
-import { readAgentModel, writeAgentModel } from '@/lib/agent-text.ts';
+import { readAgentModel, sameText, writeAgentModel } from '@/lib/agent-text.ts';
 import { ApiRequestError } from '@/lib/api.ts';
 import { errorText } from '@/lib/error-text.ts';
 
@@ -177,7 +177,8 @@ function AgentFile({ name }: { name: string }) {
   const canSave = dirty && check.result !== null && check.result.state !== 'error' && !save.isPending;
   const change = (text: string) => {
     if (save.isSuccess || save.isError) save.reset();
-    setDraft(name, text === saved ? null : { content: text, base: draft ? draft.base : (saved ?? null) });
+    // Back at the file, also when only the editor's line ends differ: nothing to save.
+    setDraft(name, typeof saved === 'string' && sameText(text, saved) ? null : { content: text, base: draft ? draft.base : (saved ?? null) });
   };
   const submit = () => {
     if (!canSave) return;

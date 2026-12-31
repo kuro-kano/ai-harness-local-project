@@ -75,6 +75,12 @@ function withValue(line: string, value: string): string {
   return `${start}${' '.repeat(Math.max(1, column - start.length))}${comment}${cr}`;
 }
 
+/** A text as the editor holds it: Monaco keeps a BOM aside and has one kind of line end for the whole text. */
+export const editorText = (text: string, eol = '\n'): string => text.replace(/^\uFEFF/, '').replace(/\r\n|\r|\n/g, eol);
+
+/** Whether two texts differ in nothing but that, which is no edit. */
+export const sameText = (a: string, b: string): boolean => a === b || editorText(a) === editorText(b);
+
 /** What to replace in `before` to get `after`: everything between what both begin and end with. */
 export function changedSpan(before: string, after: string): { from: number; to: number; text: string } {
   const max = Math.min(before.length, after.length);
