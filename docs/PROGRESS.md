@@ -334,7 +334,6 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 - Done in the next session of 2026-12-28: step 8 commit 1 (docs only). The context was compacted before it, so the session stopped after it, as CLAUDE.md says.
 - Done in the session of 2026-12-29: step 8 commits 2a (app works out what each node of the session line says), 2b (the web draws it) and 3 (the transcript). The user split commit 2 into 2a (app) and 2b (web). The context was compacted after 2b, during the reading for commit 3, so the session finished commit 3 and stopped, as CLAUDE.md says.
 - Done in the session of 2026-12-30: step 8 commit 4 (the rail) and the headless check, with one fix (the rail in a narrow window). Step 8 is built.
-- In progress: none.
 - The user's browser check of step 8 passed (reported on 2026-12-30). Step 8 is done.
 - The user added seven points to the plan of 8a on 2026-12-30 (decisions 15 to 21 of "เลือก model ได้อิสระ"). Commits 1 and 2 are one session, commits 3 and 4 the next.
 - Done: step 8a commit 1 (the SDK, 0.3.358).
@@ -343,7 +342,10 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 - Done: step 8a commit 3a (the Fable switch and the list in Settings).
 - Done in the session of 2026-12-31: step 8a commit 3b (the picker everywhere). The context was compacted while it was being written, so the session finished it and stopped, as CLAUDE.md says. The headless check was not run.
 - Done in the next session of 2026-12-31: the headless check of 3a and 3b with the new `checks/models.mjs`, and two fixes (7905df9 and 0778aba). The context was compacted during it. The check counts as one step, so the session finished it and stopped.
-- Next: the user's browser check of 3a and 3b. Then commit 4, in a fresh session. Order after that: commits 5 and 6 of 8a, 8b, 9.
+- The user's browser check of step 8a commits 3a and 3b passed (reported on 2026-12-31).
+- The user split commit 4 into 4a (the switches, and what the Planner is told) and 4b (the check of a plan), with a headless check after both (2026-12-31).
+- In progress: step 8a commit 4a. Before it one fix, of a fault older than step 8: a revise after a first draft that never started.
+- Next: commit 4b, then the headless check of 4a and 4b. Order after that: commits 5 and 6 of 8a, 8b, 9.
 - Open:
   - New SDK version: the write lock goes by `command_lifecycle`, which nothing documents. When the contract tests "the end of a turn, which the write lock waits for" fail, do not take that version before this is solved.
   - Why a session waits is in the session line since step 8 commits 2a and 2b (`TaskDetail.nodes`). Main is told by `spawn_worker` and `list_workers`. A message that waits says "รอส่ง" since step 8 commit 3.
@@ -987,3 +989,10 @@ Carried over from Phase 2, with one new note for P4. The ones for P3 name their 
 - Files: `apps/web/src/` (`components/agent-editor.tsx`, `plan-card.tsx`, `plan-version.tsx`, `lib/agent-text.ts`, `pages/agents.tsx`), tests (web `agent-editor.test.tsx` new, `pages`, `plan-card`, `plan-history`), `checks/` (`models.mjs` new, `README.md`, `fake-api.mjs`, `lib.mjs`, `sheets.mjs`), `docs/DESIGN.md`, this file.
 - Tests: typecheck and lint pass before each commit. With 7905df9 1,660 tests outside the contract file pass, with 0778aba 1,676 in 80 files, and all 103 contract tests with each. `checks/models.mjs` on a fresh stack: 161 of 161, in 1 minute 42 seconds. Broken on purpose, 6 behaviours, each caught: `relative` in either table, the old editor, a page that hears of its own text, a BOM that gets lost, a comparison letter by letter.
 - Not checked: the list that a real login gets, and a wrong ID against the real API (the user's browser check). Needs a real Ollama: an installed Ollama model as available in the pickers, and a worker that runs on one, including "รอ Ollama ว่าง".
+
+### Step 8a, before commit 4a: a fix (2026-12-31)
+
+- Found while reading for commit 4a, and proven with a test before the fix: when the first draft never started (`start_failed`, such as a runner that has no room), แก้แผน sent the Planner nothing but the feedback. A new SDK session began with "There is no plan yet: …", without the task, the agents and the models, and drafted a plan for nothing. Older than step 8 (Phase 2).
+- `#send()` in `planner/service.ts` now puts the whole conversation from `planner_turns` in front of a message as long as the task has no SDK session id. The replay after a lost transcript goes the same way, so there is one place for both.
+- Files: `apps/app/src/planner/service.ts`, `apps/app/test/planner.test.ts`, `docs/DESIGN.md`, this file.
+- Tests: typecheck, lint, 1,677 tests in 80 files outside the contract file and all 103 contract tests pass. Broken on purpose both ways, each caught: the feedback alone (the old behaviour), and the whole conversation in front of every message.

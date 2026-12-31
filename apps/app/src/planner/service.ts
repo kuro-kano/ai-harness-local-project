@@ -574,16 +574,13 @@ export class PlannerService implements PlannerTraffic {
     await this.#begin(taskId, text);
   }
 
-  /** The transcript is gone: a new SDK session gets the conversation from planner_turns in one message. */
+  /** The transcript is gone: the message goes again, to a new SDK session (`#send`). */
   async #replay(taskId: string): Promise<void> {
     this.#deps.log.warn({ taskId }, 'Planner: the conversation could not be resumed, replaying it from planner_turns');
     await this.#close(taskId);
     this.#deps.db.update(tasks).set({ plannerSdkSessionId: null }).where(eq(tasks.id, taskId)).run();
     if (this.#task(taskId).plannerStatus !== 'drafting') return;
-    const turns = this.#turns(taskId);
-    const pending = turns.findLastIndex((t) => t.role === 'user');
-    const earlier: PlannerTurn[] = turns.slice(0, Math.max(pending, 0)).map(({ role, content }) => ({ role, content }));
-    await this.#begin(taskId, buildReplayMessage(earlier, turns[pending]?.content ?? ''));
+    await this.#begin(taskId, this.#turns(taskId).findLast((t) => t.role === 'user')?.content ?? '');
   }
 
   #limited(taskId: string, limit: SessionLimit): void {
@@ -632,16 +629,18 @@ export class PlannerService implements PlannerTraffic {
   /** Sends a message, opening the process first when it is closed or was opened under another auth mode. */
   async #send(taskId: string, text: string): Promise<void> {
     const { runner, settings } = this.#deps;
+    const { plannerModel, plannerSdkSessionId } = this.#task(taskId);
     // Also for the message that sends a plan back: the switch may have been turned since the draft began.
-    this.#requireModel(this.#task(taskId).plannerModel);
+    this.#requireModel(plannerModel);
+    const message = plannerSdkSessionId === null ? this.#withConversation(taskId, text) : text;
     let live = this.#live.get(taskId);
-    const wanted = sessionAuth(this.#task(taskId).plannerModel ?? '', settings.get('claude.auth_mode'));
+    const wanted = sessionAuth(plannerModel ?? '', settings.get('claude.auth_mode'));
     // A draft is never running here, so a process of the other mode is replaced now; also one that reported extra usage or a used-up share.
     if (!live || live.auth !== wanted || mustStop(live.limit)) live = await this.#open(taskId);
     const sendTo = async (to: Live) => {
       to.awaiting++;
       try {
-        await runner.request('session.send', { id: plannerId(taskId), message: text });
+        await runner.request('session.send', { id: plannerId(taskId), message });
       } catch (error) {
         to.awaiting--;
         throw error;
@@ -655,6 +654,16 @@ export class PlannerService implements PlannerTraffic {
       this.#live.delete(taskId);
       await sendTo(await this.#open(taskId));
     }
+  }
+
+  /**
+   * A message for a Planner without an SDK session, which knows nothing of what came before: the first draft
+   * never started, or the transcript is gone. The whole conversation from planner_turns goes in front of it.
+   */
+  #withConversation(taskId: string, text: string): string {
+    const turns = this.#turns(taskId);
+    const pending = turns.findLastIndex((t) => t.role === 'user');
+    return buildReplayMessage(turns.slice(0, Math.max(pending, 0)), text);
   }
 
   /** Opens the process with a fresh token, its hash stored before session.start (DESIGN.md "อายุของ token"). */

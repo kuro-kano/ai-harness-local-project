@@ -1040,5 +1040,22 @@ describe('the routes: revise, Confirm, Cancel, Retry and Revise without a plan',
     expect(turns(taskId).map((t) => t.role)).toEqual(['user', 'user']);
     expect(await post(`/tasks/${taskId}/planner/retry`)).toMatchObject({ status: 409, code: 'planner_busy' });
   });
+
+  it('Revise without a plan after a first draft that never started: the Planner gets the task too', async () => {
+    let refuse = true;
+    await boot({}, { onSession: (method) => { if (method === 'session.start' && refuse) throw new Error('no room'); } });
+    const taskId = await createTask();
+    expect([task(taskId).plannerErrorJson?.code, messages()]).toEqual(['start_failed', []]);
+    refuse = false;
+    expect(await post(`/tasks/${taskId}/planner/revise`, { feedback: 'Smaller.' })).toMatchObject({ status: 202 });
+    const [first, revision] = turns(taskId).map((t) => t.content);
+    expect(messages()).toEqual([expect.stringContaining(REQUEST)]);
+    expect([messages()[0]!.startsWith(first!), messages()[0]!.endsWith(revision!)]).toEqual([true, true]);
+    // Once it has started, a message goes alone.
+    await play(taskId, INIT, answer(PLAN));
+    await settled(taskId);
+    expect(await post(`/plans/${versions(taskId)[0]!.id}/revise`, { feedback: 'Shorter.' })).toMatchObject({ status: 202 });
+    expect(messages()[1]).toBe(turns(taskId).at(-1)!.content);
+  });
 });
 
