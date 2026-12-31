@@ -1,6 +1,6 @@
 // Shared by the checks: the API of the throwaway stack, what the fake API saw, and the results.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const CHECK_DIR = import.meta.dirname;
@@ -66,10 +66,22 @@ export const task = async (id) => (await api('GET', `/tasks/${id}`)).json;
 export const planned = (id, version, timeout) => until(`plan v${version}`, () => task(id), (t) => t.plans[0]?.version === version && t.planner.state === 'waiting', timeout);
 export const ready = () => until('the runner', async () => (await login(), (await api('GET', '/health?refresh=1')).json), (h) => h?.runner?.connected);
 
-/** Requests at the fake API, oldest first. */
+/** Requests at the fake API, oldest first. The file only grows, and it is large, so only its new lines are read. */
+const seen = { bytes: 0, all: [] };
 export const calls = () => {
   const file = path.join(STACK, 'fake/calls.jsonl');
-  return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const size = existsSync(file) ? statSync(file).size : 0;
+  if (size > seen.bytes) {
+    const fresh = Buffer.alloc(size - seen.bytes);
+    const fd = openSync(file, 'r');
+    readSync(fd, fresh, 0, fresh.length, seen.bytes);
+    closeSync(fd);
+    // The last line may be half written.
+    const whole = fresh.subarray(0, fresh.lastIndexOf('\n') + 1);
+    seen.bytes += whole.length;
+    seen.all.push(...whole.toString('utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  }
+  return seen.all;
 };
 export const textsOf = (m) => (typeof m?.content === 'string' ? [m.content] : (m?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text));
 export const plannerCalls = (request) =>
@@ -93,4 +105,6 @@ export function makeProject(name) {
   writeFileSync(path.join(dir, 'test/users.test.ts'), "import { expect, it } from 'vitest';\n\nit('lists users', () => expect(1).toBe(1));\n");
   return dir;
 }
-export const fast = (on) => (on ? writeFileSync(path.join(STACK, 'fake/fast'), '') : rmSync(path.join(STACK, 'fake/fast'), { force: true }));
+/** A file that the fake API looks for: `fast`, `hold` and `ollama-down` in fake-api.mjs say what each does. */
+export const flag = (name, on) => (on ? writeFileSync(path.join(STACK, 'fake', name), '') : rmSync(path.join(STACK, 'fake', name), { force: true }));
+export const fast = (on) => flag('fast', on);

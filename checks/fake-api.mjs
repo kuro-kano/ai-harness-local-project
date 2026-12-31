@@ -9,6 +9,10 @@ import { createServer as createHttpsServer } from 'node:https';
 
 const DIR = '/fake';
 const CALLS = `${DIR}/calls.jsonl`;
+/** The one ID that this login does not have. Every other ID gets an answer. */
+const MISSING_MODEL = 'claude-opus-9-9';
+/** A file that a check on the host makes (`flag()` in lib.mjs). */
+const flag = (name) => existsSync(`${DIR}/${name}`);
 let nextId = 0;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -51,7 +55,7 @@ const PROMPT_V2 = PROMPT_V1.replace('{ "ok": true }', '{ "ok": true, "version": 
   .replace('and the result of the tests.', 'the result of the tests, and an example of the answer of the endpoint with the version in it.');
 const PROMPT_V3 = PROMPT_V2.replace('2. Do not require a login for it, and keep it out of the request log, because monitoring calls it every few seconds.', '2. Do not require a login for it. Keep it in the request log.');
 
-const main = (over = {}) => ({ agent: 'coder', model: 'claude-sonnet-5-5', effort: 'high', budget_usd: 1.5, prompt: PROMPT_V1, ...over });
+const main = (over = {}) => ({ agent: 'coder', model: 'sonnet', effort: 'high', budget_usd: 1.5, prompt: PROMPT_V1, ...over });
 const QUESTION = {
   header: 'Log',
   question: 'อยากให้ /healthz อยู่ใน request log ไหม',
@@ -92,6 +96,17 @@ const SMALL = (n) =>
     assumptions: [],
   });
 
+/** Both workers of its main wait for the user: w1 is "รอฉันกด", and w2 is not in the plan (`LEAD JOB` in TURNS). */
+const TEAM = plan({
+  title: 'งานที่มี worker รอคุณกด',
+  summary_th: 'ให้ orchestrator นำงาน และให้ writer เขียน guide.md เป็น worker w1 ที่รอคุณกดเริ่ม',
+  mode: 'orchestrated',
+  main: main({ agent: 'orchestrator', model: 'opus', prompt: 'LEAD JOB: get guide.md written by w1 and checked by w2, then answer in Thai.', budget_usd: 1 }),
+  workers: [{ key: 'w1', agent: 'writer', model: 'sonnet', effort: 'medium', budget_usd: 1, brief: 'WORKER JOB w1: write guide.md with one line, then report.', depends_on: [], run: 'manual' }],
+  questions: [],
+  assumptions: [],
+});
+
 /** What the Planner answers, from the last message of the user and the first one. The first rule that matches. */
 function plannerReply(body) {
   const users = body.messages.filter((m) => m.role === 'user');
@@ -101,7 +116,7 @@ function plannerReply(body) {
   if (last.includes('[structured-output-enforce]')) return { text: 'ขอโทษ ยังไม่มีแผน' };
   if (/ตอบเป็นข้อความ/.test(request) && !/มีแผนได้แล้ว/.test(last)) return { text: 'ขอตอบเป็นข้อความแทนแผน' };
   // The first message again is a Retry: it holds the request, so only the file decides.
-  const slow = last.includes('<task_request>') ? /ร่างช้า/.test(request) && !existsSync(`${DIR}/fast`) : /ร่างช้า/.test(last);
+  const slow = last.includes('<task_request>') ? /ร่างช้า/.test(request) && !flag('fast') : /ร่างช้า/.test(last);
   if (slow) return { delay: 60_000, plan: V1 };
   if (/แผนผิด/.test(request)) {
     // Not in models.yaml: the harness sends it back once; the second answer is right, unless the task says twice.
@@ -109,6 +124,7 @@ function plannerReply(body) {
     const retried = last.startsWith('The harness checked your plan');
     return { plan: retried && !/สองครั้ง/.test(request) ? SMALL(2) : wrong };
   }
+  if (/มี worker/.test(request)) return { delay: 300, plan: TEAM };
   if (/งานเล็ก/.test(request)) return { delay: 300, plan: SMALL(1) };
   if (users.length === 1 || /no plan yet/.test(last)) return { delay: 3500, plan: V1 };
   if (/question → answer/.test(last)) return { delay: 3000, plan: V3 };
@@ -207,6 +223,29 @@ const TURNS = [
     when: /^ทำงานนาน/,
     steps: () => [[{ type: 'text', text: 'เริ่มทำ' }, { type: 'wait', ms: 60_000 }, { type: 'text', text: 'เสร็จ' }]],
   },
+  {
+    // Main of the plan TEAM: two calls of spawn_worker, so two Plan delta cards.
+    when: /^LEAD JOB/,
+    steps: () => [
+      [
+        ...tool('mcp__harness__spawn_worker', { key: 'w1' }, 'ขอเริ่ม w1 และขอเพิ่ม w2'),
+        { type: 'tool_use', name: 'mcp__harness__spawn_worker', input: { key: 'w2', agent: 'writer', brief: 'WORKER JOB w2: read guide.md, correct its spelling, then report.' } },
+      ],
+      [{ type: 'text', text: 'รอคุณกดเริ่ม w1 และอนุมัติ w2' }],
+    ],
+  },
+  {
+    // A worker of it. While the flag `hold` is there it works on, and with it the write lock stays taken.
+    when: /^WORKER JOB/,
+    steps: ({ text }) => [
+      [
+        { type: 'text', text: 'เริ่มเขียน' },
+        { type: 'wait', ms: 180_000, while: 'hold' },
+        ...tool('mcp__harness__submit_report', { status: 'done', summary: `${/w\d/.exec(text)[0]} has done its part of guide.md.`, artifacts: ['guide.md'], open_issues: [] }),
+      ],
+      [{ type: 'text', text: 'ส่ง report แล้ว' }],
+    ],
+  },
 ];
 const SAVED = /\/sessions\/[0-9a-f-]{36}\/projects\/[\w-]+\/[0-9a-f-]{36}\/tool-results\/[\w.-]+\.txt/;
 
@@ -272,7 +311,7 @@ async function sendMessage(res, body) {
   let index = 0;
   for (const block of content) {
     if (block.type === 'wait') {
-      for (let waited = 0; waited < block.ms && !res.destroyed; waited += 200) await sleep(200);
+      for (let waited = 0; waited < block.ms && !res.destroyed && (!block.while || flag(block.while)); waited += 200) await sleep(200);
       continue;
     }
     const i = index++;
@@ -342,6 +381,7 @@ const api = (req, res) => {
     if (path === '/v1/models') return json(res, 200, { data: [{ id: 'claude-opus-5-5', type: 'model' }], has_more: false });
     if (path === '/v1/messages/count_tokens') return json(res, 200, { input_tokens: 10 });
     if (req.method === 'POST' && path === '/v1/messages' && body) {
+      if (body.model === MISSING_MODEL) return json(res, 404, { type: 'error', error: { type: 'not_found_error', message: `model: ${body.model}` } });
       if (authorization) for (const [name, value] of Object.entries(planHeaders())) res.setHeader(name, value);
       return sendMessage(res, body).catch((error) => {
         console.error(error);
@@ -354,6 +394,7 @@ const api = (req, res) => {
 createHttpsServer({ key: readFileSync(`${DIR}/key.pem`), cert: readFileSync(`${DIR}/cert.pem`) }, api).listen(443, '0.0.0.0', () => console.log('anthropic on 443'));
 
 createHttpServer((req, res) => {
+  if (flag('ollama-down')) return res.destroy();
   if (req.url === '/api/version') return json(res, 200, { version: '0.14.2' });
   if (req.url === '/api/tags') return json(res, 200, { models: [{ name: 'qwen3:8b', size: 5_200_000_000, modified_at: '2026-12-01T00:00:00Z', details: { family: 'qwen3', parameter_size: '8B' } }] });
   return json(res, 404, { error: 'not found' });

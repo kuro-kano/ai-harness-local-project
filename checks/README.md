@@ -13,6 +13,9 @@ node --env-file=checks/out/stack/env checks/dod.mjs
 checks/stack.sh fresh
 node --env-file=checks/out/stack/env checks/ui.mjs
 
+checks/stack.sh fresh
+node --env-file=checks/out/stack/env checks/models.mjs
+
 checks/stack.sh down
 ```
 
@@ -23,7 +26,8 @@ checks/stack.sh down
 | `fake-api.mjs` | Plays `api.anthropic.com` and Ollama after a script of plans and turns. It runs in the stack |
 | `dod.mjs` | The Planner's Definition of done through the API, with the plan token and with an API key |
 | `ui.mjs` | The UI in headless Chromium: both themes, a narrow window, double clicks, the CSP. Takes screenshots |
-| `sheets.mjs` | Puts the screenshots of `ui.mjs` on a few contact sheets. Needs no stack |
+| `models.mjs` | Every picker for a model and its effort, the list of models in Settings, and whether the picked model is what runs. In headless Chromium, with screenshots. Takes the names of its parts: `settings`, `pickers`, `runs`, `showing`, `editor`, `fable`, `gone` |
+| `sheets.mjs` | Puts the screenshots of `ui.mjs` and `models.mjs` on a few contact sheets. Needs no stack |
 | `accept-edits.mjs` | Prints which Bash commands run without a card in `acceptEdits` (DESIGN.md "ความต่างของ SDK" row 34). Checks nothing |
 | `lib.mjs` | What the scripts share |
 
