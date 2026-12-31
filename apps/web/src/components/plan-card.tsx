@@ -243,7 +243,8 @@ function SessionsTable({
   const setWorker = (key: string, patch: Partial<PlanWorker>) =>
     edits.edit((d) => ({ ...d, workers: d.workers.map((w) => (w.key === key ? { ...w, ...patch } : w)) }));
   return (
-    <div className="overflow-x-auto">
+    // `relative` keeps the texts for screen readers in this box. Without it they widen the page on a phone.
+    <div className="relative overflow-x-auto">
       <table className="w-full border-collapse">
         <caption className="sr-only">Session ตามแผนนี้</caption>
         <thead>

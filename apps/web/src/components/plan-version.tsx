@@ -129,7 +129,8 @@ function SessionsList({ plan, caption }: { plan: Plan; caption: string }) {
     </tr>
   );
   return (
-    <div className="overflow-x-auto">
+    // `relative` for the texts for screen readers, as there.
+    <div className="relative overflow-x-auto">
       <table className="w-full border-collapse">
         <caption className="sr-only">{caption}</caption>
         <thead>

@@ -111,6 +111,8 @@ describe('what the card shows', () => {
     expect(w2!.queryByRole('switch')).not.toBeInTheDocument();
     expect(w2!.getByText('model นี้ไม่มีระดับ effort')).toBeInTheDocument();
     expect(w2!.getByText('ไม่ใช้กับ Ollama')).toBeInTheDocument();
+    // Such a text is placed from the nearest `relative` box. Any further out and it widens the page on a phone.
+    expect(c.getByRole('table', { name: 'Session ตามแผนนี้' }).parentElement).toHaveClass('relative', 'overflow-x-auto');
     expect(w2!.getByRole('combobox', { name: 'การเริ่มของ w2' })).toHaveDisplayValue('รอฉันกด');
     expect(w2!.getByText('หลัง w1 ส่ง report')).toBeInTheDocument();
     expect(c.queryByRole('region', { name: 'คำเตือนจากการตรวจ' })).not.toBeInTheDocument();

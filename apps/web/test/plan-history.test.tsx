@@ -246,8 +246,11 @@ describe('an older version', () => {
 
     const whole = within(within(card).getByRole('region', { name: 'แผน v1 ทั้งหมด' }));
     expect(whole.getByText('ร่างแรก ใช้ writer ตัวเดียว. จบใน 1 ครั้ง')).toBeInTheDocument();
-    const [, main] = within(whole.getByRole('table', { name: 'Session ตามแผน v1' })).getAllByRole('row');
+    const table = whole.getByRole('table', { name: 'Session ตามแผน v1' });
+    const [, main] = within(table).getAllByRole('row');
     expect(main).toHaveTextContent('mainwriterSonnet 5.5medium$1.50ทันที');
+    // For the hidden text of an Ollama row, as on the Plan card.
+    expect(table.parentElement).toHaveClass('relative', 'overflow-x-auto');
     expect(whole.getByText('Planner ถาม: แก้ไฟล์ไหนบ้าง (README: เร็วกว่า / ทั้งหมด · ถ้าไม่ตอบใช้ README)')).toBeInTheDocument();
     expect(whole.getByText('Planner สมมติว่า README อยู่ที่ root')).toBeInTheDocument();
     expect(within(card).getByText(/^ร่างเมื่อ .*budget รวม \$1\.50$/)).toHaveTextContent(formatTime(at(33)));
