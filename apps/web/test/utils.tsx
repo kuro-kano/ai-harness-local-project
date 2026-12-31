@@ -49,11 +49,6 @@ export function settingsResponse(values: Partial<Settings> = {}, meta: Partial<S
       anthropicApiKeySet: false,
       passwordSource: 'env',
       writersPerWorkspace: 1,
-      plannerModels: [
-        { id: 'claude-opus-5-5', label: 'Opus 5.5' },
-        { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
-        { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
-      ],
       ollamaModels: [],
       ...meta,
     },
@@ -66,10 +61,14 @@ export const modelDto = (m: Partial<ModelDto> = {}): ModelDto => {
   return { id, model: id, label: id, provider: 'anthropic', source: 'claude', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], autoMode: true, checked: true, unavailable: null, price: { input: 2, output: 10 }, context: 1_000_000, maxOutput: 128_000, usedBy: { agents: [], settings: [] }, ...m };
 };
 
-/** A family and an older ID each, under the names that app gives them. */
+/** Three families at version 5.5, under the names that app gives them. */
 export function modelsResponse(labels: Record<string, string> = {}): ModelsResponse {
   return {
-    models: [],
+    models: [
+      modelDto({ id: 'opus', model: 'claude-opus-5-5', label: 'Opus 5.5', price: { input: 4, output: 20 } }),
+      modelDto({ id: 'sonnet', model: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }),
+      modelDto({ id: 'haiku', model: 'claude-haiku-5-5', label: 'Haiku 5.5', price: { input: 0.1, output: 0.5 } }),
+    ],
     labels: { opus: 'Opus 5.5', sonnet: 'Sonnet 5.5', haiku: 'Haiku 5.5', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5', ...labels },
     readAt: 1,
     error: null,

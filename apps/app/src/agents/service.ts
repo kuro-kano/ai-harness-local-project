@@ -58,7 +58,7 @@ export class AgentsService {
         // Not an agent: a plain file, or a folder without AGENT.md.
         if (code === 'ENOENT' || code === 'ENOTDIR') continue;
         const errors: AgentIssue[] = [{ severity: 'error', message: `Cannot read ${FILE}: ${code ?? String(error)}`, line: null }];
-        agents.set(name, { content: '', parsed: { frontmatter: null, body: '', errors, lineOf: () => null } });
+        agents.set(name, { content: '', parsed: { readable: false, frontmatter: null, body: '', errors, lineOf: () => null } });
       }
     }
     this.#agents = agents;
@@ -88,8 +88,9 @@ export class AgentsService {
   }
 
   validate(name: string, content: string): ValidateAgentResponse {
-    const { state, issues } = this.#toDto(name, parseAgent(name, content));
-    return { state, issues };
+    const parsed = parseAgent(name, content);
+    const { state, issues } = this.#toDto(name, parsed);
+    return { state, issues, readable: parsed.readable };
   }
 
   /** Creates or replaces an agent. `name` must be a checked AgentName: it becomes a folder. */

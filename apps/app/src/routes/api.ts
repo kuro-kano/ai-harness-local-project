@@ -35,19 +35,12 @@ export async function apiRoutes(app: FastifyInstance, { ctx }: { ctx: AppContext
   });
 
   // --- settings --------------------------------------------------------------
-  const plannerModels = () => {
-    const choices = ctx.catalog.choices();
-    // What is stored stays in the list, so that the page can show it.
-    const current = ctx.settings.get('planner.model');
-    return choices.some((m) => m.id === current) ? choices : [...choices, { id: current, label: ctx.catalog.label(current) }];
-  };
   const settingsResponse = (): SettingsResponse => ({
     values: ctx.settings.getAll(),
     meta: {
       anthropicApiKeySet: Boolean(ctx.config.anthropicApiKey),
       passwordSource: 'env',
       writersPerWorkspace: 1,
-      plannerModels: plannerModels(),
       ollamaModels: ctx.models.byProvider('ollama').map((m) => ({ id: m.id, label: m.label ?? m.id })),
     },
   });

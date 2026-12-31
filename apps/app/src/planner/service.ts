@@ -113,7 +113,7 @@ export type PlannerServiceDeps = {
   db: Db;
   log: Logger;
   settings: Pick<SettingsService, 'get'>;
-  models: Pick<ModelCatalog, 'effort' | 'forStart' | 'forPlanner' | 'isOff' | 'problem'>;
+  models: Pick<ModelCatalog, 'effort' | 'forStart' | 'forPlanner' | 'isOff' | 'problem' | 'requirePick'>;
   agents: Pick<AgentsService, 'ready' | 'forSession'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
   runner: Pick<RunnerHub, 'request' | 'hello'>;
@@ -154,8 +154,11 @@ export class PlannerService implements PlannerTraffic {
     const workspace = db.select().from(workspaces).where(eq(workspaces.id, request.workspaceId)).get();
     if (!workspace) throw new HttpError(404, 'workspace_not_found', 'No such workspace.');
     this.#requireRunner();
+    const own = settings.get('planner.model');
+    const picked = request.plannerModel ?? own;
+    this.#deps.models.requirePick(picked, { own, planner: true });
     // The full ID, so every revision runs on the same model.
-    const model = await this.#deps.models.forStart(settings.get('planner.model'));
+    const model = await this.#deps.models.forStart(picked);
     this.#requireModel(model);
     const scan = await this.#deps.workspaces.scan(workspace.name);
     const budgetCapUsd = request.budgetUsd ?? settings.get('budget.task_usd');

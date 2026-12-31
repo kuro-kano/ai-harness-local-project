@@ -6,6 +6,8 @@ import { AgentFrontmatter } from '@harness/shared';
 import type { AgentIssue } from '@harness/shared';
 
 export type ParsedAgent = {
+  /** False when the front matter is no YAML that can be read, whatever its fields are. */
+  readable: boolean;
   /** Null when the front matter cannot be read or a field is invalid. */
   frontmatter: AgentFrontmatter | null;
   /** The instructions: everything after the front matter, trimmed. */
@@ -20,7 +22,7 @@ const issue = (message: string, line: number | null): AgentIssue => ({ severity:
 
 /** Reads one AGENT.md. `folder` is the name of its folder, which `name` must repeat. Never throws. */
 export function parseAgent(folder: string, content: string): ParsedAgent {
-  const failed = (...errors: AgentIssue[]): ParsedAgent => ({ frontmatter: null, body: '', errors, lineOf: () => null });
+  const failed = (...errors: AgentIssue[]): ParsedAgent => ({ readable: false, frontmatter: null, body: '', errors, lineOf: () => null });
 
   const opening = /^\uFEFF?---(?!-)([^\r\n]*)/.exec(content);
   if (!opening) return failed(issue('The file must start with front matter between two "---" lines.', 1));
@@ -64,7 +66,7 @@ export function parseAgent(folder: string, content: string): ParsedAgent {
     errors.push(issue(`name: "${parsed.data.name}" is not the name of its folder, "${folder}".`, lineOf(['name'])));
   }
   if (body === '') errors.push(issue('There are no instructions after the front matter.', null));
-  return { frontmatter: parsed.success ? parsed.data : null, body, errors, lineOf };
+  return { readable: true, frontmatter: parsed.success ? parsed.data : null, body, errors, lineOf };
 }
 
 function fieldErrors(problem: z.core.$ZodIssue, data: unknown, lineOf: ParsedAgent['lineOf']): AgentIssue[] {

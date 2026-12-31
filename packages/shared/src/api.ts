@@ -183,8 +183,8 @@ export type PlanDeltaWarning = z.infer<typeof PlanDeltaWarning>;
 
 /**
  * A worker that only the user can start (DESIGN.md "Plan delta card"): one outside the plan, or one that
- * the plan marks "รอฉันกด". What the card shows is what starts. No tool call waits for it: spawn_worker
- * has answered pending_approval.
+ * the plan marks "รอฉันกด". The model and the effort are where the card's picker starts: what it shows when
+ * the user answers is in the answer. No tool call waits for it: spawn_worker has answered pending_approval.
  */
 export const PlanDeltaRequest = z.object({
   /** The call of spawn_worker that asked. */
@@ -192,11 +192,8 @@ export const PlanDeltaRequest = z.object({
   key: WorkerKey,
   agent: AgentName,
   model: z.string(),
-  /** From models.yaml, or the model's ID when it has none. */
-  modelLabel: z.string(),
-  /** Null on Ollama, which has no effort. */
+  /** As the plan or AGENT.md has it, also when the model does not support it. Null when AGENT.md has none, as on Ollama. */
   effort: Effort.nullable(),
-  provider: Provider,
   budgetUsd: z.number().positive(),
   /** Shown as plain text, never as Markdown, which hides comments and the targets of links. */
   brief: z.string(),
@@ -219,6 +216,9 @@ export const PendingApproval = z.discriminatedUnion('kind', [
 ]);
 export type PendingApproval = z.infer<typeof PendingApproval>;
 
+/** A model as it is stored: a family, a full ID or `ollama:<name>`. The server checks it against the list of models. */
+const ModelId = z.string().min(1).max(200);
+
 /** Body of POST /api/approvals/:id. `kind` must match the card. */
 export const ApprovalDecision = z.discriminatedUnion('kind', [
   z.strictObject({
@@ -237,8 +237,11 @@ export const ApprovalDecision = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('budget'), decision: z.literal('stop') }),
   ]),
   z.discriminatedUnion('decision', [
-    /** `autoAccept`: the switch on the card, which only the user can turn on. */
-    z.strictObject({ kind: z.literal('plan_delta'), decision: z.literal('approve'), autoAccept: z.boolean() }),
+    /**
+     * What the card showed: the picked model, its effort (null for a model without one) and the switch, which
+     * only the user can turn on. Exactly this starts.
+     */
+    z.strictObject({ kind: z.literal('plan_delta'), decision: z.literal('approve'), model: ModelId, effort: Effort.nullable(), autoAccept: z.boolean() }),
     /** `message`: why, for main. */
     z.strictObject({ kind: z.literal('plan_delta'), decision: z.literal('refuse'), message: z.string().trim().min(1).max(4000).optional() }),
   ]),
@@ -290,7 +293,8 @@ export type SaveAgentRequest = z.infer<typeof SaveAgentRequest>;
 export const ValidateAgentRequest = z.strictObject({ name: AgentName, content: AgentContent });
 export type ValidateAgentRequest = z.infer<typeof ValidateAgentRequest>;
 
-export const ValidateAgentResponse = z.object({ state: AgentState, issues: z.array(AgentIssue) });
+/** `readable`: whether the front matter is YAML that can be read at all. The picker on the Agents page needs that. */
+export const ValidateAgentResponse = z.object({ state: AgentState, issues: z.array(AgentIssue), readable: z.boolean() });
 export type ValidateAgentResponse = z.infer<typeof ValidateAgentResponse>;
 
 // --- tasks and sessions -------------------------------------------------
@@ -299,7 +303,7 @@ const MessageText = z.string().trim().min(1).max(100_000);
 
 /**
  * POST /api/tasks. Without `skipPlanner` the Planner drafts a plan first. With it the task starts
- * at once on `agent`, which only the skip path takes.
+ * at once on `agent`. What is picked here applies to this task only: Settings and AGENT.md stay as they are.
  */
 export const CreateTaskRequest = z
   .strictObject({
@@ -308,16 +312,25 @@ export const CreateTaskRequest = z
     /** Omitted: `budget.task_usd` from Settings. */
     budgetUsd: z.number().positive().max(1000).optional(),
     skipPlanner: z.boolean().optional(),
+    /** Omitted: `planner.model` from Settings. */
+    plannerModel: ModelId.optional(),
     /** Omitted: `planner.effort` from Settings. */
     plannerEffort: PlannerEffort.optional(),
+    /** Only with `skipPlanner`, as `model` and `effort`, which come from its AGENT.md when they are omitted. */
     agent: AgentName.optional(),
+    model: ModelId.optional(),
+    effort: Effort.optional(),
   })
   .superRefine((body, ctx) => {
-    if (body.skipPlanner === true && body.agent === undefined) {
+    const skip = body.skipPlanner === true;
+    if (skip && body.agent === undefined) {
       ctx.addIssue({ code: 'custom', path: ['agent'], message: 'agent is required with skipPlanner' });
     }
-    if (body.skipPlanner !== true && body.agent !== undefined) {
-      ctx.addIssue({ code: 'custom', path: ['agent'], message: 'agent is only used with skipPlanner; the Planner picks the agents' });
+    for (const field of ['agent', 'model', 'effort'] as const) {
+      if (!skip && body[field] !== undefined) ctx.addIssue({ code: 'custom', path: [field], message: `${field} is only used with skipPlanner; the Planner picks it` });
+    }
+    if (skip && body.plannerModel !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['plannerModel'], message: 'plannerModel is not used with skipPlanner' });
     }
   });
 export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
@@ -800,7 +813,6 @@ export const SettingsResponse = z.object({
     anthropicApiKeySet: z.boolean(),
     passwordSource: z.literal('env'),
     writersPerWorkspace: z.literal(1),
-    plannerModels: z.array(z.object({ id: z.string(), label: z.string() })),
     ollamaModels: z.array(z.object({ id: z.string(), label: z.string() })),
   }),
 });

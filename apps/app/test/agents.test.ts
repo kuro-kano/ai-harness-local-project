@@ -280,15 +280,19 @@ describe('agents in the app', () => {
 
   it('validates without saving', async () => {
     const validate = async (content: string) => ValidateAgentResponse.parse((await call('POST', '/validate', { name: 'tester', content })).json());
-    expect(await validate(agentMd())).toEqual({ state: 'valid', issues: [] });
+    expect(await validate(agentMd())).toEqual({ state: 'valid', issues: [], readable: true });
     expect(await validate(agentMd({ mcp: '[files]', model: 'gpt-9' }))).toEqual({
       state: 'warning',
+      readable: true,
       issues: [
         { severity: 'warning', message: 'model: gpt-9 is not in the list of models.', line: 5 },
         { severity: 'warning', message: 'mcp: files is not in config/mcp.json.', line: 11 },
       ],
     });
-    expect((await validate(agentMd({ role: 'boss' }))).state).toBe('error');
+    // A wrong field can still be read; YAML that does not parse cannot, and no front matter neither.
+    expect(await validate(agentMd({ role: 'boss' }))).toMatchObject({ state: 'error', readable: true });
+    expect(await validate(agentMd({ role: '[worker' }))).toMatchObject({ state: 'error', readable: false });
+    expect(await validate('# Role\nYou test.')).toMatchObject({ state: 'error', readable: false });
     expect(existsSync(dir('tester'))).toBe(false);
     expect((await call('GET', '/tester')).statusCode).toBe(404);
   });

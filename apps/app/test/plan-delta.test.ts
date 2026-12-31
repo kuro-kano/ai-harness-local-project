@@ -61,9 +61,7 @@ const CARD: PlanDeltaRequest = {
   key: 'w3',
   agent: 'coder',
   model: 'claude-sonnet-5-5',
-  modelLabel: 'Sonnet 5.5',
   effort: 'low',
-  provider: 'anthropic',
   budgetUsd: 0.4,
   brief: 'Add the tests.\n<!-- and nothing else -->',
   planned: false,
@@ -73,7 +71,11 @@ const CARD: PlanDeltaRequest = {
 };
 /** Until spawn_worker makes it (commit b), a card is put in as the orchestrator would. */
 const openCard = (main: string, request: Partial<PlanDeltaRequest> = {}) => h.ctx.approvals.create(main, 'plan_delta', { ...CARD, ...request });
-const approve = (id: string, autoAccept = false) => post(`/approvals/${id}`, { kind: 'plan_delta', decision: 'approve', autoAccept });
+/** The answer of a card on which nothing was picked: the version and the effort that it shows. */
+function approve(id: string, autoAccept = false) {
+  const { model, effort } = h.ctx.db.select().from(approvals).where(eq(approvals.id, id)).get()!.requestJson as PlanDeltaRequest;
+  return post(`/approvals/${id}`, { kind: 'plan_delta', decision: 'approve', model: h.ctx.catalog.resolve(model), effort, autoAccept });
+}
 const refuse = (id: string, message?: string) => post(`/approvals/${id}`, { kind: 'plan_delta', decision: 'refuse', ...(message && { message }) });
 
 const row = (id: string) => h.ctx.db.select().from(sessions).where(eq(sessions.id, id)).get()!;
@@ -360,15 +362,13 @@ describe('spawn_worker outside the plan', () => {
     const { taskId, main } = await startTask();
     expect(await spawnW3(main, {}, 'toolu_a')).toEqual(PENDING);
     const [card] = cards(taskId);
-    // From the agent: its model with the name of the version behind it, its effort and its budget. The switch is off.
+    // From the agent: its model, its effort and its budget. The switch is off.
     expect(card!.request).toEqual({
       toolUseId: 'toolu_a',
       key: 'w3',
       agent: 'coder',
       model: 'sonnet',
-      modelLabel: 'Sonnet 5.5',
       effort: 'high',
-      provider: 'anthropic',
       budgetUsd: 5,
       brief: BRIEF,
       planned: false,
@@ -581,9 +581,7 @@ describe('a "รอฉันกด" worker', () => {
       key: 'w2',
       agent: 'coder',
       model: 'claude-sonnet-5-5',
-      modelLabel: 'Sonnet 5.5',
       effort: 'low',
-      provider: 'anthropic',
       budgetUsd: 0.5,
       brief: 'Write the tests of the fix.',
       planned: true,
@@ -698,6 +696,16 @@ describe('a "รอฉันกด" worker', () => {
 });
 
 describe('a stored card', () => {
+  it('from before the picker, with the name and the provider of its model, still opens and starts', async () => {
+    await boot();
+    const { taskId, main } = await startTask();
+    const card = newId();
+    h.ctx.db.insert(approvals).values({ id: card, sessionId: main, kind: 'plan_delta', requestJson: { ...CARD, modelLabel: 'Sonnet 5.5', provider: 'anthropic' }, createdAt: Date.now() }).run();
+    expect(pending(taskId).map((c) => c.request)).toEqual([CARD]);
+    expect((await approve(card)).status).toBe(200);
+    expect(keyed('w3')).toHaveLength(1);
+  });
+
   it('that cannot be read is skipped, and the task does not wait for it forever', async () => {
     await boot();
     const { taskId, main } = await startTask();

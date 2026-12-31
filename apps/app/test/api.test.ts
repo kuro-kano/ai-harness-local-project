@@ -33,8 +33,6 @@ describe('settings API', () => {
     const body = SettingsResponse.parse(res.json());
     expect(body.values).toEqual(SETTINGS_DEFAULTS);
     expect(body.meta).toMatchObject({ anthropicApiKeySet: false, passwordSource: 'env', writersPerWorkspace: 1, ollamaModels: [] });
-    expect(body.meta.plannerModels.map((m) => m.id)).toEqual(expect.arrayContaining(['opus', 'sonnet', 'haiku', 'claude-opus-5-5']));
-    expect(body.meta.plannerModels.filter((m) => m.id.includes('fable'))).toEqual([]);
     expect(JSON.stringify(body)).not.toContain('correct horse');
   });
 
@@ -84,7 +82,6 @@ describe('settings API', () => {
     const planner = await api.put('/api/settings', { 'planner.model': 'ollama:qwen3-coder:30b' });
     expect(planner.statusCode).toBe(400);
     expect(planner.json().error).toMatchObject({ code: 'invalid_settings', message: expect.stringContaining('not a Claude model') });
-    expect(body.meta.plannerModels.map((m) => m.id)).not.toContain('ollama:qwen3-coder:30b');
   });
 
   it('refuses an Ollama model that is not pulled, or when Ollama is down', async () => {

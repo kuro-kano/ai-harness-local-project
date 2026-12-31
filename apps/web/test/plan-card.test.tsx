@@ -1,12 +1,12 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import type { Plan, PlanVersionDto, SavePlanEditsRequest, TaskDetail } from '@harness/shared';
+import type { ModelDto, Plan, PlanVersionDto, SavePlanEditsRequest, TaskDetail } from '@harness/shared';
 import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
 import { formatReset, formatTime } from '@/lib/format.ts';
 import { EDIT_SAVE_DELAY_MS } from '@/lib/plan-edits.ts';
 import { taskDetail } from './events.ts';
 import { composer, openTask, planning, setUpPlanning, version } from './planning.ts';
-import { errorResponse, stopTheClock } from './utils.tsx';
+import { errorResponse, modelDto, modelsResponse, stopTheClock } from './utils.tsx';
 import type { FakeRequest } from './utils.tsx';
 
 /** The Plan card (DESIGN.md "Plan card"): its parts, and the edits it stores on app as they are made. */
@@ -52,6 +52,9 @@ const waiting = (plan: Plan = asked(), more: Partial<PlanVersionDto> = {}, task:
 });
 
 const card = async () => within(await screen.findByRole('article', { name: 'แผนรอยืนยัน' }));
+/** The list of models with more in it than the three families. */
+const withModels = (...more: Partial<ModelDto>[]) => ({ 'GET /models': { ...modelsResponse(), models: [...modelsResponse().models, ...more.map(modelDto)] } });
+const WITH_OLLAMA = withModels({ id: 'ollama:qwen3:8b', label: 'qwen3:8b', provider: 'ollama', source: 'ollama', efforts: [], price: null });
 const saves = (writes: () => { method: string; path: string; body: unknown }[]) =>
   writes()
     .filter((w) => w.method === 'PUT')
@@ -66,12 +69,9 @@ function held<T>() {
 
 describe('what the card shows', () => {
   it('a family and the full ID behind it are one line in the list of models, and the one in the plan is chosen', async () => {
-    const plan = asked();
-    const agents = [{ name: 'writer', role: 'both' as const }];
-    const modelIds = ['opus', 'sonnet', 'haiku', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5'];
-    openTask(waiting(plan, {}, { planValidation: { agents, modelIds, maxWorkers: 2, taskBudgetCapUsd: 5 } }));
+    openTask(waiting());
     const select = (await card()).getByRole('combobox', { name: 'Model ของ main' });
-    await waitFor(() => expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'claude-opus-5']));
+    await waitFor(() => expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Opus 5.5 · $4 / $20', 'Sonnet 5.5 · $2 / $10', 'Haiku 5.5 · $0.1 / $0.5']));
     // The plan has the full ID, so that is what is saved, not the family.
     expect(select).toHaveValue('claude-sonnet-5-5');
   });
@@ -87,7 +87,7 @@ describe('what the card shows', () => {
     };
     const models = ['claude-opus-5-5', 'claude-sonnet-5-5', 'ollama:qwen3:8b'];
     const agents = [{ name: 'writer', role: 'both' as const }, { name: 'researcher', role: 'worker' as const }, { name: 'local-helper', role: 'worker' as const }];
-    openTask(waiting(plan, {}, { planValidation: { agents, modelIds: models, maxWorkers: 2, taskBudgetCapUsd: 5 } }));
+    openTask(waiting(plan, {}, { planValidation: { agents, modelIds: models, maxWorkers: 2, taskBudgetCapUsd: 5 } }), WITH_OLLAMA);
     const c = await card();
     expect(c.getByText(/v1 · budget รวม/)).toHaveTextContent('v1 · budget รวม $2.50');
     const table = within(c.getByRole('table', { name: 'Session ตามแผนนี้' }));
@@ -96,20 +96,21 @@ describe('what the card shows', () => {
     const [, main, w1, w2] = table.getAllByRole('row').map((r) => within(r));
     expect(main!.getByRole('rowheader')).toHaveTextContent('main');
     expect(main!.getByRole('cell', { name: 'writer' })).toBeInTheDocument();
-    await waitFor(() => expect(main!.getByRole('combobox', { name: 'Model ของ main' })).toHaveDisplayValue('Sonnet 5.5'));
+    await waitFor(() => expect(main!.getByRole('combobox', { name: 'Model ของ main' })).toHaveDisplayValue('Sonnet 5.5 · $2 / $10'));
     expect(main!.getByRole('combobox', { name: 'Effort ของ main' })).toHaveValue('medium');
     expect(main!.getByRole('textbox', { name: 'Budget ของ main' })).toHaveValue('1.50');
     expect(main!.getByText('ทันที')).toBeInTheDocument();
 
     expect(w1!.getByRole('rowheader')).toHaveTextContent('w1');
     expect(w1!.getByRole('combobox', { name: 'การเริ่มของ w1' })).toHaveDisplayValue('เริ่มเอง');
-    expect(w2!.getByRole('combobox', { name: 'Model ของ w2' })).toHaveDisplayValue('qwen3:8b');
+    expect(w2!.getByRole('combobox', { name: 'Model ของ w2' })).toHaveDisplayValue('qwen3:8b · ฟรี');
     expect(w2!.queryByRole('combobox', { name: 'Effort ของ w2' })).not.toBeInTheDocument();
     expect(main!.getByRole('switch', { name: 'อนุมัติอัตโนมัติของ main' })).not.toBeChecked();
     expect(w1!.getByRole('switch', { name: 'อนุมัติอัตโนมัติของ w1' })).not.toBeChecked();
     // Neither an effort nor auto-accept.
     expect(w2!.queryByRole('switch')).not.toBeInTheDocument();
-    expect(w2!.getAllByText('ไม่ใช้กับ Ollama')).toHaveLength(2);
+    expect(w2!.getByText('model นี้ไม่มีระดับ effort')).toBeInTheDocument();
+    expect(w2!.getByText('ไม่ใช้กับ Ollama')).toBeInTheDocument();
     expect(w2!.getByRole('combobox', { name: 'การเริ่มของ w2' })).toHaveDisplayValue('รอฉันกด');
     expect(w2!.getByText('หลัง w1 ส่ง report')).toBeInTheDocument();
     expect(c.queryByRole('region', { name: 'คำเตือนจากการตรวจ' })).not.toBeInTheDocument();
@@ -292,7 +293,7 @@ describe('the edits, stored on app', () => {
 
   it('auto-accept: saved like an edit but counted as none, kept over "ใช้แผนของ Planner", dropped when the session moves to Ollama', async () => {
     const models = { planValidation: { ...taskDetail().planValidation, modelIds: ['claude-sonnet-5-5', 'ollama:qwen3:8b'] } };
-    const { user, writes } = openTask(waiting(asked(), {}, models));
+    const { user, writes } = openTask(waiting(asked(), {}, models), WITH_OLLAMA);
     const bodies = () => writes().map((w) => w.body as SavePlanEditsRequest);
     const c = await card();
     const toggle = () => c.queryByRole('switch', { name: 'อนุมัติอัตโนมัติของ main' });
@@ -314,6 +315,57 @@ describe('the edits, stored on app', () => {
     // Back on Claude it has to be turned on again.
     await user.selectOptions(model, 'claude-sonnet-5-5');
     expect(toggle()).not.toBeChecked();
+  });
+
+  it('another model keeps the stored effort, also when it has a lower one, and going back is no edit', async () => {
+    const plan = asked({ main: { ...asked().main, model: 'sonnet', effort: 'max' } });
+    const { user, writes } = openTask(waiting(plan), withModels({ id: 'saga', model: 'claude-saga-1', label: 'Saga 1', efforts: ['low', 'high'] }));
+    const c = await card();
+    const model = c.getByRole('combobox', { name: 'Model ของ main' });
+    const effort = () => c.getByRole('combobox', { name: 'Effort ของ main' });
+    await waitFor(() => expect(model).toHaveDisplayValue('Sonnet 5.5 · $2 / $10'));
+    await user.selectOptions(model, 'claude-saga-1');
+    expect(effort()).toHaveValue('high');
+    expect(c.getByText(/แก้ในการ์ด 1 จุด/)).toBeInTheDocument();
+    await waitFor(() => expect(saves(writes)).toEqual([{ ...plan, main: { ...plan.main, model: 'claude-saga-1' } }]));
+    // Picked by hand it is an edit like any other.
+    await user.selectOptions(effort(), 'low');
+    await waitFor(() => expect(saves(writes).at(-1)).toMatchObject({ main: { model: 'claude-saga-1', effort: 'low' } }));
+    await user.click(c.getByRole('button', { name: 'ใช้แผนของ Planner' }));
+    expect(effort()).toHaveValue('max');
+    await user.selectOptions(model, 'claude-saga-1');
+    await user.selectOptions(model, 'sonnet');
+    expect(c.queryByText(/แก้ในการ์ด/)).not.toBeInTheDocument();
+  });
+
+  it('showing the plan is no edit: a family shown as its version, a lower effort than the stored one, a model that is off and one that is gone', async () => {
+    const worker = { agent: 'writer', effort: 'max' as const, budget_usd: 0.1, brief: 'Write.', depends_on: [], run: 'auto' as const };
+    const plan: Plan = {
+      ...asked({ questions: [] }),
+      mode: 'orchestrated',
+      main: { ...asked().main, model: 'saga', effort: 'xhigh' },
+      workers: [{ ...worker, key: 'w1', model: 'fable' }, { ...worker, key: 'w2', model: 'claude-opus-4-9' }],
+    };
+    const { user, writes } = openTask(waiting(plan), {
+      ...withModels({ id: 'saga', model: 'claude-saga-1', label: 'Saga 1', efforts: ['low', 'high'] }, { id: 'fable', model: 'claude-fable-9', label: 'Fable 9', unavailable: 'fable_off' }),
+      'POST /plans/p1/approve': { sessionId: 's1' },
+    });
+    const c = await card();
+    const model = (name: string) => c.getByRole('combobox', { name: `Model ของ ${name}` });
+    await waitFor(() => expect(model('main')).toHaveDisplayValue('Saga 1 · $2 / $10'));
+    expect(['main', 'w1', 'w2'].map((name) => (model(name) as HTMLSelectElement).value)).toEqual(['saga', 'fable', 'claude-opus-4-9']);
+    expect(c.getByRole('combobox', { name: 'Effort ของ main' })).toHaveValue('high');
+    expect(model('w1')).toHaveAccessibleDescription('ใช้ไม่ได้: ปิดอยู่ เพราะอาจใช้ paid credit');
+    // Decision 26: the row says that its model was removed, and another one can be picked there.
+    expect(model('w2')).toHaveAccessibleDescription('ใช้ไม่ได้: ไม่มีในรายการ model');
+    await new Promise((resolve) => setTimeout(resolve, EDIT_SAVE_DELAY_MS * 2));
+    expect(writes()).toEqual([]);
+    expect(c.queryByText(/แก้ในการ์ด/)).not.toBeInTheDocument();
+
+    await user.selectOptions(model('w2'), 'claude-opus-5-5');
+    expect(model('w2')).not.toHaveAccessibleDescription();
+    expect(c.getByText(/แก้ในการ์ด 1 จุด/)).toBeInTheDocument();
+    await waitFor(() => expect(saves(writes)).toEqual([{ ...plan, workers: [plan.workers[0], { ...plan.workers[1], model: 'claude-opus-5-5' }] }]));
   });
 
   it('auto-accept: a reload shows what is stored, and Confirm waits for the save of a toggle', async () => {

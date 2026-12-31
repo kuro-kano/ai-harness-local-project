@@ -54,6 +54,9 @@ export type HarnessOptions = {
   queueCheckMs?: number;
 };
 
+/** Settings that name a model. */
+const MODEL_SETTINGS = ['planner.model', 'ollama.job_model', 'ollama.worker_model'] as const;
+
 /** Opens the database (migrations run here), seeds defaults and builds both servers. */
 export async function createHarness(config: AppConfig, options: HarnessOptions): Promise<Harness> {
   const { log } = options;
@@ -80,7 +83,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
   const localModel = settings.get('ollama.worker_model') ?? settings.get('ollama.job_model') ?? models.byProvider('ollama')[0]?.id ?? null;
   const seededAgents = seedAgents(config.agentsDir, localModel);
   if (seededAgents.length > 0) log.info({ agents: seededAgents }, 'wrote the default agents');
-  const agents = new AgentsService({ dir: config.agentsDir, models: catalog, mcp, log: log.child({ service: 'agents' }), onReload: () => void catalog.checkUsed() });
+  const agents = new AgentsService({ dir: config.agentsDir, models: catalog, mcp, log: log.child({ service: 'agents' }), onReload: () => catalog.usesChanged() });
   agents.watch();
   const plannerPrompt = loadPlannerPrompt();
 
@@ -90,7 +93,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     runner,
     events,
     used: () => [
-      ...(['planner.model', 'ollama.job_model', 'ollama.worker_model'] as const).flatMap((setting) => {
+      ...MODEL_SETTINGS.flatMap((setting) => {
         const model = settings.get(setting);
         return model === null ? [] : [{ model, setting }];
       }),
@@ -154,6 +157,7 @@ export async function createHarness(config: AppConfig, options: HarnessOptions):
     prompt: plannerPrompt,
   });
   settings.onChange((patch) => {
+    if (MODEL_SETTINGS.some((setting) => patch[setting] !== undefined)) catalog.usesChanged();
     if (patch['models.fable_included'] === undefined) return;
     catalog.fableChanged();
     sessions.checkQueue();

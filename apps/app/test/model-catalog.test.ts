@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelsResponse, nearestEffort } from '@harness/shared';
 import { sessions, workspaces } from '../src/db/schema.ts';
 import { newId } from '../src/ids.ts';
-import { browser, connectRunner, fakeFetch, login, modelRow, startHarness, waitUntil } from './helpers.ts';
+import { browser, connectRunner, fakeFetch, login, modelRow, recordBroadcasts, startHarness, waitUntil } from './helpers.ts';
 import type { FakeRunnerOptions, TestHarness } from './helpers.ts';
 
 /** The one list of models (DESIGN.md "เลือก model ได้อิสระ"). */
@@ -62,7 +62,6 @@ describe('the list', () => {
     const runner = await connect({ models: () => [...FAMILIES, modelRow('saga', 'claude-saga-1', { efforts: ['low'], autoMode: false })] });
     expect(await row('saga')).toMatchObject({ model: 'claude-saga-1', label: 'claude-saga-1', efforts: ['low'], autoMode: false, checked: true, unavailable: null, price: null });
     expect(h.ctx.catalog.ids()).toContain('saga');
-    expect((await call('GET', '/settings')).body.meta.plannerModels).toContainEqual({ id: 'saga', label: 'claude-saga-1' });
     expect((await call('PUT', '/settings', { 'planner.model': 'saga' })).status).toBe(200);
     h.ctx.agents.save('teller', agentMd('teller', 'saga'));
     expect(h.ctx.agents.get('teller')).toMatchObject({ state: 'valid', issues: [] });
@@ -249,9 +248,40 @@ describe('removing an ID', () => {
     h.ctx.agents.save('teller', agentMd('teller', 'claude-opus-8'));
     await connect({ models: () => FAMILIES });
     for (const id of ['opus', 'claude-opus-9', 'claude-opus-8', 'nothing']) expect(await call('DELETE', `/models/${id}`), id).toMatchObject({ status: 404, body: { error: { code: 'model_not_added' } } });
-    // Once no agent names it, it is gone by itself.
+    // Once no agent names it, it is gone by itself, and a plan that names it does not pass any more either.
+    expect(h.ctx.catalog.ids()).toContain('claude-opus-8');
     h.ctx.agents.save('teller', agentMd('teller', 'opus'));
     expect(await row('claude-opus-8')).toBeUndefined();
+    expect(h.ctx.catalog.ids()).not.toContain('claude-opus-8');
+    expect(h.ctx.catalog.problem('claude-opus-8')).toBe('claude-opus-8 is not in the list of models.');
+  });
+
+  it('is told to every page, as is an agent or a setting that names another model: a new ID is listed at once, before its check has answered', async () => {
+    await boot();
+    let answer!: () => void;
+    const checked = new Promise<void>((resolve) => (answer = resolve));
+    await connect({ models: () => FAMILIES, modelCheck: async ({ model }) => (await checked, { row: modelRow(model, model), exists: true, reason: null }) });
+    // The folder is not watched here: that would tell the same a second time.
+    h.ctx.agents.close();
+    const seen = recordBroadcasts(h);
+    const told = () => seen.splice(0).filter((e) => e.type === 'models.updated').length;
+
+    h.ctx.agents.save('teller', agentMd('teller', 'claude-opus-8'));
+    expect(told()).toBe(1);
+    await waitUntil(() => h.ctx.catalog.ids().includes('claude-opus-8'));
+    expect(told()).toBe(1);
+    expect(await row('claude-opus-8')).toMatchObject({ source: 'used', checked: false, unavailable: null });
+    answer();
+    await h.ctx.catalog.checkUsed();
+    expect(told()).toBe(1);
+    expect(await row('claude-opus-8')).toMatchObject({ checked: true });
+
+    h.ctx.agents.save('teller', agentMd('teller', 'opus'));
+    expect(told()).toBe(1);
+    await call('PUT', '/settings', { 'planner.model': 'sonnet' });
+    expect(told()).toBe(1);
+    await call('PUT', '/settings', { 'ui.theme': 'light' });
+    expect(told()).toBe(0);
   });
 
   it('leaves a session on it alone: it resumes on the same ID', async () => {

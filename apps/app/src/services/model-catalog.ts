@@ -90,7 +90,7 @@ export class ModelCatalog {
 
   /**
    * Why a model cannot be used, in a sentence that starts with its name, or null when it can. An ID that nobody
-   * has checked is no problem. One that the list does not know is one, except with `unlisted`: an agent may
+   * has checked is no problem. One that the page does not list is one, except with `unlisted`: an agent may
    * name any Claude ID, which is then checked (decision 11). `fableIncluded`: with the switch so, for a change of it.
    */
   problem(id: string, options: { unlisted?: boolean; fableIncluded?: boolean } = {}): string | null {
@@ -102,7 +102,9 @@ export class ModelCatalog {
     if (this.isOff(id, options.fableIncluded)) return `${this.label(id)} is off, because it can use paid credits. Turn on "plan ของฉันรวม Fable" in Settings if your plan includes it.`;
     const row = this.#row(id);
     if (row?.state === 'missing') return `${id} does not exist for this login.`;
-    if (row || this.#claude().some((r) => r.model === id)) return null;
+    if (this.#claude().some((r) => r.id === id || r.model === id) || row?.source === 'user') return null;
+    // Only an agent or a setting named it. The agents ask here themselves, and always with `unlisted`.
+    if (row && (options.unlisted || this.#uses().some((use) => use.model === id))) return null;
     if (isFamily(id)) return this.#claude().length === 0 ? null : `${id} is not offered to this login.`;
     if (!id.startsWith('claude-')) return `${id} is not in the list of models.`;
     // Before Claude Code's first answer the file is all there is.
@@ -134,13 +136,18 @@ export class ModelCatalog {
     return [...new Set(known)].filter((id) => this.problem(id) === null);
   }
 
-  /** Claude models to choose from, one entry per model: a full ID only when no family stands for it. */
-  choices(): { id: string; label: string }[] {
-    const covered = new Set(this.#claude().map((r) => r.model));
-    return this.ids()
-      .filter((id) => providerOf(id) === 'anthropic' && !covered.has(id))
-      .map((id) => ({ id, label: this.label(id) }));
+  /**
+   * Refuses a model that the user may not pick for one task (decision 33): it is off, unknown or removed from the
+   * list, or not Claude for the Planner. `own`: what AGENT.md or the setting names by itself. That may be any
+   * Claude ID, because it is checked where it is saved (decision 11).
+   */
+  requirePick(id: string, { own, planner = false }: { own: string; planner?: boolean }): void {
+    if (planner && providerOf(id) !== 'anthropic') throw new HttpError(400, 'model_unavailable', 'The Planner needs a Claude model.');
+    const problem = this.problem(id, { unlisted: id === own });
+    if (problem) throw this.#refusal(id, problem);
   }
+
+  #refusal = (id: string, problem: string) => new HttpError(400, this.isOff(id) ? 'fable_off' : 'model_unavailable', problem);
 
   /**
    * The full ID that a session or a Planner starting now runs on (decision 3). It is stored, so a resume or a
@@ -149,7 +156,7 @@ export class ModelCatalog {
   async forStart(id: string): Promise<string> {
     if (isFamily(id) && !this.#row(id)) await this.refresh().catch(() => {});
     const problem = this.problem(id, { unlisted: true });
-    if (problem) throw new HttpError(400, this.isOff(id) ? 'fable_off' : 'model_unavailable', problem);
+    if (problem) throw this.#refusal(id, problem);
     const full = this.#fullId(id);
     if (!full) throw new HttpError(503, 'models_unknown', `Claude Code has not said yet which version ${id} is. ${this.#error ?? 'Try again.'}`);
     return full;
@@ -179,7 +186,7 @@ export class ModelCatalog {
     await this.#lookAtOllama();
     const entries = this.#deps.file.load().models;
     const covered = new Set(this.#claude().map((r) => r.model));
-    const uses = this.#sources?.used() ?? [];
+    const uses = this.#uses();
     const usedBy = (id: string): ModelDto['usedBy'] => {
       const by = uses.filter((use) => use.model === id);
       return { agents: by.flatMap((use) => ('agent' in use ? [use.agent] : [])), settings: by.flatMap((use) => ('setting' in use ? [use.setting] : [])) };
@@ -233,6 +240,8 @@ export class ModelCatalog {
       .then(async () => {
         const wanted = new Set(used().map((use) => use.model).filter((id) => id.startsWith('claude-') && !this.#row(id) && !this.isOff(id) && !this.#claude().some((r) => r.model === id)));
         for (const id of wanted) this.#store({ id, source: 'used', state: 'unchecked' });
+        // Listed at once: the check takes a while.
+        if (wanted.size > 0) this.#changed();
         for (const { id, source } of this.#rowsOf('user', 'used').filter((r) => wanted.has(r.id) || (again && r.state !== 'ok' && !this.isOff(r.id)))) {
           const { exists, ...known } = await this.#check(id);
           if (exists === false) this.#deps.log.warn({ model: id }, 'this login does not have the model');
@@ -261,11 +270,17 @@ export class ModelCatalog {
   /** Only one that the user added, and not while an agent or a setting names it (decision 26). A session that runs on it keeps it. */
   remove(id: string): void {
     if (this.#row(id)?.source !== 'user') throw new HttpError(404, 'model_not_added', `"${id}" is not an ID that you added.`);
-    const by = (this.#sources?.used() ?? []).filter((use) => use.model === id).map((use) => ('agent' in use ? use.agent : use.setting));
+    const by = this.#uses().filter((use) => use.model === id).map((use) => ('agent' in use ? use.agent : use.setting));
     if (by.length > 0) throw new HttpError(409, 'model_in_use', `"${id}" is in use by ${by.join(', ')}.`);
     this.#deps.db.delete(modelsTable).where(eq(modelsTable.id, id)).run();
     this.#rows = null;
     this.#changed();
+  }
+
+  /** An agent or a setting may name another model now: the list says what names each, and has an ID that only they name just as long. */
+  usesChanged(): void {
+    this.#changed();
+    void this.checkUsed();
   }
 
   /** The switch for Fable was turned: what is offered has changed, and an ID that nobody could check may be checked now. */
@@ -340,6 +355,7 @@ export class ModelCatalog {
     return (this.#rows ??= this.#deps.db.select().from(modelsTable).orderBy(asc(modelsTable.position), asc(modelsTable.id)).all());
   }
 
+  #uses = () => this.#sources?.used() ?? [];
   #row = (id: string) => this.#all().find((r) => r.id === id);
   #rowsOf = (...sources: Row['source'][]) => this.#all().filter((r) => sources.includes(r.source));
   #claude = () => this.#rowsOf('claude');

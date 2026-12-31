@@ -1,17 +1,21 @@
 import { Suspense, lazy, useEffect, useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { NavLink, useNavigate, useParams } from 'react-router';
-import { AGENT_NAME_RE } from '@harness/shared';
+import { AGENT_NAME_RE, Effort } from '@harness/shared';
 import type { AgentDto, AgentIssue, AgentState, Lamp as LampKind, ValidateAgentResponse } from '@harness/shared';
 import { EmptyState } from '@/components/empty-state.tsx';
 import { Lamp } from '@/components/lamp.tsx';
+import { EffortSelect, ModelSelect } from '@/components/model-picker.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { Label } from '@/components/ui/label.tsx';
+import { NativeSelect } from '@/components/ui/native-select.tsx';
+import { readAgentModel, writeAgentModel } from '@/lib/agent-text.ts';
 import { ApiRequestError } from '@/lib/api.ts';
 import { errorText } from '@/lib/error-text.ts';
 
-import { useAgent, useAgents, useModelLabel, useSaveAgent, validateAgent } from '@/lib/queries.ts';
+import { KINDS_HINT, effortChoice } from '@/lib/models.ts';
+import { useAgent, useAgents, useModelLabel, useModels, useSaveAgent, validateAgent } from '@/lib/queries.ts';
 import { useUi } from '@/stores/ui.ts';
 
 const AgentEditor = lazy(() => import('@/components/agent-editor.tsx'));
@@ -204,6 +208,7 @@ function AgentFile({ name }: { name: string }) {
           ไฟล์นี้เปลี่ยนไปหลังจากคุณเริ่มแก้ ถ้าบันทึกจะทับของใหม่ กดทิ้งที่แก้เพื่อดูของใหม่
         </p>
       ) : null}
+      <AgentModelPicker content={content} saved={saved ?? content} readable={check.readable} onChange={change} />
       <Suspense fallback={<p className="m-0 text-muted">กำลังโหลด editor…</p>}>
         <AgentEditor value={content} label={`AGENT.md ของ ${name}`} issues={check.issues} onChange={change} onSave={submit} />
       </Suspense>
@@ -219,6 +224,54 @@ function AgentFile({ name }: { name: string }) {
         <Issues issues={check.issues} />
       </div>
     </section>
+  );
+}
+
+/** The model and the effort of the text in the editor, which it follows. A pick changes only their two lines, and like typing it is saved only with บันทึก. */
+function AgentModelPicker({ content, saved, readable, onChange }: { content: string; saved: string; readable: boolean; onChange: (text: string) => void }) {
+  const models = useModels().data;
+  const id = useId();
+  const now = readAgentModel(content);
+  const before = readAgentModel(saved);
+  const problem = 'problem' in now ? now.problem : readable ? null : 'YAML ใน front matter ผิด ดูปัญหาใต้ editor';
+  const model = 'problem' in now ? '' : (now.model ?? '');
+  const levels = effortChoice(models, model, 'problem' in now ? null : (Effort.safeParse(now.effort).data ?? null));
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+        <div className="min-w-0 flex-[0_1_340px]">
+          <Label htmlFor={`${id}-model`} className="mb-1.5 block">
+            Model
+          </Label>
+          {problem ? (
+            <NativeSelect id={`${id}-model`} disabled aria-describedby={`${id}-hint`} value="">
+              <option value="">{model || 'อ่านไม่ได้'}</option>
+            </NativeSelect>
+          ) : (
+            <ModelSelect
+              id={`${id}-model`}
+              kinds
+              unlisted
+              value={model}
+              original={'problem' in before ? undefined : (before.model ?? undefined)}
+              aria-describedby={`${id}-hint`}
+              onChange={(next) => onChange(writeAgentModel(content, { model: next }))}
+            />
+          )}
+        </div>
+        {!problem && model && levels.options.length > 0 ? (
+          <div className="flex-none">
+            <Label htmlFor={`${id}-effort`} className="mb-1.5 block">
+              Effort
+            </Label>
+            <EffortSelect id={`${id}-effort`} choice={levels} onChange={(effort) => onChange(writeAgentModel(content, { effort }))} />
+          </div>
+        ) : null}
+      </div>
+      <p id={`${id}-hint`} className="m-0 text-small text-muted">
+        {problem ? `เลือกตรงนี้ไม่ได้: ${problem} แก้ใน editor ก่อน` : KINDS_HINT}
+      </p>
+    </div>
   );
 }
 
@@ -246,8 +299,9 @@ const NO_ISSUES: readonly AgentIssue[] = [];
 type Validation = {
   /** Null until this exact text is checked. */
   result: ValidateAgentResponse | null;
-  /** Of the last check, so that they do not blink while the user types. */
+  /** Both of the last check, so that they do not blink while the user types. `readable`: whether the front matter can be read at all. */
   issues: readonly AgentIssue[];
+  readable: boolean;
   error: string | null;
 };
 
@@ -271,5 +325,5 @@ function useValidation(name: string, content: string | null): Validation {
     };
   }, [name, content]);
   const current = last?.content === content ? last : null;
-  return { result: current?.result ?? null, error: current?.error ?? null, issues: last?.result?.issues ?? NO_ISSUES };
+  return { result: current?.result ?? null, error: current?.error ?? null, issues: last?.result?.issues ?? NO_ISSUES, readable: last?.result?.readable ?? true };
 }

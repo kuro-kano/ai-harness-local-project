@@ -1,10 +1,13 @@
 import { useId, useState } from 'react';
+import { providerOf } from '@harness/shared';
 import type { PendingApproval, PlanDeltaWarning } from '@harness/shared';
 import type { Cooldown } from '@/lib/cooldown.ts';
 import { formatTime, formatUsd } from '@/lib/format.ts';
-import { useDecide } from '@/lib/queries.ts';
+import { effortChoice, versionOf } from '@/lib/models.ts';
+import { useDecide, useModels } from '@/lib/queries.ts';
 import { AutoAcceptSwitch } from '../auto-accept-switch.tsx';
 import { Lamp } from '../lamp.tsx';
+import { EffortSelect, ModelSelect } from '../model-picker.tsx';
 import { Button } from '../ui/button.tsx';
 import { Input } from '../ui/input.tsx';
 import { Label } from '../ui/label.tsx';
@@ -14,23 +17,38 @@ type DeltaCard = Extract<PendingApproval, { kind: 'plan_delta' }>;
 
 /**
  * A worker that only the user can start (DESIGN.md "Plan delta card"): one outside the plan, or one that the
- * plan marks "รอฉันกด". What it shows is what starts: the brief whole and as plain text, because Markdown hides
- * comments and the targets of links. No Ctrl+Enter, and the cooldown is shared with every card of the task, so
- * that no click or key meant for another card answers it, or the other way round.
+ * plan marks "รอฉันกด". What it shows is what starts: the answer carries the version and the effort that stand
+ * in the picker. The brief is whole and plain text, because Markdown hides comments and the targets of links. No
+ * Ctrl+Enter, and the cooldown is shared with every card of the task, so that no click or key meant for another
+ * card answers it, or the other way round.
  */
 export function PlanDeltaCard({ card, who, first, cooldown }: { card: DeltaCard; who: string; first: boolean; cooldown: Cooldown }) {
   const decide = useDecide(card.id);
-  const { key, agent, modelLabel, effort, provider, budgetUsd, brief, planned, waitsFor, warnings } = card.request;
+  const models = useModels().data;
+  const { key, agent, budgetUsd, brief, planned, waitsFor, warnings } = card.request;
+  const [model, setModel] = useState(card.request.model);
+  const [effort, setEffort] = useState(card.request.effort ?? 'medium');
   const [autoAccept, setAutoAccept] = useState(card.request.autoAccept);
   const [reason, setReason] = useState('');
   const id = useId();
+  const local = providerOf(model) === 'ollama';
+  const levels = effortChoice(models, model, effort);
+  const pick = (next: string) => {
+    setModel(next);
+    // As on the Plan card: Ollama always asks, and going back does not turn it on again.
+    if (providerOf(next) === 'ollama') setAutoAccept(false);
+  };
   // Until the card is gone, so that a second press cannot answer twice.
   const busy = decide.isPending || decide.isSuccess;
   const answer = (approve: boolean) => {
     if (busy || cooldown.active()) return;
     cooldown.start();
     const message = reason.trim();
-    decide.mutate(approve ? { kind: 'plan_delta', decision: 'approve', autoAccept } : { kind: 'plan_delta', decision: 'refuse', ...(message && { message }) });
+    decide.mutate(
+      approve
+        ? { kind: 'plan_delta', decision: 'approve', model: versionOf(models, model), effort: levels.shown, autoAccept: autoAccept && !local }
+        : { kind: 'plan_delta', decision: 'refuse', ...(message && { message }) },
+    );
   };
 
   return (
@@ -39,10 +57,24 @@ export function PlanDeltaCard({ card, who, first, cooldown }: { card: DeltaCard;
       <dl aria-label="สิ่งที่จะเริ่ม" className="m-0 flex flex-wrap gap-x-5 gap-y-1 text-small">
         <Term name="Key" value={key} />
         <Term name="Agent" value={agent} />
-        <Term name="Model" value={modelLabel} />
-        {effort ? <Term name="Effort" value={effort} /> : null}
         <Term name="Budget" value={formatUsd(budgetUsd)} />
       </dl>
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-[0_1_280px]">
+          <Label htmlFor={`${id}-model`} className="mb-1 block text-small">
+            Model
+          </Label>
+          <ModelSelect id={`${id}-model`} value={model} original={card.request.model} disabled={busy} onChange={pick} />
+        </div>
+        {levels.options.length > 0 ? (
+          <div className="flex-none">
+            <Label htmlFor={`${id}-effort`} className="mb-1 block text-small">
+              Effort
+            </Label>
+            <EffortSelect id={`${id}-effort`} choice={levels} disabled={busy} onChange={setEffort} />
+          </div>
+        ) : null}
+      </div>
       {waitsFor.length > 0 ? <CardHint>ยังรอ report จาก {waitsFor.join(', ')} ถ้ากดเริ่มตอนนี้ {key} เข้าคิวและเริ่มหลังได้ report ครบ</CardHint> : null}
       <div className="flex min-w-0 flex-col gap-1">
         <span id={`${id}-brief`} className="text-small text-muted">
@@ -60,7 +92,7 @@ export function PlanDeltaCard({ card, who, first, cooldown }: { card: DeltaCard;
           <span>{warningText(warning, key)}</span>
         </p>
       ))}
-      {provider === 'ollama' ? null : (
+      {local ? null : (
         <div className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-4">
             <Label htmlFor={`${id}-auto`}>อนุมัติอัตโนมัติของ {key}</Label>

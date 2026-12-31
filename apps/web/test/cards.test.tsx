@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PendingApproval, PlanDeltaRequest, SessionDto, ToolApprovalRequest } from '@harness/shared';
 import { taskDetail } from './events.ts';
 import { CLICK_COOLDOWN_MS } from '@/lib/cooldown.ts';
-import { errorResponse, renderApp, settingsResponse, signedInApi, stopTheClock, untilItTakesClicks } from './utils.tsx';
+import { errorResponse, modelDto, modelsResponse, renderApp, settingsResponse, signedInApi, stopTheClock, untilItTakesClicks } from './utils.tsx';
 
 const base = { id: 'a1', taskId: 't1', sessionId: 's1', createdAt: 0 };
 const toolCard = (request: Partial<ToolApprovalRequest> = {}, id = 'a1', sessionId = 's1'): PendingApproval => ({
@@ -366,9 +366,7 @@ describe('Plan delta card', () => {
       key: 'w3',
       agent: 'coder',
       model: 'claude-sonnet-5-5',
-      modelLabel: 'Sonnet 5.5',
       effort: 'low',
-      provider: 'anthropic',
       budgetUsd: 0.4,
       brief: BRIEF,
       planned: false,
@@ -380,13 +378,16 @@ describe('Plan delta card', () => {
   });
   const APPROVE = { name: 'อนุมัติและเริ่ม w3' };
   const REFUSE = { name: 'ไม่อนุมัติ' };
+  const approved = (more: object = {}, id?: string) => answered({ kind: 'plan_delta', decision: 'approve', model: 'claude-sonnet-5-5', effort: 'low', autoAccept: false, ...more }, id);
 
-  it('shows what starts, the brief whole as plain text, and sends the switch as I left it', async () => {
+  it('shows what starts, the brief whole as plain text, and sends the model, the effort and the switch as they stand', async () => {
     const { tray, posts, user } = await show([deltaCard()]);
     const card = within(tray.getByRole('article', { name: 'main coder ขอเพิ่ม worker w3' }));
     expect(card.getByText('w3 ไม่อยู่ในแผนที่คุณอนุมัติ')).toBeInTheDocument();
     const what = within(card.getByLabelText('สิ่งที่จะเริ่ม'));
-    expect(what.getAllByRole('definition').map((d) => d.textContent)).toEqual(['w3', 'coder', 'Sonnet 5.5', 'low', '$0.40']);
+    expect(what.getAllByRole('definition').map((d) => d.textContent)).toEqual(['w3', 'coder', '$0.40']);
+    await waitFor(() => expect(card.getByRole('combobox', { name: 'Model' })).toHaveDisplayValue('Sonnet 5.5 · $2 / $10'));
+    expect(card.getByRole('combobox', { name: 'Effort' })).toHaveValue('low');
     // Nothing of it is rendered: the comment and the link target are there to read.
     expect(card.getByText(/^Add tests for/u)).toHaveProperty('textContent', BRIEF);
     expect(card.queryByRole('link')).not.toBeInTheDocument();
@@ -394,7 +395,7 @@ describe('Plan delta card', () => {
     expect(auto).not.toBeChecked();
     await user.click(auto);
     await user.dblClick(card.getByRole('button', APPROVE));
-    expect(posts()).toEqual([answered({ kind: 'plan_delta', decision: 'approve', autoAccept: true })]);
+    expect(posts()).toEqual([approved({ autoAccept: true })]);
     await waitFor(() => expect(screen.queryByRole('region', { name: 'การ์ด' })).not.toBeInTheDocument());
   });
 
@@ -421,7 +422,7 @@ describe('Plan delta card', () => {
     ];
     const { tray } = await show([
       deltaCard({ warnings }),
-      deltaCard({ key: 'w2', planned: true, autoAccept: true, waitsFor: ['w1'], provider: 'ollama', effort: null, modelLabel: 'qwen3:4b' }, 'a2'),
+      deltaCard({ key: 'w2', planned: true, autoAccept: true, waitsFor: ['w1'], model: 'ollama:qwen3:4b', effort: null }, 'a2'),
       deltaCard({ key: 'w5', warnings: both }, 'a3'),
     ]);
     const [outside, planned, second] = tray.getAllByRole('article').map((a) => within(a));
@@ -433,6 +434,7 @@ describe('Plan delta card', () => {
     expect(planned!.getByText('w2 อยู่ในแผน ตั้งไว้ว่ารอคุณกดเริ่ม')).toBeInTheDocument();
     expect(planned!.getByText(/^ยังรอ report จาก w1 /u)).toBeInTheDocument();
     expect(planned!.queryByRole('switch')).not.toBeInTheDocument();
+    expect(planned!.queryByRole('combobox', { name: 'Effort' })).not.toBeInTheDocument();
     expect(planned!.getByRole('button', { name: 'เริ่ม w2' })).toBeInTheDocument();
     expect(planned!.getByRole('button', { name: 'ไม่เริ่ม' })).toBeInTheDocument();
   });
@@ -452,7 +454,73 @@ describe('Plan delta card', () => {
     await user.click(tray.getByRole('button', REFUSE));
     await user.click(tray.getByRole('button', APPROVE));
     await pass(0);
-    expect(posts()).toEqual([answered({ kind: 'plan_delta', decision: 'approve', autoAccept: false })]);
+    expect(posts()).toEqual([approved()]);
+  });
+
+  describe('its picker', () => {
+    const MODELS = {
+      'GET /models': {
+        ...modelsResponse(),
+        models: [
+          ...modelsResponse().models,
+          modelDto({ id: 'saga', model: 'claude-saga-1', label: 'Saga 1', efforts: ['low', 'high'], price: null }),
+          modelDto({ id: 'ollama:qwen3:8b', label: 'qwen3:8b', provider: 'ollama', source: 'ollama', efforts: [], price: null }),
+          modelDto({ id: 'fable', model: 'claude-fable-9', label: 'Fable 9', unavailable: 'fable_off' }),
+        ],
+      },
+    };
+    const open = async (request: Partial<PlanDeltaRequest>, extra: Parameters<typeof signedInApi>[0] = {}) => {
+      const view = await show([deltaCard(request)], { status: 'idle' }, { ...MODELS, ...extra });
+      const model = view.tray.getByRole('combobox', { name: 'Model' });
+      await waitFor(() => expect(within(model).getByRole('option', { name: /Saga 1/ })).toBeInTheDocument());
+      const effort = () => view.tray.queryByRole('combobox', { name: 'Effort' });
+      const press = () => view.user.click(view.tray.getByRole('button', { name: /^(อนุมัติและ)?เริ่ม w3$/ }));
+      return { ...view, model, effort, press };
+    };
+
+    it.each([false, true])('sends the version and the effort that it shows, not the stored ones; planned: %s', async (planned) => {
+      const { model, effort, user, press, posts } = await open({ planned, model: 'sonnet', effort: 'max' });
+      // The family stands for the version of today.
+      expect(model).toHaveDisplayValue('Sonnet 5.5 · $2 / $10');
+      await user.selectOptions(model, 'claude-saga-1');
+      // Saga has no max, so the nearest lower one is what starts.
+      expect(effort()).toHaveValue('high');
+      expect(within(effort()!).getAllByRole('option').map((o) => o.textContent)).toEqual(['low', 'high']);
+      await press();
+      expect(posts()).toEqual([approved({ model: 'claude-saga-1', effort: 'high' })]);
+    });
+
+    it('sends the version behind a family that nobody touched, and the effort comes back with a model that has it', async () => {
+      const { model, effort, user, press, posts } = await open({ model: 'sonnet', effort: 'max' });
+      await user.selectOptions(model, 'claude-saga-1');
+      expect(effort()).toHaveValue('high');
+      await user.selectOptions(model, 'sonnet');
+      expect(effort()).toHaveValue('max');
+      await press();
+      expect(posts()).toEqual([approved({ model: 'claude-sonnet-5-5', effort: 'max' })]);
+    });
+
+    it('on Ollama turns auto-accept off, and does not turn it on again on the way back', async () => {
+      const { tray, model, effort, user, press, posts } = await open({ planned: true, autoAccept: true });
+      expect(tray.getByRole('switch')).toBeChecked();
+      await user.selectOptions(model, 'ollama:qwen3:8b');
+      expect([tray.queryByRole('switch'), effort()]).toEqual([null, null]);
+      await user.selectOptions(model, 'claude-sonnet-5-5');
+      expect(tray.getByRole('switch')).not.toBeChecked();
+      await user.selectOptions(model, 'ollama:qwen3:8b');
+      await press();
+      expect(posts()).toEqual([approved({ model: 'ollama:qwen3:8b', effort: null })]);
+    });
+
+    it('keeps a model that is off, with the reason, and says what app answers', async () => {
+      const refusal = () => errorResponse(409, 'model_changed');
+      const { tray, model, press, posts } = await open({ model: 'fable' }, { 'POST /approvals/a1': refusal });
+      expect(model).toHaveValue('fable');
+      expect(model).toHaveAccessibleDescription('ใช้ไม่ได้: ปิดอยู่ เพราะอาจใช้ paid credit');
+      await press();
+      expect(posts()).toHaveLength(1);
+      expect(await tray.findByRole('alert')).toHaveTextContent('รายการ model เพิ่งเปลี่ยน ดู model และ effort บนการ์ดอีกครั้ง แล้วกดใหม่');
+    });
   });
 
   it('takes no Ctrl+Enter, and the focus goes to the card, never to one of its buttons', async () => {

@@ -14,7 +14,9 @@ describe('Settings page', () => {
     renderApp('/settings');
     expect(await screen.findByLabelText('Budget ต่อ task (USD)')).toHaveValue(3.5);
     expect(screen.getByLabelText('Effort')).toHaveValue('high');
-    expect(screen.getByLabelText('Model')).toHaveValue('claude-opus-5-5');
+    // The setting names the family, and the picker says so, with the version that it means today.
+    expect(screen.getByLabelText('Model')).toHaveValue('opus');
+    await waitFor(() => expect(screen.getByLabelText('Model')).toHaveDisplayValue('Opus 5.5 · ตามรุ่นใหม่สุด · $4 / $20'));
     expect(screen.getByText('ตั้งใน .env (HARNESS_PASSWORD)')).toBeInTheDocument();
     expect(screen.getByText('Writer ต่อ workspace')).toBeInTheDocument();
     expect(screen.getByText('config/mcp.json')).toBeInTheDocument();
@@ -34,6 +36,29 @@ describe('Settings page', () => {
     const put = calls.find((c) => c.method === 'PUT');
     expect(put?.body).toEqual({ 'budget.task_usd': 4, 'planner.skip_by_default': true });
     expect(await screen.findByText('บันทึกแล้ว')).toBeInTheDocument();
+  });
+
+  it("the Planner's default: a family or an exact version, Claude only, and only what I touched is saved", async () => {
+    const more = [
+      modelDto({ id: 'saga', model: 'claude-saga-1', label: 'Saga 1', efforts: ['medium', 'high', 'max'] }),
+      modelDto({ id: 'ollama:qwen3:8b', label: 'qwen3:8b', provider: 'ollama', source: 'ollama', efforts: [], price: null }),
+    ];
+    const calls = signedInApi({ 'PUT /settings': putSettings, 'GET /models': { ...modelsResponse(), models: [...modelsResponse().models, ...more] } });
+    const { user } = renderApp('/settings');
+    const model = await screen.findByLabelText('Model');
+    await waitFor(() => expect(within(model).getByRole('option', { name: 'Saga 1 · ตรึงรุ่นนี้ · $2 / $10' })).toHaveValue('claude-saga-1'));
+    expect(within(model).getByRole('option', { name: 'Saga 1 · ตามรุ่นใหม่สุด · $2 / $10' })).toHaveValue('saga');
+    expect(within(model).queryByRole('option', { name: /qwen3/ })).toBeNull();
+    const effort = () => screen.getByLabelText('Effort');
+    const efforts = () => within(effort()).getAllByRole('option').map((o) => o.textContent);
+    expect([efforts(), (effort() as HTMLSelectElement).value]).toEqual([['xhigh', 'high'], 'xhigh']);
+    expect(screen.getByRole('button', { name: 'บันทึก' })).toBeDisabled();
+
+    // Saga has no xhigh, and its max is not for the Planner. The stored effort stays.
+    await user.selectOptions(model, 'claude-saga-1');
+    expect([efforts(), (effort() as HTMLSelectElement).value]).toEqual([['high'], 'high']);
+    await user.click(screen.getByRole('button', { name: 'บันทึก' }));
+    await waitFor(() => expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ 'planner.model': 'claude-saga-1' }));
   });
 
   it('blocks saving a value out of range', async () => {

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
-import { HARNESS_EVENT, HARNESS_TOOLS, REPORT_SUMMARY_MAX_WORDS, SessionError, canRunAs, countWords, providerOf } from '@harness/shared';
+import { HARNESS_EVENT, HARNESS_TOOLS, REPORT_SUMMARY_MAX_WORDS, SessionError, canRunAs, countWords } from '@harness/shared';
 import type {
   AgentDefinition,
   ApprovalDecision,
@@ -44,7 +44,7 @@ export type NewWorker = {
   main: Row;
   key: string;
   agent: AgentDefinition;
-  overrides: { model: string; effort: Effort };
+  overrides: { model: string; effort: Effort | null };
   budgetUsd: number;
   autoAccept: boolean;
   brief: string;
@@ -60,7 +60,7 @@ export type OrchestratorDeps = {
   approvals: Pick<ApprovalsService, 'create' | 'expire' | 'pendingForSession' | 'pendingForTask' | 'resolve' | 'updateRequest'>;
   events: Pick<SessionEventsService, 'announce' | 'last' | 'lastText' | 'store' | 'unsent'>;
   mailbox: MailboxService;
-  models: Pick<ModelCatalog, 'effort' | 'label' | 'problem'>;
+  models: Pick<ModelCatalog, 'effort' | 'problem' | 'requirePick'>;
   settings: Pick<SettingsService, 'get'>;
   status: Pick<SessionStatusService, 'set' | 'refreshTask'>;
   usage: Pick<UsageService, 'taskTotal'>;
@@ -306,7 +306,6 @@ export class Orchestrator {
       if (error instanceof HttpError) return { kind: 'answer', answer: refused(`${key} cannot start. ${error.message}`) };
       throw error;
     }
-    const provider = providerOf(model);
     const budgetUsd = Math.min(planned.budget_usd, approved.budgetCapUsd);
     return {
       kind: 'card',
@@ -314,9 +313,7 @@ export class Orchestrator {
         key,
         agent,
         model,
-        modelLabel: this.#deps.models.label(model),
-        effort: this.#deps.models.effort(model, planned.effort),
-        provider,
+        effort: planned.effort,
         budgetUsd,
         brief: brief ?? planned.brief,
         planned: true,
@@ -342,7 +339,6 @@ export class Orchestrator {
     }
     if (brief === undefined) return refuse(`${key} is not in the approved plan, so it needs a brief: a worker starts with an empty context. Call spawn_worker again with key, brief and agent.`);
     const { model } = definition;
-    const provider = providerOf(model);
     const budgetUsd = definition.budget_usd;
     return {
       kind: 'card',
@@ -350,9 +346,7 @@ export class Orchestrator {
         key,
         agent,
         model,
-        modelLabel: this.#deps.models.label(model),
-        effort: definition.effort ? this.#deps.models.effort(model, definition.effort) : null,
-        provider,
+        effort: definition.effort ?? null,
         budgetUsd,
         brief,
         planned: false,
@@ -460,9 +454,10 @@ export class Orchestrator {
   }
 
   /**
-   * The user's answer. An approval starts what the card shows, with the switch as the user left it, and
-   * only the first answer counts: the card is closed in the transaction that stores the worker. Main hears
-   * of it in app's own voice (decision 8), which also wakes a main that was closed for being idle.
+   * The user's answer. An approval starts what the card showed, with the model, the effort and the switch as
+   * the user left them, and only the first answer counts: the card is closed in the transaction that stores the
+   * worker, so a worker that waits in the queue keeps the pick over a restart. Main hears of it in app's own
+   * voice (decision 8), which also wakes a main that was closed for being idle.
    */
   async decideCard(card: DeltaCard, decision: DeltaDecision): Promise<void> {
     const { approvals, db, mailbox } = this.#deps;
@@ -480,12 +475,16 @@ export class Orchestrator {
       });
     } else {
       const { request } = card;
+      const { model, effort } = decision;
+      const definition = this.#deps.agents.forSession(agent, 'worker', { model });
+      this.#deps.models.requirePick(model, { own: definition.model });
+      // The list may have changed since the card showed it, and then another effort than that would start.
+      if (this.#deps.models.effort(model, effort ?? 'medium') !== effort) throw new HttpError(409, 'model_changed', 'The list of models has changed. Look at the model and the effort on the card again.');
       await this.#deps.startWorker({
         main,
         key,
-        agent: this.#deps.agents.forSession(agent, 'worker', { model: request.model }),
-        // A plan always names an effort; sessions on Ollama ignore it.
-        overrides: { model: request.model, effort: request.effort ?? 'medium' },
+        agent: definition,
+        overrides: { model, effort },
         budgetUsd: request.budgetUsd,
         autoAccept: decision.autoAccept,
         brief: request.brief,

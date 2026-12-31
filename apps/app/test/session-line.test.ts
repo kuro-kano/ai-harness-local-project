@@ -77,7 +77,10 @@ async function reports(id: string, status: 'done' | 'partial' | 'blocked') {
 }
 const row = (id: string) => h.ctx.db.select().from(sessions).where(eq(sessions.id, id)).get()!;
 const cardOf = (taskId: string, key: string) => h.ctx.approvals.pendingForTask(taskId).find((c): c is Extract<PendingApproval, { kind: 'plan_delta' }> => c.kind === 'plan_delta' && c.request.key === key)!;
-const decide = (taskId: string, key: string, decision: 'approve' | 'refuse') => post(`/approvals/${cardOf(taskId, key).id}`, { kind: 'plan_delta', decision, ...(decision === 'approve' && { autoAccept: false }) });
+function decide(taskId: string, key: string, decision: 'approve' | 'refuse') {
+  const { id, request } = cardOf(taskId, key);
+  return post(`/approvals/${id}`, { kind: 'plan_delta', decision, ...(decision === 'approve' && { model: h.ctx.catalog.resolve(request.model), effort: request.effort, autoAccept: false }) });
+}
 
 /** What the browser gets. */
 async function nodes(taskId: string): Promise<SessionNode[]> {

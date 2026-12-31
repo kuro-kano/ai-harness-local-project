@@ -118,8 +118,8 @@ type NewSession = {
   /** The workspace's name. */
   workspace: string;
   agent: AgentDefinition;
-  /** The plan's model and effort; omitted on the skip path, which runs the agent as it is. */
-  overrides?: { model: string; effort: Effort };
+  /** The model and effort of this session, from the plan, New task or a card. AGENT.md has the agent's own. No effort: none is sent. */
+  overrides: { model: string; effort: Effort | null };
   budgetUsd: number;
   /** The toggle of its row in the Plan card. Ignored on Ollama. */
   autoAccept: boolean;
@@ -164,7 +164,7 @@ export type SessionManagerDeps = {
   db: Db;
   log: Logger;
   settings: Pick<SettingsService, 'get'>;
-  models: Pick<ModelCatalog, 'effort' | 'forStart' | 'isOff' | 'label' | 'problem'>;
+  models: Pick<ModelCatalog, 'effort' | 'forStart' | 'isOff' | 'label' | 'problem' | 'requirePick'>;
   mcp: Pick<McpService, 'pick'>;
   agents: Pick<AgentsService, 'forSession' | 'ready'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
@@ -262,12 +262,15 @@ export class SessionManager implements SessionTraffic {
 
   /** The skip-Planner path: an approved single-mode plan, and its main session started at once. */
   async createTask(request: CreateTaskRequest): Promise<CreateTaskResponse> {
-    const { db, settings, agents } = this.#deps;
+    const { db, settings, agents, models } = this.#deps;
     // A task with the Planner is the PlannerService's.
     if (request.skipPlanner !== true || request.agent === undefined) throw new Error('createTask: only the skip-Planner path starts here');
     const workspace = db.select().from(workspaces).where(eq(workspaces.id, request.workspaceId)).get();
     if (!workspace) throw new HttpError(404, 'workspace_not_found', 'No such workspace.');
-    const agent = agents.forSession(request.agent, 'main');
+    const agent = agents.forSession(request.agent, 'main', { model: request.model });
+    // Picked for this task alone: AGENT.md stays as it is. A plan always names an effort, also for a model without one.
+    const picked = { model: request.model ?? agent.model, effort: request.effort ?? agent.effort ?? ('medium' as const) };
+    models.requirePick(picked.model, { own: agent.model });
 
     const taskId = newId();
     const budgetCapUsd = request.budgetUsd ?? settings.get('budget.task_usd');
@@ -277,8 +280,7 @@ export class SessionManager implements SessionTraffic {
       title: clipText(title, PLAN_TITLE_MAX),
       summary_th: '',
       mode: 'single',
-      // A plan always names an effort; sessions on Ollama ignore it.
-      main: { agent: agent.name, model: agent.model, effort: agent.effort ?? 'medium', budget_usd: budgetUsd, prompt: request.request },
+      main: { agent: agent.name, ...picked, budget_usd: budgetUsd, prompt: request.request },
       workers: [],
       questions: [],
       assumptions: [],
@@ -288,8 +290,8 @@ export class SessionManager implements SessionTraffic {
       plan,
       workspace: workspace.name,
       agent,
+      overrides: picked,
       budgetUsd,
-      // The agent as it is: no model or effort of a plan.
       message: { text: request.request, origin: 'user' },
       write: () => {
         db.insert(tasks)
@@ -320,7 +322,7 @@ export class SessionManager implements SessionTraffic {
     plan: { title: string; workers: readonly PlanWorker[] };
     workspace: string;
     agent: AgentDefinition;
-    overrides?: { model: string; effort: Effort };
+    overrides: { model: string; effort: Effort };
     budgetUsd: number;
     autoAccept?: boolean;
     /** Its first message, which begins the first round (DESIGN.md "ผลของงาน"). */
@@ -376,10 +378,9 @@ export class SessionManager implements SessionTraffic {
     const { workspacesDir } = this.#requireRunner();
     const sessionId = newId();
     // From here on the full ID: a resume or a newer SDK does not change the model of a session.
-    const model = await models.forStart(start.overrides?.model ?? start.agent.model);
+    const model = await models.forStart(start.overrides.model);
     const provider = providerOf(model);
-    const wanted = start.overrides?.effort ?? start.agent.effort;
-    const effort = wanted ? models.effort(model, wanted) : null;
+    const effort = start.overrides.effort && models.effort(model, start.overrides.effort);
     this.#requireAuth(provider);
     const { claudeMd } = await this.#deps.workspaces.scan(start.workspace);
     const snapshot = buildSnapshot({

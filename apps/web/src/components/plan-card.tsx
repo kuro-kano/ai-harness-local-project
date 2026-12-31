@@ -2,20 +2,22 @@ import { ChevronDown } from 'lucide-react';
 import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
-import { Effort, OLLAMA_PREFIX, PLAN_TITLE_MAX, assumedOption, clipText, diffPlans, validatePlan } from '@harness/shared';
+import { PLAN_TITLE_MAX, assumedOption, clipText, diffPlans, providerOf, validatePlan } from '@harness/shared';
 import type { LastDraft, Plan, PlanMain, PlanVersionDto, PlanWorker, TaskDetail } from '@harness/shared';
 import { plannerErrorText } from '@/lib/error-text.ts';
 import { estimateTokens, formatReset, formatTime, formatUsd, parseUsd, usdInputText } from '@/lib/format.ts';
+import { NO_EFFORT, effortChoice } from '@/lib/models.ts';
 import { answerOf, usePlanEditsState } from '@/lib/plan-edits.ts';
 import type { AnswerDraft, PlanEdits } from '@/lib/plan-edits.ts';
 import { RUN_TEXT, afterText } from '@/lib/plan-history.ts';
-import { useAnswerPlanner, useApprovePlan, useModelLabel, useTaskAction } from '@/lib/queries.ts';
+import { useAnswerPlanner, useApprovePlan, useModels, useTaskAction } from '@/lib/queries.ts';
 import { cn } from '@/lib/utils.ts';
 import { AutoAcceptSwitch } from './auto-accept-switch.tsx';
 import { Card, CardButtons, CardHint, CardText, ErrorText } from './cards/card.tsx';
 import { Question } from './cards/question-card.tsx';
 import { focusPlannerComposer } from './composer.tsx';
 import { Lamp } from './lamp.tsx';
+import { EffortSelect, ModelSelect } from './model-picker.tsx';
 import { Button } from './ui/button.tsx';
 import { Input } from './ui/input.tsx';
 import { NativeSelect } from './ui/native-select.tsx';
@@ -75,7 +77,7 @@ export function PlanCard({
       {lastDraft && lastDraft.outcome !== 'plan' ? <RevisionNote taskId={detail.task.id} lastDraft={lastDraft} version={version.version} /> : null}
       <TitleField edits={edits} title={draft.title} disabled={busy} />
       {draft.summary_th ? <CardText>{draft.summary_th}</CardText> : null}
-      <SessionsTable plan={draft} autoAccept={autoAccept} savingAutoAccept={savingAutoAccept} modelIds={detail.planValidation.modelIds} disabled={busy} edits={edits} />
+      <SessionsTable plan={draft} autoAccept={autoAccept} savingAutoAccept={savingAutoAccept} disabled={busy} edits={edits} />
       <TextSection
         label="prompt ของ main"
         text={draft.main.prompt}
@@ -220,20 +222,18 @@ function SessionsTable({
   plan,
   autoAccept,
   savingAutoAccept,
-  modelIds,
   disabled,
   edits,
 }: {
   plan: Plan;
   autoAccept: readonly string[];
   savingAutoAccept: readonly string[];
-  modelIds: string[];
   disabled: boolean;
   edits: PlanEdits;
 }) {
   const row = (key: string) => ({
     name: key,
-    modelIds,
+    planned: key === 'main' ? edits.plan.main : edits.plan.workers.find((w) => w.key === key),
     disabled,
     autoAccept: autoAccept.includes(key),
     autoAcceptWaiting: savingAutoAccept.includes(key),
@@ -283,7 +283,7 @@ function SessionsTable({
 function SessionRow({
   name,
   session,
-  modelIds,
+  planned,
   disabled,
   autoAccept,
   autoAcceptWaiting,
@@ -293,7 +293,8 @@ function SessionRow({
 }: {
   name: string;
   session: Pick<PlanMain, 'agent' | 'model' | 'effort' | 'budget_usd'>;
-  modelIds: string[];
+  /** The Planner's own row, so that going back to its model is no edit. */
+  planned: Pick<PlanMain, 'model'> | undefined;
   disabled: boolean;
   autoAccept: boolean;
   autoAcceptWaiting: boolean;
@@ -302,17 +303,8 @@ function SessionRow({
   /** The เริ่ม cell. */
   children: ReactNode;
 }) {
-  const modelLabel = useModelLabel();
-  // A family and the full ID behind it are one model: one line, and the one that the plan names wins. A model
-  // that the plan names and the list does not know stays, so the select shows it; the checks say why it cannot run.
-  const same = (id: string) => modelLabel(id) === modelLabel(session.model);
-  const others = modelIds.filter((id, i) => !same(id) && modelIds.findIndex((other) => modelLabel(other) === modelLabel(id)) === i);
-  const at = modelIds.findIndex(same);
-  const before = modelIds.slice(0, Math.max(at, 0)).filter((id) => others.includes(id));
-  const models = at === -1 ? [...others, session.model] : [...before, session.model, ...others.slice(before.length)];
-  // Ollama has no effort (DESIGN.md "AGENT.md") and always asks: both cells are empty. The plan keeps its effort.
-  const local = session.model.startsWith(OLLAMA_PREFIX);
-  const notOnOllama = <span className="sr-only">ไม่ใช้กับ Ollama</span>;
+  // The plan keeps its effort, also when the model has none or supports a lower one.
+  const levels = effortChoice(useModels().data, session.model, session.effort);
   return (
     <tr className="border-t border-hair">
       <th scope="row" className="py-1.5 pr-3 text-left font-semibold">
@@ -320,45 +312,23 @@ function SessionRow({
       </th>
       <td className="py-1.5 pr-3">{session.agent}</td>
       <td className="py-1.5 pr-3">
-        <NativeSelect
-          aria-label={`Model ของ ${name}`}
-          value={session.model}
-          disabled={disabled}
-          onChange={(e) => onChange({ model: e.target.value })}
-          className={CELL_SELECT}
-        >
-          {models.map((id) => (
-            <option key={id} value={id}>
-              {modelIds.includes(id) ? modelLabel(id) : `${modelLabel(id)} (ไม่มีในรายการ model)`}
-            </option>
-          ))}
-        </NativeSelect>
+        <div className="w-56">
+          <ModelSelect aria-label={`Model ของ ${name}`} value={session.model} original={planned?.model} disabled={disabled} onChange={(model) => onChange({ model })} />
+        </div>
       </td>
       <td className="py-1.5 pr-3">
-        {local ? (
-          notOnOllama
+        {levels.options.length > 0 ? (
+          <EffortSelect aria-label={`Effort ของ ${name}`} choice={levels} disabled={disabled} onChange={(effort) => onChange({ effort })} className={CELL_SELECT} />
         ) : (
-          <NativeSelect
-            aria-label={`Effort ของ ${name}`}
-            value={session.effort}
-            disabled={disabled}
-            onChange={(e) => onChange({ effort: Effort.options.find((o) => o === e.target.value) ?? session.effort })}
-            className={CELL_SELECT}
-          >
-            {Effort.options.map((effort) => (
-              <option key={effort} value={effort}>
-                {effort}
-              </option>
-            ))}
-          </NativeSelect>
+          <span className="sr-only">{NO_EFFORT}</span>
         )}
       </td>
       <td className="py-1.5 pr-3">
         <BudgetInput label={`Budget ของ ${name}`} value={session.budget_usd} disabled={disabled} onChange={(budget_usd) => onChange({ budget_usd })} />
       </td>
       <td className="py-1.5 pr-3">
-        {local ? (
-          notOnOllama
+        {providerOf(session.model) === 'ollama' ? (
+          <span className="sr-only">ไม่ใช้กับ Ollama</span>
         ) : (
           <AutoAcceptSwitch
             aria-label={`อนุมัติอัตโนมัติของ ${name}`}

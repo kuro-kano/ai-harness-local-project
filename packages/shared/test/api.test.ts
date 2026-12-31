@@ -30,7 +30,17 @@ describe('CreateTaskRequest', () => {
     expect(CreateTaskRequest.safeParse({ ...body, skipPlanner: false, agent: 'coder' }).success).toBe(false);
   });
 
-  it.each([{ request: '   ' }, { skipPlanner: true, agent: '../coder' }, { budgetUsd: 0 }, { plannerEffort: 'max' }, { model: 'claude-opus-5-5' }])('rejects %j', (patch) => {
+  it("takes the Planner's model without skipPlanner, and the model and effort of the agent only with it", () => {
+    const planned = { plannerModel: 'claude-opus-5-5', plannerEffort: 'high' };
+    const skipped = { skipPlanner: true, agent: 'coder', model: 'claude-opus-5-5', effort: 'max' };
+    expect(CreateTaskRequest.parse({ ...body, ...planned })).toMatchObject(planned);
+    expect(CreateTaskRequest.parse({ ...body, ...skipped })).toMatchObject(skipped);
+    const refused = (patch: object) => CreateTaskRequest.safeParse({ ...body, ...patch }).error?.issues.map((i) => i.path.join());
+    expect(refused({ model: 'claude-opus-5-5', effort: 'low' })).toEqual(['model', 'effort']);
+    expect(refused({ ...skipped, plannerModel: 'claude-opus-5-5' })).toEqual(['plannerModel']);
+  });
+
+  it.each([{ request: '   ' }, { skipPlanner: true, agent: '../coder' }, { budgetUsd: 0 }, { plannerEffort: 'max' }, { plannerModel: '' }, { plannerModel: 'x'.repeat(201) }])('rejects %j', (patch) => {
     expect(CreateTaskRequest.safeParse({ ...body, ...patch }).success).toBe(false);
   });
 });
@@ -95,6 +105,9 @@ describe('approvals', () => {
       { kind: 'question', answers: { 'Which database?': ['SQLite'], 'Which checks?': ['lint', 'test'] } },
       { kind: 'budget', decision: 'add', amountUsd: 1 },
       { kind: 'budget', decision: 'stop' },
+      { kind: 'plan_delta', decision: 'approve', model: 'claude-opus-5-5', effort: 'high', autoAccept: true },
+      { kind: 'plan_delta', decision: 'approve', model: 'ollama:qwen3:8b', effort: null, autoAccept: false },
+      { kind: 'plan_delta', decision: 'refuse' },
     ]) {
       expect(ApprovalDecision.parse(decision)).toEqual(decision);
     }
@@ -106,6 +119,11 @@ describe('approvals', () => {
     { kind: 'budget', decision: 'add' },
     { kind: 'budget', decision: 'add', amountUsd: -1 },
     { kind: 'budget', decision: 'stop', amountUsd: 1 },
+    // What starts is what the card shows, so the answer has to say it.
+    { kind: 'plan_delta', decision: 'approve', autoAccept: false },
+    { kind: 'plan_delta', decision: 'approve', model: 'claude-opus-5-5', autoAccept: false },
+    { kind: 'plan_delta', decision: 'approve', model: '', effort: 'high', autoAccept: false },
+    { kind: 'plan_delta', decision: 'refuse', model: 'claude-opus-5-5' },
   ])('rejects %j', (decision) => {
     expect(ApprovalDecision.safeParse(decision).success).toBe(false);
   });

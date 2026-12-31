@@ -36,9 +36,8 @@ export function connectEvents(qc: QueryClient, onStatus?: (connected: boolean) =
         break;
       case 'models.updated':
         void qc.invalidateQueries({ queryKey: queryKeys.models });
-        // The warnings of agents and plans go by the list, and so does the select in Settings.
+        // The warnings of agents and plans go by the list.
         void qc.invalidateQueries({ queryKey: queryKeys.agents });
-        void qc.invalidateQueries({ queryKey: queryKeys.settings });
         void qc.invalidateQueries({ queryKey: queryKeys.allTasks });
         break;
       case 'usage.updated':

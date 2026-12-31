@@ -4,6 +4,7 @@ import 'monaco-editor/languages/definitions/markdown/register';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import { useEffect, useRef } from 'react';
 import type { AgentIssue } from '@harness/shared';
+import { changedSpan } from '@/lib/agent-text.ts';
 
 /**
  * Monaco for AGENT.md. Bundled with its worker, nothing comes from a CDN, and only the Markdown
@@ -85,9 +86,17 @@ export default function AgentEditor({ value, label, issues, onChange, onSave }: 
     };
   }, []);
 
-  // Text from outside: another version was loaded, or the draft was thrown away.
+  // Text from outside: the picker wrote a line, another version was loaded, or the draft was thrown away. As one
+  // edit of what differs, so that the cursor and the undo steps stay.
   useEffect(() => {
-    if (editor.current && editor.current.getValue() !== value) editor.current.setValue(value);
+    const model = editor.current?.getModel();
+    if (!model || model.getValue() === value) return;
+    const { from, to, text } = changedSpan(model.getValue(), value);
+    editor.current!.pushUndoStop();
+    editor.current!.executeEdits('page', [{ range: monaco.Range.fromPositions(model.getPositionAt(from), model.getPositionAt(to)), text }]);
+    editor.current!.pushUndoStop();
+    // Other line ends, for example.
+    if (model.getValue() !== value) model.setValue(value);
   }, [value]);
 
   useEffect(() => {

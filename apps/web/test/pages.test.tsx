@@ -1,11 +1,11 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentDetail, AgentDto, AgentIssue } from '@harness/shared';
+import type { AgentDetail, AgentDto, ModelDto, ValidateAgentResponse } from '@harness/shared';
 import type { AgentEditorProps } from '@/components/agent-editor.tsx';
 import { fileTree } from '@/lib/file-tree.ts';
 import { useUi } from '@/stores/ui.ts';
 import { taskDetail } from './events.ts';
-import { errorResponse, renderApp, settingsResponse, signedInApi } from './utils.tsx';
+import { errorResponse, modelDto, modelsResponse, renderApp, settingsResponse, signedInApi } from './utils.tsx';
 
 // Monaco needs a real browser. The page's own logic is what is tested here.
 vi.mock('@/components/agent-editor.tsx', () => ({
@@ -26,6 +26,12 @@ const agent = (name: string, overrides: Partial<AgentDto> = {}, role: 'main' | '
   },
   ...overrides,
 });
+/** The list of models with more in it than the three families. */
+const withModels = (...more: Partial<ModelDto>[]) => ({ 'GET /models': { ...modelsResponse(), models: [...modelsResponse().models, ...more.map(modelDto)] } });
+const SAGA = { id: 'saga', model: 'claude-saga-1', label: 'Saga 1', efforts: ['low', 'high'] } satisfies Partial<ModelDto>;
+const FABLE = { id: 'fable', model: 'claude-fable-9', label: 'Fable 9', unavailable: 'fable_off' } satisfies Partial<ModelDto>;
+const QWEN = { id: 'ollama:qwen3:8b', label: 'qwen3:8b', provider: 'ollama', source: 'ollama', efforts: [], price: null } satisfies Partial<ModelDto>;
+const texts = (select: HTMLElement) => within(select).getAllByRole('option').map((o) => o.textContent);
 const workspaces = { workspaces: ['demo', 'site'].map((name, i) => ({ id: `w${i + 1}`, name, summary: null, updatedAt: 0 })) };
 
 describe('New task', () => {
@@ -53,7 +59,10 @@ describe('New task', () => {
     expect(within(effort).getByRole('button', { name: 'high' })).toHaveAttribute('aria-pressed', 'true');
     expect(effort).toHaveAccessibleDescription('เร็วและถูกกว่า เหมาะกับงานตรงไปตรงมา');
     expect(screen.getByRole('textbox', { name: /Budget/ })).toHaveValue('3.00');
-    expect(await screen.findByText(/Planner ใช้ Opus 5.5/)).toBeInTheDocument();
+    const model = screen.getByRole('combobox', { name: 'Planner model' });
+    // The family of Settings, as the version that it means today.
+    await waitFor(() => expect(texts(model)).toEqual(['Opus 5.5 · $4 / $20', 'Sonnet 5.5 · $2 / $10', 'Haiku 5.5 · $0.1 / $0.5']));
+    expect(model).toHaveValue('opus');
     expect(screen.getByRole('button', { name: /ร่างแผน/ })).toBeDisabled();
 
     await user.click(within(effort).getByRole('button', { name: 'xhigh' }));
@@ -62,7 +71,51 @@ describe('New task', () => {
     await user.type(request, 'create hello.txt');
     await user.keyboard('{Control>}{Enter}{/Control}');
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/t1'));
-    expect(posts()).toEqual([{ method: 'POST', path: '/tasks', body: { request: 'create hello.txt', workspaceId: 'w2', budgetUsd: 3, plannerEffort: 'xhigh' } }]);
+    expect(posts()).toEqual([{ method: 'POST', path: '/tasks', body: { request: 'create hello.txt', workspaceId: 'w2', budgetUsd: 3, plannerModel: 'claude-opus-5-5', plannerEffort: 'xhigh' } }]);
+  });
+
+  it("the Planner's model: Claude alone, and of xhigh and high only what it has; the stored effort stays", async () => {
+    const { user, posts } = start({ 'GET /settings': settingsResponse({ 'planner.effort': 'xhigh' }), ...withModels(SAGA, { ...SAGA, id: 'tale', model: 'claude-tale-1', label: 'Tale 1', efforts: [] }, QWEN) });
+    const model = await screen.findByRole('combobox', { name: 'Planner model' });
+    await waitFor(() => expect(texts(model)).toContain('Saga 1 · $2 / $10'));
+    expect(texts(model).join()).not.toContain('qwen3');
+    const effort = screen.getByRole('group', { name: 'Planner effort' });
+    const pressed = () => within(effort).queryAllByRole('button').map((b) => [b.textContent, b.getAttribute('aria-pressed')]);
+    expect(pressed()).toEqual([['xhigh', 'true'], ['high', 'false']]);
+    await user.selectOptions(model, 'claude-tale-1');
+    expect(pressed()).toEqual([]);
+    expect(effort).toHaveTextContent('model นี้ไม่มีระดับ effort');
+    await user.selectOptions(model, 'opus');
+    expect(pressed()).toEqual([['xhigh', 'true'], ['high', 'false']]);
+    await user.selectOptions(model, 'claude-saga-1');
+    expect(pressed()).toEqual([['high', 'true']]);
+    await user.type(screen.getByRole('textbox', { name: 'อยากให้ทำอะไร' }), 'x{Control>}{Enter}{/Control}');
+    await waitFor(() => expect(posts()[0]?.body).toMatchObject({ plannerModel: 'claude-saga-1', plannerEffort: 'high' }));
+  });
+
+  it.each([
+    ['is off', 'fable', 'Fable 9 · $2 / $10', 'ปิดอยู่ เพราะอาจใช้ paid credit'],
+    ['is gone from the list', 'claude-opus-4-9', 'claude-opus-4-9', 'ไม่มีในรายการ model'],
+  ])('a stored model that %s stays chosen with the reason, and nothing starts until another one is picked', async (_, stored, text, reason) => {
+    const { user, posts } = start({
+      ...withModels(FABLE),
+      'GET /settings': settingsResponse({ 'planner.model': stored }),
+      'GET /agents': { agents: [agent('assistant', { state: 'warning', frontmatter: { ...agent('assistant').frontmatter!, model: stored } })] },
+    });
+    await user.type(await screen.findByRole('textbox', { name: 'อยากให้ทำอะไร' }), 'x');
+    for (const [name, button] of [['Planner model', /ร่างแผน/], ['Model', /เริ่มงาน/]] as const) {
+      const model = screen.getByRole('combobox', { name });
+      await waitFor(() => expect(model).toHaveDisplayValue(text));
+      expect(model).toHaveValue(stored);
+      expect(model).toHaveAccessibleDescription(`ราคา USD ต่อ 1M tokens (input / output) ใช้ไม่ได้: ${reason}`);
+      expect(screen.getByRole('button', { name: button })).toBeDisabled();
+      expect(screen.getByText(/ไม่ได้จนกว่าจะเลือก model อื่น/)).toBeInTheDocument();
+      await user.keyboard('{Control>}{Enter}{/Control}');
+      await user.selectOptions(model, 'claude-sonnet-5-5');
+      expect(screen.getByRole('button', { name: button })).toBeEnabled();
+      if (name === 'Planner model') await user.click(screen.getByRole('switch', { name: 'ข้าม Planner' }));
+    }
+    expect(posts()).toEqual([]);
   });
 
   it('lists the agents the Planner can choose from: every one that is ready, workers too', async () => {
@@ -83,8 +136,10 @@ describe('New task', () => {
     expect(list.getByText(/อีก 2 agent มีคำเตือน/)).toBeInTheDocument();
   });
 
-  it('skip Planner: the agent instead of the effort, and the task starts at once', async () => {
-    const { user, router, posts } = start();
+  it('skip Planner: the agent with its own model and effort, and the task starts at once', async () => {
+    // Its AGENT.md names the family. What starts is the version that the page shows.
+    const coder = agent('coder', { frontmatter: { ...agent('coder').frontmatter!, model: 'sonnet' } });
+    const { user, router, posts } = start({ 'GET /agents': { agents: [coder, ...agents.agents.slice(1)] } });
     const request = await screen.findByRole('textbox', { name: 'อยากให้ทำอะไร' });
     await user.click(screen.getByText('ข้าม Planner'));
     expect(screen.getByRole('switch', { name: 'ข้าม Planner' })).toBeChecked();
@@ -98,7 +153,30 @@ describe('New task', () => {
     await user.type(request, 'create hello.txt');
     await user.click(screen.getByRole('button', { name: /เริ่มงาน/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/t1'));
-    expect(posts()).toEqual([{ method: 'POST', path: '/tasks', body: { request: 'create hello.txt', workspaceId: 'w1', skipPlanner: true, agent: 'coder', budgetUsd: 3 } }]);
+    expect(posts()).toEqual([{ method: 'POST', path: '/tasks', body: { request: 'create hello.txt', workspaceId: 'w1', skipPlanner: true, agent: 'coder', model: 'claude-sonnet-5-5', effort: 'high', budgetUsd: 3 } }]);
+  });
+
+  it('skip Planner: another model and effort for this task; another agent brings its own back', async () => {
+    const local = agent('local', { frontmatter: { ...agent('local').frontmatter!, model: 'ollama:qwen3:8b', effort: undefined } });
+    const { user, posts } = start({ ...withModels(SAGA, QWEN), 'GET /settings': settingsResponse({ 'planner.skip_by_default': true }), 'GET /agents': { agents: [agent('assistant'), agent('coder'), local] } });
+    const model = await screen.findByRole('combobox', { name: 'Model' });
+    const effort = () => screen.queryByRole<HTMLSelectElement>('combobox', { name: 'Effort' });
+    await waitFor(() => expect(texts(model)).toContain('qwen3:8b · ฟรี'));
+    expect([model, effort()].map((s) => (s as HTMLSelectElement).value)).toEqual(['claude-sonnet-5-5', 'high']);
+    expect(screen.getByText(/ใช้กับงานนี้เท่านั้น AGENT\.md ไม่เปลี่ยน/)).toBeInTheDocument();
+    await user.selectOptions(effort()!, 'max');
+    await user.selectOptions(model, 'claude-saga-1');
+    expect(effort()).toHaveValue('high');
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Agent' }), 'coder');
+    expect([model, effort()].map((s) => (s as HTMLSelectElement).value)).toEqual(['claude-sonnet-5-5', 'high']);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Agent' }), 'local');
+    expect(model).toHaveValue('ollama:qwen3:8b');
+    expect(effort()).toBeNull();
+    const request = screen.getByRole('textbox', { name: 'อยากให้ทำอะไร' });
+    await user.type(request, 'x{Control>}{Enter}{/Control}');
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]!.body).toEqual({ request: 'x', workspaceId: 'w1', budgetUsd: 5, skipPlanner: true, agent: 'local', model: 'ollama:qwen3:8b' });
   });
 
   it('takes the switch from Settings, and Ctrl+Enter works from it', async () => {
@@ -112,7 +190,7 @@ describe('New task', () => {
     expect(skip).toHaveFocus();
     await user.keyboard('{Control>}{Enter}{/Control}');
     await waitFor(() => expect(posts()).toHaveLength(1));
-    expect(posts()[0]!.body).toEqual({ request: 'x', workspaceId: 'w1', budgetUsd: 5, plannerEffort: 'xhigh' });
+    expect(posts()[0]!.body).toEqual({ request: 'x', workspaceId: 'w1', budgetUsd: 5, plannerModel: 'claude-opus-5-5', plannerEffort: 'xhigh' });
   });
 
   it('refuses a budget that is not an amount, and takes the workspace from the link', async () => {
@@ -149,19 +227,20 @@ describe('New task', () => {
 
 describe('Agents', () => {
   const files: Record<string, string> = {};
-  /** Like app: "bad" is an error on line 3, "hm" a warning. */
-  const check = (content: string): { state: AgentDto['state']; issues: AgentIssue[] } => {
-    if (content.includes('bad')) return { state: 'error', issues: [{ severity: 'error', message: 'role is wrong', line: 3 }] };
-    if (content.includes('hm')) return { state: 'warning', issues: [{ severity: 'warning', message: 'no such model', line: null }] };
-    return { state: 'valid', issues: [] };
+  /** Like app: "bad" is an error on line 3, "hm" a warning, and a "[" without its "]" does not parse. */
+  const check = (content: string): ValidateAgentResponse => {
+    if (/\[[^\]\n]*\n/.test(content)) return { state: 'error', issues: [{ severity: 'error', message: 'YAML is broken', line: 2 }], readable: false };
+    if (content.includes('bad')) return { state: 'error', issues: [{ severity: 'error', message: 'role is wrong', line: 3 }], readable: true };
+    if (content.includes('hm')) return { state: 'warning', issues: [{ severity: 'warning', message: 'no such model', line: null }], readable: true };
+    return { state: 'valid', issues: [], readable: true };
   };
   const detail = (name: string): AgentDetail | Response => {
     const content = files[name];
     return content === undefined ? errorResponse(404, 'agent_not_found') : { ...agent(name, check(content)), content };
   };
-  const start = (path: string) => {
+  const start = (path: string, extra: Parameters<typeof signedInApi>[0] = {}, more: Record<string, string> = {}) => {
     for (const name of Object.keys(files)) delete files[name];
-    Object.assign(files, { coder: 'coder text', reviewer: 'reviewer text bad' });
+    Object.assign(files, { coder: 'coder text', reviewer: 'reviewer text bad', ...more });
     const names = ['coder', 'reviewer', 'fresh'];
     const calls = signedInApi({
       'GET /agents': () => ({ agents: Object.keys(files).map((n) => agent(n, check(files[n]!))) }),
@@ -176,6 +255,7 @@ describe('Agents', () => {
           },
         ]),
       ),
+      ...extra,
     });
     return { ...renderApp(path), saves: () => calls.filter((c) => c.method === 'PUT') };
   };
@@ -253,6 +333,107 @@ describe('Agents', () => {
     await user.click(saveButton());
     await waitFor(() => expect(saves()).toHaveLength(1));
     expect(await screen.findByRole('link', { name: /fresh/ })).toHaveTextContent('ใช้ได้');
+  });
+
+  describe('the picker', () => {
+    const TEXT = '---\nname: coder\nmodel: sonnet                # mine\neffort: max                  # low | max\n# a comment\n---\nDo it.\n';
+    const open = async (text: string, ...more: Partial<ModelDto>[]) => {
+      const view = start('/agents/coder', withModels(...more), { coder: text });
+      const box = await editor('coder');
+      const model = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Model' });
+      const effort = () => screen.queryByRole<HTMLSelectElement>('combobox', { name: 'Effort' });
+      const shown = () => [model().selectedOptions[0]?.textContent, effort()?.value ?? null];
+      await waitFor(() => expect(saveButton()).toBeDisabled());
+      return { ...view, box, model, effort, shown };
+    };
+
+    it('offers a family that follows the newest version and the exact version, and says which one is set', async () => {
+      const { model, shown, box, user, saves } = await open(TEXT, SAGA, FABLE, QWEN);
+      await waitFor(() => expect(shown()).toEqual(['Sonnet 5.5 · ตามรุ่นใหม่สุด · $2 / $10', 'max']));
+      expect(texts(model())).toEqual([
+        'Opus 5.5 · ตามรุ่นใหม่สุด · $4 / $20', 'Sonnet 5.5 · ตามรุ่นใหม่สุด · $2 / $10', 'Haiku 5.5 · ตามรุ่นใหม่สุด · $0.1 / $0.5', 'Saga 1 · ตามรุ่นใหม่สุด · $2 / $10', 'Fable 9 · ตามรุ่นใหม่สุด · $2 / $10 · ปิดอยู่ เพราะอาจใช้ paid credit',
+        'Opus 5.5 · ตรึงรุ่นนี้ · $4 / $20', 'Sonnet 5.5 · ตรึงรุ่นนี้ · $2 / $10', 'Haiku 5.5 · ตรึงรุ่นนี้ · $0.1 / $0.5', 'Saga 1 · ตรึงรุ่นนี้ · $2 / $10', 'Fable 9 · ตรึงรุ่นนี้ · $2 / $10 · ปิดอยู่ เพราะอาจใช้ paid credit',
+        'qwen3:8b · ฟรี',
+      ]);
+      expect(within(model()).getAllByRole('option', { name: /Fable 9/ }).every((o) => (o as HTMLOptionElement).disabled)).toBe(true);
+      await user.selectOptions(model(), 'claude-sonnet-5-5');
+      expect(shown()).toEqual(['Sonnet 5.5 · ตรึงรุ่นนี้ · $2 / $10', 'max']);
+      // Only the value changed, and nothing is saved before บันทึก.
+      expect(box).toHaveValue(TEXT.replace('sonnet                #', 'claude-sonnet-5-5     #'));
+      expect(saves()).toEqual([]);
+      await user.selectOptions(model(), 'sonnet');
+      expect(box).toHaveValue(TEXT);
+      expect(screen.queryByRole('button', { name: 'ทิ้งที่แก้' })).toBeNull();
+    });
+
+    it('changes nothing by being shown, also with an effort that the model does not have, and keeps the stored effort when another model is picked', async () => {
+      const { model, effort, shown, box, user, saves } = await open(TEXT, SAGA);
+      await user.selectOptions(model(), 'saga');
+      expect(shown()).toEqual(['Saga 1 · ตามรุ่นใหม่สุด · $2 / $10', 'high']);
+      expect(box).toHaveValue(TEXT.replace('sonnet ', 'saga   '));
+      await user.selectOptions(effort()!, 'low');
+      expect(box).toHaveValue(TEXT.replace('sonnet ', 'saga   ').replace('max    ', 'low    '));
+      await waitFor(() => expect(saveButton()).toBeEnabled());
+      await user.click(saveButton());
+      await waitFor(() => expect(saves()).toHaveLength(1));
+    });
+
+    it('adds an effort on the way from Ollama to Claude, and removes it on the way back', async () => {
+      const local = TEXT.replace('sonnet ', 'ollama:qwen3:8b ').replace(/effort.*\n/, '');
+      const { model, effort, shown, box, user } = await open(local, QWEN);
+      await waitFor(() => expect(shown()).toEqual(['qwen3:8b · ฟรี', null]));
+      await user.selectOptions(model(), 'opus');
+      expect(shown()).toEqual(['Opus 5.5 · ตามรุ่นใหม่สุด · $4 / $20', 'medium']);
+      expect((box as HTMLTextAreaElement).value).toMatch(/^model: opus +# mine\neffort: medium\n# a comment\n/m);
+      await user.selectOptions(model(), 'ollama:qwen3:8b');
+      expect(effort()).toBeNull();
+      expect((box as HTMLTextAreaElement).value).toMatch(/^model: ollama:qwen3:8b +# mine\n# a comment\n/m);
+    });
+
+    it('follows what is typed, keeps an unsaved edit, and takes any Claude ID, which app checks', async () => {
+      const { model, shown, box, user } = await open(TEXT, FABLE);
+      await user.type(box, 'More.');
+      await user.selectOptions(model(), 'haiku');
+      expect(box).toHaveValue(`${TEXT.replace('sonnet ', 'haiku  ')}More.`);
+      const type = async (text: string) => {
+        await user.clear(box);
+        await user.click(box);
+        await user.paste(text);
+      };
+      await type(TEXT.replace('sonnet ', 'claude-opus-4-9 ').replace('max', 'low'));
+      expect(shown()).toEqual(['claude-opus-4-9 · ตรึงรุ่นนี้', 'low']);
+      expect(model()).toHaveAttribute('aria-invalid', 'false');
+      await type(TEXT.replace('sonnet ', 'fable '));
+      expect(shown()[0]).toBe('Fable 9 · ตามรุ่นใหม่สุด · $2 / $10');
+      expect(model()).toHaveAccessibleDescription(/ใช้ไม่ได้: ปิดอยู่ เพราะอาจใช้ paid credit$/);
+      await type(TEXT.replace('sonnet ', 'gpt-9 ').replace('max', 'much'));
+      expect(shown()).toEqual(['gpt-9', '']);
+      expect(model()).toHaveAccessibleDescription(/ใช้ไม่ได้: ไม่มีในรายการ model$/);
+    });
+
+    it('is off and says why when the front matter cannot be read, and leaves the text as it is', async () => {
+      const { model, effort, box, user } = await open(TEXT);
+      await waitFor(() => expect(model()).toBeEnabled());
+      await user.clear(box);
+      await user.type(box, 'no front matter');
+      expect(model()).toBeDisabled();
+      expect(effort()).toBeNull();
+      expect(model()).toHaveAccessibleDescription('เลือกตรงนี้ไม่ได้: ไม่มี front matter ระหว่างบรรทัด --- สองบรรทัด แก้ใน editor ก่อน');
+      expect(box).toHaveValue('no front matter');
+
+      // Both lines are fine, but app says that the YAML around them is not.
+      await user.clear(box);
+      await user.click(box);
+      await user.paste(TEXT.replace('# a comment', 'tools: [Read'));
+      await waitFor(() => expect(model()).toHaveAccessibleDescription('เลือกตรงนี้ไม่ได้: YAML ใน front matter ผิด ดูปัญหาใต้ editor แก้ใน editor ก่อน'));
+      expect(model()).toBeDisabled();
+      expect(model()).toHaveDisplayValue('sonnet');
+      await user.clear(box);
+      await user.click(box);
+      await user.paste(TEXT);
+      await waitFor(() => expect(model()).toBeEnabled());
+      expect(box).toHaveValue(TEXT);
+    });
   });
 
   it('says so when there is no such agent', async () => {

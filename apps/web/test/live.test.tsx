@@ -521,7 +521,7 @@ describe('live transcript', () => {
     const card = {
       id: 'a1', taskId: 't1', sessionId: 's1', createdAt: 0, kind: 'plan_delta' as const,
       request: {
-        toolUseId: 'c', key: 'w3', agent: 'coder', model: 'claude-sonnet-5-5', modelLabel: 'Sonnet 5.5', effort: 'low' as const, provider: 'anthropic' as const,
+        toolUseId: 'c', key: 'w3', agent: 'coder', model: 'claude-sonnet-5-5', effort: 'low' as const,
         budgetUsd: 0.4, brief: 'Add the tests.', planned: false, autoAccept: false, waitsFor: [], warnings: [],
       },
     };

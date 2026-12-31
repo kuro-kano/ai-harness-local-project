@@ -1,8 +1,9 @@
 import { useId, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { FIXED_SETTINGS, SettingsSchema } from '@harness/shared';
+import { FIXED_SETTINGS, PlannerEffort, SettingsSchema } from '@harness/shared';
 import type { Settings, SettingsPatch, SettingsResponse } from '@harness/shared';
 import { ModelList } from '@/components/model-list.tsx';
+import { EffortSelect, ModelSelect } from '@/components/model-picker.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { Label } from '@/components/ui/label.tsx';
@@ -10,7 +11,8 @@ import { NativeSelect } from '@/components/ui/native-select.tsx';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
 import { ApiRequestError } from '@/lib/api.ts';
-import { useModelLabel, useOllamaModels, useSettings, useUpdateSettings } from '@/lib/queries.ts';
+import { KINDS_HINT, NO_EFFORT, effortChoice } from '@/lib/models.ts';
+import { useModelLabel, useModels, useOllamaModels, useSettings, useUpdateSettings } from '@/lib/queries.ts';
 import { applyTheme } from '@/lib/theme.ts';
 
 const headingClass = 'm-0 font-condensed text-title font-semibold tracking-[-0.015em]';
@@ -61,6 +63,7 @@ function SettingsForm({ data }: { data: SettingsResponse }) {
   const invalid = !SettingsSchema.safeParse(draft).success;
 
   const modelLabel = useModelLabel();
+  const plannerLevels = effortChoice(useModels().data, draft['planner.model'], draft['planner.effort'], PlannerEffort.options);
   const ollama = useOllamaModels();
   const ollamaOptions = mergeOllamaOptions(data.meta.ollamaModels, ollama.data?.map((m) => m.name) ?? []);
 
@@ -105,24 +108,15 @@ function SettingsForm({ data }: { data: SettingsResponse }) {
       </Section>
 
       <Section title="Planner">
-        <Row label="Model" htmlFor="planner-model">
-          <NativeSelect id="planner-model" value={draft['planner.model']} onChange={(e) => set('planner.model', e.target.value)}>
-            {data.meta.plannerModels.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </NativeSelect>
+        <Row label="Model" hint={KINDS_HINT} htmlFor="planner-model">
+          <ModelSelect id="planner-model" kinds planner value={draft['planner.model']} original={data.values['planner.model']} onChange={(model) => set('planner.model', model)} />
         </Row>
-        <Row label="Effort" htmlFor="planner-effort">
-          <NativeSelect
-            id="planner-effort"
-            value={draft['planner.effort']}
-            onChange={(e) => set('planner.effort', e.target.value as Settings['planner.effort'])}
-          >
-            <option value="xhigh">xhigh</option>
-            <option value="high">high</option>
-          </NativeSelect>
+        <Row label="Effort" htmlFor={plannerLevels.options.length > 0 ? 'planner-effort' : undefined}>
+          {plannerLevels.options.length > 0 ? (
+            <EffortSelect id="planner-effort" choice={plannerLevels} onChange={(effort) => set('planner.effort', PlannerEffort.parse(effort))} />
+          ) : (
+            <span className="text-muted">{NO_EFFORT}</span>
+          )}
         </Row>
         <SwitchRow
           label="ข้าม Planner เป็นค่าเริ่มต้น"
