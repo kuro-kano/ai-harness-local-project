@@ -107,6 +107,48 @@ const TEAM = plan({
   assumptions: [],
 });
 
+/** The first plan of a Planner that keeps to planner.md (`keepsTheRules`). Nothing starts its workers. */
+const RULES = plan({
+  title: 'เขียนคู่มือแล้วให้อ่านทวน',
+  summary_th: 'ให้ writer เขียน guide.md (w1) แล้ว reviewer อ่านทวน (w2) โดย orchestrator เป็นคนนำงาน',
+  mode: 'orchestrated',
+  main: main({ agent: 'orchestrator', model: 'opus', prompt: 'RULES JOB: get guide.md written by w1 and read by w2, then answer in Thai.', budget_usd: 1 }),
+  workers: [
+    { key: 'w1', agent: 'writer', model: 'sonnet', effort: 'medium', budget_usd: 1, brief: 'Write guide.md with one line, then report.', depends_on: [], run: 'auto' },
+    { key: 'w2', agent: 'reviewer', model: 'sonnet', effort: 'medium', budget_usd: 1, brief: 'Read guide.md and report what is wrong in it.', depends_on: ['w1'], run: 'auto' },
+  ],
+  questions: [],
+  assumptions: [],
+});
+/** The models of its agents, for a row that needs another one. */
+const OWN_MODEL = { orchestrator: 'opus' };
+
+/**
+ * A Planner that keeps to planner.md ("ตามกติกา" in the request). It goes on from its last plan. What the user picked in
+ * the card stays, and a row whose model cannot run gets the one of its agent. `w1=haiku` in the request or in the feedback
+ * is what it picks by itself, `w2=haiku@quick` with the agent too. With "สองครั้ง" in the request it insists once.
+ */
+function keepsTheRules(body, request, last) {
+  const earlier = body.messages.flatMap(blocksOf).findLast((b) => b.type === 'tool_use' && b.name === 'StructuredOutput')?.input;
+  const next = structuredClone(earlier ?? RULES);
+  const set = (key, model, agent) => {
+    const row = key === 'main' ? next.main : next.workers.find((w) => w.key === key);
+    if (agent) row.agent = agent;
+    row.model = model ?? OWN_MODEL[row.agent] ?? 'sonnet';
+  };
+  const each = (text, pattern, use) => [...text.matchAll(pattern)].forEach(([, ...found]) => use(...found));
+  const checked = last.startsWith('The harness checked your plan');
+  if (checked && /สองครั้ง/.test(request)) return next;
+  // The edits of the card, the picks of an earlier version, those that cannot run now, and what the harness found.
+  each(last, /^- (?:workers\.)?(\w+)\.model from ".*" to "(.*)"$/gm, (key, model) => set(key, model));
+  each(last, /^- (?:workers\.)?(\w+)\.model: "([^"]*)"$/gm, (key, model) => set(key, model));
+  each(last, /^- (?:workers\.)?(\w+)\.model: "[^"]*" .+$/gm, (key) => set(key));
+  each(last, /^- (\w+): model "[^"]*" .+$/gm, (key) => set(key));
+  // The feedback wins over all of them.
+  if (!checked) each(earlier ? last : request, /\b(main|w\d)=([\w.:-]+)(?:@([\w-]+))?/g, set);
+  return next;
+}
+
 /** What the Planner answers, from the last message of the user and the first one. The first rule that matches. */
 function plannerReply(body) {
   const users = body.messages.filter((m) => m.role === 'user');
@@ -124,6 +166,7 @@ function plannerReply(body) {
     const retried = last.startsWith('The harness checked your plan');
     return { plan: retried && !/สองครั้ง/.test(request) ? SMALL(2) : wrong };
   }
+  if (/ตามกติกา/.test(request)) return { delay: 300, plan: keepsTheRules(body, request, last) };
   if (/มี worker/.test(request)) return { delay: 300, plan: TEAM };
   if (/งานเล็ก/.test(request)) return { delay: 300, plan: SMALL(1) };
   if (users.length === 1 || /no plan yet/.test(last)) return { delay: 3500, plan: V1 };

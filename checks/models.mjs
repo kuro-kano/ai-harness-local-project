@@ -1,11 +1,11 @@
-// Every picker for a model and its effort, and the list of models in Settings (DESIGN.md "เลือก model ได้อิสระ"), in
-// headless Chromium: both themes, 1440 and 400 px. What ran is read from the requests that the fake API got, never
-// from the page. Without a part it runs all of them, on a fresh stack:
-//   node --env-file=checks/out/stack/env checks/models.mjs [settings|pickers|runs|showing|editor|fable|gone ...]
+// Every picker for a model and its effort, the list of models in Settings, and what the Planner may pick (DESIGN.md
+// "เลือก model ได้อิสระ"), in headless Chromium: both themes, 1440 and 400 px. What ran and what the Planner was told is
+// read from the requests that the fake API got, never from the page. Without a part it runs all of them, on a fresh stack:
+//   node --env-file=checks/out/stack/env checks/models.mjs [settings|pickers|runs|showing|editor|fable|gone|switches|picks ...]
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { BASE, OUT, SHOTS, api, calls, check, cookieValue, finish, flag, login, makeProject, planned, sleep, sql, stack, task, textsOf, until } from './lib.mjs';
+import { BASE, OUT, SHOTS, api, calls, check, cookieValue, finish, flag, lastUser, login, makeProject, planned, sleep, sql, stack, task, textsOf, until } from './lib.mjs';
 
 const WIDE = { width: 1440, height: 900 };
 const NARROW = { width: 400, height: 860 };
@@ -25,6 +25,10 @@ const kind = (text, name) => text.replace(' · ', ` · ${name} · `);
 const KINDS = ['ตามรุ่นใหม่สุด', 'ตรึงรุ่นนี้'].flatMap((name) => VERSIONS.map((text) => kind(text, name)));
 /** The fake API has every ID but this one. */
 const MISSING = 'claude-opus-9-9';
+/** What the Planner reads about the same models. */
+const costs = (input, output) => `$${input} input and $${output} output per million tokens, context 1000000 tokens`;
+const COST = { opus: costs(4, 20), sonnet: costs(2, 10), haiku: costs(0.1, 0.5) };
+const TOLD = { opus: `opus (Opus 5.6): ${COST.opus}`, sonnet: `sonnet (Sonnet 5.6): ${COST.sonnet}`, haiku: `haiku (Haiku 5.5): ${COST.haiku}`, fable: `fable (Fable 5.2): ${costs(8, 40)}`, older: `claude-opus-5-5 (Opus 5.5): ${COST.opus}` };
 
 // --- the stack ----------------------------------------------------------------
 
@@ -45,7 +49,7 @@ await api('POST', '/workspaces', { name: 'shop-api' });
 const workspaceId = (await api('GET', '/workspaces')).json.workspaces.find((w) => w.name === 'shop-api').id;
 const setting = (patch) => api('PUT', '/settings', patch);
 await setting({ 'setup.completed': true });
-for (const name of ['hold', 'ollama-down']) flag(name, false);
+for (const name of ['fast', 'hold', 'ollama-down']) flag(name, false);
 
 const agentMd = (name, model, effort) =>
   `---\nname: ${name}\ndescription: Only for this check.\nrole: both\nmodel: ${model}\n${effort ? `effort: ${effort}\n` : ''}system_prompt: custom\ntools: [Read, Write]\npermission_mode: acceptEdits\nbudget_usd: 1.00\n---\nDo what you are asked.\n`;
@@ -59,6 +63,8 @@ const dropAgent = async (...names) => {
 };
 const addId = (id) => api('POST', '/models', { id });
 const removeId = (id) => api('DELETE', `/models/${id}`);
+/** The switch "Planner เลือกเองได้" of a model. */
+const turn = (id, on) => api('PUT', '/models/planner', { id, on });
 const newTask = async (body) => {
   const res = await api('POST', '/tasks', { workspaceId, ...body });
   if (!res.json?.taskId) throw new Error(`new task: ${res.text}`);
@@ -84,6 +90,38 @@ async function ranOn(name, text, wanted, { count = 1, ...options } = {}) {
   const all = await until(`${name}: a request`, () => ran(text, options), (r) => r.length >= count, 20_000).catch(() => ran(text, options));
   return check(name, all.length >= count && all.every((r) => r === wanted), { wanted, count, all });
 }
+
+// --- what the Planner was told --------------------------------------------------
+
+/** What was sent to the Planner of the task with this request, one message for each request to the API. */
+const told = (request) => messages().filter((c) => isPlanner(c) && textsOf(c.body.messages[0]).join('\n').includes(request)).map(lastUser);
+const section = (message, name) => message.split(/^# /m).find((part) => part.startsWith(`${name}\n`)) ?? '';
+/** What a message offers: the models, and the agents with the price that stands beside the model of each, or null. */
+const offered = (message) => ({
+  models: section(message, 'Models').split('\n').flatMap((l) => (l.startsWith('- ') ? [l.slice(2)] : [])),
+  agents: Object.fromEntries(section(message, 'Agents').split(/^## /m).slice(1).map((a) => [a.split('\n')[0], /^Model price: (.*)$/m.exec(a)?.[1] ?? null])),
+});
+/** The first message of a new task, which is cancelled then. */
+async function firstMessage(request) {
+  const before = told(request).length;
+  const id = await newTask({ request });
+  const all = await until('the first message to the Planner', () => told(request), (m) => m.length > before, 20_000);
+  await api('POST', `/tasks/${id}/cancel`);
+  return all.at(-1);
+}
+/** Revises the plan that waits, up to the next version. Gives what the Planner was told: one message when nothing was sent back. */
+async function revise(id, request, feedback) {
+  const [{ id: planId, version }] = (await task(id)).plans;
+  const before = told(request).length;
+  const { status, text } = await api('POST', `/plans/${planId}/revise`, { feedback });
+  if (status !== 202) throw new Error(`revise: ${text}`);
+  await planned(id, version + 1);
+  return told(request).slice(before);
+}
+const REVISE = (feedback, ...more) => [`Revise the plan.\n\nFeedback from the user:\n${feedback}`, ...more].join('\n\n');
+const EDITED = 'The user changed the plan in the card before this message. Keep these changes unless the feedback asks for something else:\n';
+const EARLIER = 'The user picked these models in the card of an earlier version. Keep them unless the feedback asks for something else:\n';
+const LOST = 'The user picked these models in the card, but they cannot run now. Choose another model for each of these rows:\n';
 
 // --- the pages ------------------------------------------------------------------
 
@@ -134,10 +172,17 @@ async function tooWide(page) {
     return wide;
   });
 }
-/** Both themes and both widths, of the page or of one part of it. On a phone the menu stands above the page, so there it is left out. */
-async function shoot(page, name, of = page) {
+/**
+ * Both themes and both widths, of the page or of one part of it. On a phone the menu stands above the page, so there it is
+ * left out. `at`: what a box that scrolls sideways begins with there.
+ */
+async function shoot(page, name, of = page, at = null) {
   for (const [size, where] of [[NARROW, '-narrow'], [WIDE, '']]) {
     await page.setViewportSize(size);
+    await at?.evaluate((el) => {
+      const box = el.closest('.overflow-x-auto');
+      box.scrollLeft += el.getBoundingClientRect().left - box.getBoundingClientRect().left;
+    });
     await sleep(300);
     problems.width.push(...(await tooWide(page)).map((text) => `${name}${where}: ${text}`));
     for (const t of ['light', 'dark']) {
@@ -200,6 +245,30 @@ async function wraps(page, name, select) {
 
 const planCard = (page) => page.getByRole('article', { name: 'แผนรอยืนยัน' });
 const deltaCard = (page, key) => page.getByRole('article', { name: new RegExp(`(ขอเริ่ม|ขอเพิ่ม worker) ${key}$`) });
+/** แก้แผน on the page, up to the next version. Gives what the Planner was told, as `revise` does. */
+async function reviseOn(page, request, feedback) {
+  const card = planCard(page);
+  const version = Number(/v(\d+) · budget/.exec(await card.innerText())[1]);
+  const before = told(request).length;
+  await button(card, 'แก้แผน').click();
+  await page.keyboard.type(feedback);
+  await page.keyboard.press('Enter');
+  await card.getByText(new RegExp(`^v${version + 1} · budget`)).waitFor({ timeout: 30_000 });
+  return told(request).slice(before);
+}
+/** What stands under the pickers of a Plan card about the models that the Planner chose, from the texts that a screen reader gets with them. */
+const notesOn = async (card) =>
+  Object.fromEntries(
+    await Promise.all(
+      ['main', 'w1', 'w2'].map(async (key) => [
+        key,
+        await card.getByLabel(`Model ของ ${key}`).evaluate((s) => (s.getAttribute('aria-describedby') ?? '').split(' ').flatMap((id) => [...(document.getElementById(id)?.querySelectorAll('p') ?? [])].map((p) => p.innerText.trim()))),
+      ]),
+    ),
+  );
+const SWITCH_OFF = (label) => `สวิตช์ "Planner เลือกเองได้" ของ ${label} ปิดอยู่`;
+const PICKED = (label) => `คุณเลือก ${label} ไว้ในแผนก่อนหน้า แผนนี้ใช้ model อื่น`;
+const checksOn = (card) => card.getByRole('region', { name: 'คำเตือนจากการตรวจ' });
 const modelIn = (scope) => scope.getByLabel('Model', { exact: true });
 const effortIn = (scope) => scope.getByLabel('Effort', { exact: true });
 /** A task whose plan waits, without the page. */
@@ -707,7 +776,7 @@ const PARTS = {
     check('New task cannot start either way', !(await button(skip, /เริ่มงาน/).isEnabled()) && !(await button(planner, /ร่างแผน/).isEnabled()));
     await shoot(skip, '30-fable-off-new-task');
     await button(card, /ยืนยันแผน/).click();
-    await shows('Confirm is refused, with the row that is wrong', () => card.getByRole('alert').innerText().catch(() => null), (t) => t?.includes('แผนนี้ยังไม่ผ่านการตรวจ') && t.includes(`main: model "${FABLE}"`));
+    await shows('Confirm is refused, with the row that is wrong', () => card.getByRole('alert').innerText().catch(() => null), (t) => t?.includes('แผนนี้ยังไม่ผ่านการตรวจ') && t.includes(`main: model "${FABLE}" is off, because it can use paid credits`));
     await shoot(waiting, '31-fable-off-plan-card', card);
     await button(w1, 'เริ่ม w1').click();
     await shows('the Plan delta card is refused, and stays', () => w1.getByRole('alert').innerText().catch(() => null), 'Fable ปิดอยู่ เพราะอาจใช้ paid credit เปิด "plan ของฉันรวม Fable" ใน Settings ก่อน');
@@ -758,6 +827,285 @@ const PARTS = {
       await stopTask(session);
       await done(page);
     }
+  },
+
+  /** The switches that say what the Planner may pick by itself, and the agents and models that it reads (decisions 6, 19, 29 and 34 to 40). */
+  async switches() {
+    const [SAME, REVISED, STOPPED] = ['ตามกติกา ค่าเริ่มต้น', 'ตามกติกา แก้แผน', 'ตามกติกา ร่างช้า'];
+    const CHANGED = 'The agents and models that you can choose from have changed. These two lists replace the earlier ones. Where the plan uses an agent or a model that is not in them any more, choose another, except a model that the user picked in the card.';
+    const QWEN = 'ollama:qwen3:8b';
+    const FREE = 'local, free, context 65536 tokens';
+    await saveAgent('quick', 'haiku', 'low');
+    await saveAgent('local', QWEN);
+    const page = await open('/settings');
+    const list = page.getByRole('list', { name: 'รายการ model' });
+    const models = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Models' }) });
+    const save = button(page, 'บันทึก');
+    const included = page.getByRole('switch', { name: 'plan ของฉันรวม Fable' });
+    const input = page.getByLabel('เพิ่ม model ด้วย ID');
+    const switchOf = (label) => list.getByRole('switch', { name: `Planner เลือก ${label} เองได้` });
+    const states = () =>
+      list.getByRole('switch').evaluateAll((all) => Object.fromEntries(all.map((s) => [/^Planner เลือก (.*) เองได้$/.exec(s.ariaLabel)[1], `${s.ariaChecked === 'true' ? 'on' : 'off'}${s.disabled ? ', disabled' : ''}`])));
+    const state = async (label) => (await states())[label];
+    const START = { 'Opus 5.6': 'on', 'Sonnet 5.6': 'on', 'Fable 5.2': 'off, disabled', 'Haiku 5.5': 'on', 'qwen3:8b': 'off' };
+    // No price beside a model that the list has.
+    const PRICES = { assistant: null, coder: null, local: FREE, orchestrator: null, quick: null, researcher: null, reviewer: null, writer: null };
+
+    await shows('every model has a switch: on for three families, off for Fable and for the model of Ollama', states, START);
+    check("Fable's cannot be turned while Fable is off, and says why", (await reason(switchOf('Fable 5.2'))) === `ใช้ไม่ได้: ${OFF}`, await reason(switchOf('Fable 5.2')));
+    check('nor on the server', (await turn('fable', true)).json?.error?.code === 'fable_off');
+    await setting({ 'ollama.worker_model': QWEN });
+    await shows('the model that Settings gives to workers on Ollama is on by itself', () => state('qwen3:8b'), 'on');
+    await setting({ 'ollama.worker_model': null });
+    await shows('and only as long as Settings names it', () => state('qwen3:8b'), 'off');
+
+    const [first, revised, stopped] = await Promise.all([firstMessage(SAME), waitingPlan(REVISED), newTask({ request: STOPPED })]);
+    await until('the slow draft', () => told(STOPPED).length, (n) => n === 1);
+    await api('POST', `/tasks/${stopped}/stop`);
+    // Its next message has the first one in it again, because that got no answer.
+    flag('fast', true);
+    check('the first message has the models that are on', same(offered(first).models, [TOLD.opus, TOLD.sonnet, TOLD.haiku]), offered(first).models);
+    check('and the agents, with the price beside a model that it does not list', same(offered(first).agents, PRICES), offered(first).agents);
+    const rules = readFileSync(path.join(import.meta.dirname, '../apps/app/assets/prompts/planner.md'), 'utf8').trim();
+    check('the Planner works by the planner.md of this repo', JSON.stringify(messages().find(isPlanner).body.system).includes(JSON.stringify(rules).slice(1, -1)));
+    let sent = await revise(revised, REVISED, 'ขอสั้นลง');
+    check('a revise with no change carries no lists', same(sent, [REVISE('ขอสั้นลง')]), sent);
+
+    await switchOf('Opus 5.6').focus();
+    for (const key of ['Tab', 'Tab']) await page.keyboard.press(key);
+    const reached = await switchOf('Haiku 5.5').evaluate((s) => document.activeElement === s);
+    await page.keyboard.press('Space');
+    await shows('Tab goes from switch to switch, past the disabled one, and Space turns it', async () => [reached, await state('Haiku 5.5')], [true, 'off']);
+    check('it is done at once, and there is nothing to save', same(page.writes, ['PUT /models/planner']) && !(await save.isEnabled()), page.writes);
+    await page.reload();
+    await shows('it is off after a reload too', states, { ...START, 'Haiku 5.5': 'off' });
+
+    const [without, news] = await Promise.all([
+      firstMessage('ตามกติกา ปิด haiku'),
+      revise(revised, REVISED, 'ขอสั้นลงอีก'),
+      // No plan yet: its first draft was stopped.
+      api('POST', `/tasks/${stopped}/planner/revise`, { feedback: 'ขอแผนสั้นๆ' }).then(() => planned(stopped, 1, 20_000)),
+    ]);
+    flag('fast', false);
+    const lists = `${CHANGED}\n\n${without.slice(0, without.indexOf('\n\n# Limits'))}\n\n# Message\n\n`;
+    check('a family that is off is only at the agent whose own model it is, with its price', same(offered(without), { models: [TOLD.opus, TOLD.sonnet], agents: { ...PRICES, quick: COST.haiku } }), offered(without));
+    check('the next revise begins with these lists', same(news, [`${lists}${REVISE('ขอสั้นลงอีก')}`]), news);
+    const redraft = told(STOPPED).slice(1);
+    check('so does แก้แผน without a plan, once', redraft.length === 1 && redraft[0].endsWith(`${lists}There is no plan yet: the last draft ended without one. Draft the plan.\n\nFeedback from the user:\nขอแผนสั้นๆ`), redraft);
+    sent = await revise(revised, REVISED, 'ขอสั้นลงอีกนิด');
+    check('and the one after it carries none', same(sent, [REVISE('ขอสั้นลงอีกนิด')]), sent);
+
+    const add = async () => {
+      await input.fill('claude-opus-5-5');
+      await input.press('Enter');
+      await switchOf('Opus 5.5').waitFor({ timeout: 40_000 });
+    };
+    await add();
+    check('an added ID starts as off', (await state('Opus 5.5')) === 'off');
+    await switchOf('Opus 5.5').click();
+    await shows('and can be turned on', () => state('Opus 5.5'), 'on');
+    await button(list, 'ลบ claude-opus-5-5').click();
+    await switchOf('Opus 5.5').waitFor({ state: 'detached' });
+    await add();
+    check('removed and added again, it is off again', (await state('Opus 5.5')) === 'off');
+    await switchOf('Opus 5.5').click();
+    await included.click();
+    await save.click();
+    await shows("with Fable in the plan, Fable's can be turned", () => state('Fable 5.2'), 'off');
+    await switchOf('Fable 5.2').click();
+    await shows('and it turns', () => state('Fable 5.2'), 'on');
+    const more = offered(await firstMessage('ตามกติกา รวม Fable')).models;
+    check('the first message has Fable and the added ID then', same(more, [TOLD.opus, TOLD.sonnet, TOLD.fable, TOLD.older]), more);
+    await included.click();
+    await save.click();
+    await shows('Fable off again: the switch cannot be turned, and keeps what was set', () => state('Fable 5.2'), 'on, disabled');
+
+    await switchOf('qwen3:8b').click();
+    await shows('the one of Ollama turns too', () => state('qwen3:8b'), 'on');
+    await shoot(page, '50-settings-switches', models);
+    for (const [size, where] of [[NARROW, ' at 400 px'], [WIDE, '']]) {
+      await page.setViewportSize(size);
+      await sleep(250);
+      const column = await list.getByRole('switch').evaluateAll((all) => [...new Set(all.map((s) => Math.round(s.getBoundingClientRect().right)))]);
+      check(`the switches stand in one column${where}`, column.length === 1, column);
+      const line = await switchOf('Opus 5.5').evaluate((s) => [...s.closest('li').querySelectorAll('button')].map((b) => b.getBoundingClientRect()).map((r) => r.top + r.height / 2));
+      check(`the bin of an added ID stands in line with its switch${where}`, line.length === 2 && Math.abs(line[0] - line[1]) <= 1, line);
+    }
+    const AWAY = { models: [TOLD.opus, TOLD.sonnet, TOLD.older], agents: { ...PRICES, local: undefined, quick: COST.haiku } };
+    const here = offered(await firstMessage('ตามกติกา Ollama ตอบ'));
+    check('Ollama answers: its model is there, and Fable is not, whatever its switch says', same(here, { models: [...AWAY.models, `${QWEN}: ${FREE}`], agents: { ...PRICES, local: null, quick: COST.haiku } }), here);
+    flag('ollama-down', true);
+    const away = offered(await firstMessage('ตามกติกา Ollama ไม่ตอบ'));
+    check('Ollama does not answer: neither its model nor the agent that runs on it', same(away, AWAY), away);
+    const other = await open('/new');
+    await shows('New task names the agent that is left out, with the reason', () => other.getByRole('region', { name: 'Agents ที่ Planner เลือกได้' }).innerText(), (t) => t?.includes('อีก 1 agent ใช้ model ที่ใช้ไม่ได้ตอนนี้ Planner จึงไม่เลือก: local (ต่อ Ollama ไม่ได้)'));
+    await shoot(other, '51-new-task-agent-left-out');
+    await done(other);
+    flag('ollama-down', false);
+
+    for (const label of ['Opus 5.6', 'Sonnet 5.6', 'Opus 5.5', 'qwen3:8b']) await switchOf(label).click();
+    await shows('every switch can be off', states, { 'Opus 5.6': 'off', 'Sonnet 5.6': 'off', 'Fable 5.2': 'on, disabled', 'Haiku 5.5': 'off', 'Opus 5.5': 'off', 'qwen3:8b': 'off' });
+    const none = await firstMessage('ตามกติกา ปิดทุกสวิตช์');
+    const { opus, sonnet, haiku } = COST;
+    check('the Planner reads then that every session gets the model of its agent', section(none, 'Models').endsWith('There is no model in this list now: give every session the model of its agent.\n\n') && offered(none).models.length === 0, section(none, 'Models'));
+    check('with the price at each agent', same(offered(none).agents, { assistant: sonnet, coder: sonnet, local: FREE, orchestrator: opus, quick: haiku, researcher: sonnet, reviewer: sonnet, writer: sonnet }), offered(none).agents);
+
+    await setting({ 'models.fable_included': true });
+    for (const [id, on] of Object.entries({ opus: true, sonnet: true, haiku: true, fable: false })) await turn(id, on);
+    await setting({ 'models.fable_included': false });
+    await removeId('claude-opus-5-5');
+    await shows('all as at the start', states, START);
+    check('the same switches give the same first message, byte for byte', (await firstMessage(SAME)) === first);
+    await done(page);
+    for (const id of [revised, stopped]) await api('POST', `/tasks/${id}/cancel`);
+    await dropAgent('quick', 'local');
+
+    // Every agent that can be main on a model that cannot run.
+    const leads = ['assistant', 'coder', 'orchestrator', 'writer'];
+    const files = Object.fromEntries(leads.map((name) => [name, readFileSync(path.join(AGENTS, name, 'AGENT.md'), 'utf8')]));
+    for (const name of leads) await api('PUT', `/agents/${name}`, { content: files[name].replace(/^model: \w+/m, 'model: fable') });
+    const idle = await open('/new');
+    await idle.getByText('ตอนนี้ไม่มี agent ที่ Planner ให้เป็น main ได้ จึงยังร่างแผนไม่ได้').waitFor();
+    await idle.getByLabel('อยากให้ทำอะไร').fill('ไม่มีใครเป็น main');
+    const before = (await api('GET', '/tasks')).json.tasks.length;
+    await button(idle, /ร่างแผน/).click();
+    await shows('no agent for main: New task is refused, with the reason for each agent', () => idle.getByRole('alert').getByRole('listitem').allInnerTexts(), leads.map((name) => `${name}: model: Fable 5.2 is off, because it can use paid credits. Turn on "plan ของฉันรวม Fable" in Settings if your plan includes it.`));
+    check('before a task is made or the Planner is asked', (await api('GET', '/tasks')).json.tasks.length === before && told('ไม่มีใครเป็น main').length === 0);
+    await shoot(idle, '56-new-task-no-main');
+    await done(idle);
+    for (const name of leads) await api('PUT', `/agents/${name}`, { content: files[name] });
+    check('the agents are as they were', leads.every((name) => readFileSync(path.join(AGENTS, name, 'AGENT.md'), 'utf8') === files[name]));
+  },
+
+  /** The models of a plan against the switches, and against what the user picked in the card (decisions 30 and 41 to 49). */
+  async picks() {
+    const [OLDER, GOING] = ['claude-opus-5-5', 'claude-haiku-4-5'];
+    const NONE = { main: [], w1: [], w2: [] };
+    const modelOf = (card, key) => card.getByLabel(`Model ของ ${key}`);
+    /** The plan that waits: the models of its rows, and the errors that the API has for it. */
+    const stored = async (id) => {
+      const { plan, warnings } = (await task(id)).plans[0];
+      return { models: [plan.main, ...plan.workers].map((row) => row.model), warnings };
+    };
+    const show = async (id) => {
+      const page = await open(`/tasks/${id}`);
+      await planCard(page).waitFor();
+      return [page, planCard(page)];
+    };
+    await saveAgent('quick', 'haiku', 'low');
+    await saveAgent('ghost', MISSING, 'low');
+    await setting({ 'models.fable_included': true });
+    await turn('haiku', false);
+    for (const { status, text } of await Promise.all([addId(OLDER), addId(GOING)])) if (status !== 200) throw new Error(`add: ${text}`);
+    await until('the check of the missing ID', listed, (l) => l.models.find((m) => m.id === MISSING)?.unavailable === 'not_found', 60_000);
+
+    // The Planner picks two models whose switch is off. The third row is an agent on its own model, which is one of them.
+    const OFFS = `ตามกติกา สวิตช์ปิด main=haiku w1=${OLDER} w2=haiku@quick`;
+    const off = await waitingPlan(OFFS);
+    let [page, card] = await show(off);
+    const notes = { main: [SWITCH_OFF('Haiku 5.5')], w1: [SWITCH_OFF('Opus 5.5')], w2: [] };
+    await shows('a row on a model whose switch is off says so, except an agent on its own model', () => notesOn(card), notes);
+    check('that is no error: no box of the checks, no warning in the API, and nothing went back to the Planner', (await checksOn(card).count()) === 0 && (await stored(off)).warnings.length === 0 && told(OFFS).length === 1, [await stored(off), told(OFFS).length]);
+    await wraps(page, 'the note about a switch', modelOf(card, 'w1'));
+    await shoot(page, '52-plan-switch-off', card, modelOf(card, 'main'));
+    await turn('haiku', true);
+    await shows('the switch turned on, the note goes without a reload', () => notesOn(card), { ...notes, main: [] });
+    await turn('haiku', false);
+    await shows('and comes back with it', () => notesOn(card), notes);
+    await button(card, /ยืนยันแผน/).click();
+    await ranOn('ยืนยันแผน works, and main runs on the model whose switch is off', 'RULES JOB', 'claude-haiku-5-5/high');
+    await done(page);
+    await stopTask(off);
+
+    /** A pick whose switch is off: it stays over two revises, an answer changes it, and it is over then. */
+    const kept = async () => {
+      const request = 'ตามกติกา เลือกเอง';
+      const id = await waitingPlan(request);
+      const [page, card] = await show(id);
+      const w1 = modelOf(card, 'w1');
+      const earlier = (feedback) => [REVISE(feedback, `${EARLIER}- workers.w1.model: "${OLDER}"`)];
+      await pick(w1, 'Opus 5.5');
+      let sent = await reviseOn(page, request, 'ขอสั้นลง');
+      check('my pick: the first revise names it among the edits', same(sent, [REVISE('ขอสั้นลง', `${EDITED}- workers.w1.model from "sonnet" to "${OLDER}"`)]), sent);
+      await shows('the new version has it, without a word about its switch', async () => [await shown(w1), await notesOn(card)], ['Opus 5.5 · $4 / $20', NONE]);
+      sent = await reviseOn(page, request, 'ขอสั้นลงอีก');
+      check('the second revise names it as an earlier pick', same(sent, earlier('ขอสั้นลงอีก')), sent);
+      await shows('and the version after it has it too, without a word', async () => [await shown(w1), await notesOn(card)], ['Opus 5.5 · $4 / $20', NONE]);
+      sent = await reviseOn(page, request, 'w1=haiku');
+      check('so does a third one', same(sent, earlier('w1=haiku')), sent);
+      const changed = { ...NONE, w1: [PICKED('Opus 5.5'), SWITCH_OFF('Haiku 5.5')] };
+      await shows('an answer with another model: the row says what I had picked, and that the switch of this one is off', () => notesOn(card), changed);
+      await wraps(page, 'both notes', w1);
+      await shoot(page, '53-plan-pick-not-used', card, modelOf(card, 'main'));
+      await page.reload();
+      await card.waitFor();
+      await shows('the same after a reload', () => notesOn(card), changed);
+      await pick(w1, 'Opus 5.5');
+      await shows('a new pick at the row ends both notes', () => notesOn(card), NONE);
+      await pick(w1, 'Haiku 5.5');
+      await shows('back at the model of the plan they are there again', () => notesOn(card), changed);
+      sent = await reviseOn(page, request, 'ขอสั้นลงอีกนิด');
+      check('a revise without a new pick does not name the old one any more', same(sent, [REVISE('ขอสั้นลงอีกนิด')]), sent);
+      await shows('and the version after it says only that the switch is off', () => notesOn(card), { ...NONE, w1: [SWITCH_OFF('Haiku 5.5')] });
+      await done(page);
+      await api('POST', `/tasks/${id}/cancel`);
+    };
+    /** Picks that stop being usable: two from an earlier version, and one in the version that is revised. */
+    const lost = async () => {
+      const request = 'ตามกติกา ใช้ไม่ได้แล้ว';
+      const id = await waitingPlan(request);
+      const [page, card] = await show(id);
+      await pick(modelOf(card, 'w1'), 'Fable 5.2');
+      await pick(modelOf(card, 'w2'), GOING);
+      let sent = await reviseOn(page, request, 'ขอสั้นลง');
+      check('two picks are two edits in one message', same(sent, [REVISE('ขอสั้นลง', `${EDITED}- workers.w1.model from "sonnet" to "claude-fable-5-2"\n- workers.w2.model from "sonnet" to "${GOING}"`)]), sent);
+      await pick(modelOf(card, 'main'), 'Fable 5.2');
+      await page.getByText(/แก้ในการ์ด 1 จุด · บันทึกแล้ว/).waitFor();
+      await setting({ 'models.fable_included': false });
+      await removeId(GOING);
+      await shows('they stop being usable: each picker says why', () => Promise.all(['main', 'w1', 'w2'].map((key) => reason(modelOf(card, key)))), [`ใช้ไม่ได้: ${OFF}`, `ใช้ไม่ได้: ${OFF}`, 'ใช้ไม่ได้: ไม่มีในรายการ model']);
+      sent = await reviseOn(page, request, 'ขอสั้นลงอีก');
+      const fableOff = '"claude-fable-5-2" is off, because it can use paid credits';
+      check('the revise gives the reason for each, once, and nothing went back to the Planner', same(sent, [REVISE('ขอสั้นลงอีก', `${LOST}- main.model: ${fableOff}\n- workers.w1.model: ${fableOff}\n- workers.w2.model: "${GOING}" is not in the list of models`)]), sent);
+      check('the answer with other models is taken', same(await stored(id), { models: ['opus', 'sonnet', 'sonnet'], warnings: [] }), await stored(id));
+      await shows('and each row says what I had picked', () => notesOn(card), { main: [PICKED('Fable 5.2')], w1: [PICKED('Fable 5.2')], w2: [PICKED(GOING)] });
+      await shoot(page, '54-plan-picks-lost', card, modelOf(card, 'main'));
+      await done(page);
+      await api('POST', `/tasks/${id}/cancel`);
+    };
+    /** Ollama away is no reason to give up a pick (decision 46). */
+    const away = async () => {
+      const request = 'ตามกติกา Ollama หายไป';
+      const id = await waitingPlan(request);
+      const [page, card] = await show(id);
+      await pick(modelOf(card, 'w2'), 'qwen3:8b');
+      await reviseOn(page, request, 'ขอสั้นลง');
+      flag('ollama-down', true);
+      const sent = await reviseOn(page, request, 'ขอสั้นลงอีก');
+      flag('ollama-down', false);
+      check('a pick on Ollama stays one while Ollama does not answer', same(sent, [REVISE('ขอสั้นลงอีก', `${EARLIER}- workers.w2.model: "ollama:qwen3:8b"`)]) && same(await stored(id), { models: ['opus', 'sonnet', 'ollama:qwen3:8b'], warnings: [] }), [sent, await stored(id)]);
+      await done(page);
+      await api('POST', `/tasks/${id}/cancel`);
+    };
+    await Promise.all([kept(), lost(), away()]);
+
+    // Fable is off now.
+    const [WRONG, TWICE] = [`ตามกติกา ส่งกลับ main=fable w1=${MISSING}`, 'ตามกติกา สองครั้ง main=haiku w1=fable'];
+    const [once, twice] = await Promise.all([waitingPlan(WRONG), waitingPlan(TWICE)]);
+    const fableOff = 'model "fable" is off, because it can use paid credits';
+    const back = `The harness checked your plan and found these problems:\n- main: ${fableOff}\n- w1: model "${MISSING}" does not exist for this login\n\nAnswer again with the whole plan: fix these and keep everything else unchanged.`;
+    check('the Planner picks models that cannot run: they go back once, each with the real reason', same(told(WRONG).slice(1), [back]), told(WRONG).slice(1));
+    check('and the second answer is taken', same(await stored(once), { models: ['opus', 'sonnet', 'sonnet'], warnings: [] }), await stored(once));
+    check('a second wrong answer is stored with the reason, and does not go back again', told(TWICE).length === 2 && same((await stored(twice)).warnings, [`w1: ${fableOff}`]), [told(TWICE).length, await stored(twice)]);
+    [page, card] = await show(twice);
+    await shows('its row has the reason at the picker and no word about the switch', async () => [await reason(modelOf(card, 'w1')), await notesOn(card)], [`ใช้ไม่ได้: ${OFF}`, { ...NONE, main: [SWITCH_OFF('Haiku 5.5')] }]);
+    check('the box of the checks has the error and nothing else', same(await checksOn(card).getByRole('listitem').allInnerTexts(), [`w1: ${fableOff}`]), await checksOn(card).innerText());
+    await shoot(page, '55-plan-not-passed', card, modelOf(card, 'main'));
+    await done(page);
+    for (const id of [once, twice]) await api('POST', `/tasks/${id}/cancel`);
+    await turn('haiku', true);
+    await removeId(OLDER);
+    await dropAgent('quick', 'ghost');
   },
 };
 /** Sorts by the order of `all`: the place of an added ID is the page's own business. */

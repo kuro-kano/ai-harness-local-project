@@ -1,12 +1,16 @@
-// Contact sheets of the screenshots of ui.mjs and models.mjs, made by Chromium, in out/sheets.
-import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
+// Contact sheets of the screenshots of ui.mjs and models.mjs, made by Chromium, in out/sheets. With arguments only of
+// those whose name begins with one of them: node checks/sheets.mjs 52 53
+import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
 
 const dir = path.join(import.meta.dirname, 'out/screenshots');
 const out = path.join(import.meta.dirname, 'out/sheets');
+const only = process.argv.slice(2);
+// Else a sheet of an earlier run stays beside the new ones.
+rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
-const all = readdirSync(dir).filter((f) => f.endsWith('.png'));
+const all = readdirSync(dir).filter((f) => f.endsWith('.png') && (only.length === 0 || only.some((name) => f.startsWith(name))));
 const wide = (theme) => all.filter((f) => f.includes(theme) && !f.includes('narrow'));
 const groups = { narrow: [all.filter((f) => f.includes('narrow')), 6, 300], dark: [wide('-dark'), 4, 480], light: [wide('-light'), 4, 480] };
 const b = await chromium.launch();
