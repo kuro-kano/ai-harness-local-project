@@ -127,7 +127,8 @@ function ModelRow({ model }: { model: ModelDto }) {
           </p>
         </div>
         {added ? (
-          <Button variant="ghost" size="icon" aria-label={`ลบ ${model.id}`} disabled={used !== null || remove.isPending} onClick={() => remove.mutate(model.id)}>
+          // Big enough for a finger. The margins put its middle at the height of the switch beside it.
+          <Button variant="ghost" size="icon" className="-my-2.5" aria-label={`ลบ ${model.id}`} disabled={used !== null || remove.isPending} onClick={() => remove.mutate(model.id)}>
             <Trash2 aria-hidden="true" className="size-4" />
           </Button>
         ) : null}

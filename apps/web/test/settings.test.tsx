@@ -149,7 +149,11 @@ describe('the models in Settings', () => {
     const { user } = renderApp('/settings');
     expect(await rowOf('Opus 7')).toHaveTextContent('ใช้โดย agent coder, writer และ Planner ใน Settings จึงลบไม่ได้');
     expect(screen.getByRole('button', { name: 'ลบ claude-opus-7' })).toBeDisabled();
-    await user.click(screen.getByRole('button', { name: 'ลบ claude-opus-8' }));
+    const bin = screen.getByRole('button', { name: 'ลบ claude-opus-8' });
+    // 44 px beside a switch of 24 px, both from the top of the row: without these margins the bin stands 10 px lower.
+    expect(bin).toHaveClass('size-11', '-my-2.5');
+    expect(screen.getByRole('switch', { name: 'Planner เลือก Opus 8 เองได้' })).toHaveClass('h-6');
+    await user.click(bin);
     await waitFor(() => expect(screen.queryByText('Opus 8')).toBeNull());
     expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
   });
