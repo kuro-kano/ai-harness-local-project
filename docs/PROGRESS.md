@@ -361,7 +361,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
 - Done in the third session of 2026-12-31: a fix of a fault older than step 8 (6692b91, a revise after a first draft that never started) and step 8a commit 4a. The context was compacted while 4a was being written, so the session finished it and stopped, as CLAUDE.md says.
 - Done in the session of 2026-12-31 to 2027-01-01: step 8a commit 4b (the check of a plan). The context was compacted during the reading for it, so the session finished it and stopped, as CLAUDE.md says.
 - In progress: nothing.
-- Next: the headless check of 4a and 4b. Order after that: commits 5 and 6 of 8a, 8b, 9.
+- Next: the headless check of 4a and 4b. Order after that: commits 5 and 6 of 8a, 8b, 9, then the Ollama follow-up (DESIGN.md "Backlog").
 - Open:
   - New SDK version: the write lock goes by `command_lifecycle`, which nothing documents. When the contract tests "the end of a turn, which the write lock waits for" fail, do not take that version before this is solved.
   - Why a session waits is in the session line since step 8 commits 2a and 2b (`TaskDetail.nodes`). Main is told by `spawn_worker` and `list_workers`. A message that waits says "รอส่ง" since step 8 commit 3.
@@ -374,7 +374,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
   - A message from main that crosses with the worker's report (main sends it while the worker is writing the report): the worker reads it and may hand in a second report, which main gets. When the worker ends that turn without one, nobody reminds it, because the newest row between the two is the report.
   - Since step 8a commit 2 app and runner have to be built together for `models.list` and `models.check` too. Migration 0009 adds the table `models`, and app adds the missing models to the user's `config/models.yaml` when it starts.
   - Which field tells how much of Fable's share is used shows only with a real Fable session, which the user does not start. The log line "Claude Code says how much of Fable's share of the plan is used" names it.
-  - A plan that waits on an Ollama model which is installed but not in `models.yaml` fails the check when app restarts while Ollama is away, because the installed models are only in memory. It passes again once Ollama answers. Seen in a test on 2027-01-01, older than commit 4b (it is from commit 2), and against decision 38. A model chosen in Settings is written to `models.yaml`, so it is not affected. Not fixed: the user decides.
+  - A plan that waits on an Ollama model which is installed but not in `models.yaml` fails the check when app restarts while Ollama is away, because the installed models are only in memory. It passes again once Ollama answers. Seen in a test on 2027-01-01, older than commit 4b (it is from commit 2), and against decision 38. A model chosen in Settings is written to `models.yaml`, so it is not affected. The user decided on 2027-01-01: left as it is until the small task after step 9 (DESIGN.md "Backlog", see "Notes for later phases").
   - Since step 8a commit 4a: migration 0010 adds the table `planner_models` when the new app starts. The Planner of a task from before gets the agents and models once more with the next แก้แผน, because the words of the lists have changed.
   - The images on this machine: this file said that they are from 2026-12-19 23:05, after 2fea72f, without the list of points, but the user's check of that list passed later. Not verified, so look before relying on it. App and runner have to be built together: the answer of `snapshot.list` (`next`, `differs`), `harness.call`, `SessionConfig.harness`, `synthetic` of `session.send`, since step 5 `runner.turns`, `session.turnOver` and `session.turnUnclear`, and since commit 2 the `ids` of `session.send` are new. With an older runner nothing would ever leave the queue, and it would refuse every message because of the `ids`. Migration 0007 adds two columns and 0008 a table when the new app starts.
   - Restores from before migration 0007 have no record of where they went. Their points say "เก็บไว้ก่อนย้อนไฟล์" and what changed after them. A restore that changed no file, or ended with an error, has none either.
@@ -392,7 +392,7 @@ After every step: `pnpm typecheck`, `pnpm lint` and `pnpm test` pass, each new b
   - New lines of main's protocol reach only main sessions started after them.
   - A `spawn_worker` that main had already written when the held notice arrived counts as told.
   - A decision that cannot go out waits in the mailbox and goes in front of the next message; until then the task is not at rest.
-  - Not checked, needs a real Ollama: "รอ Ollama ว่าง" on a worker with a local model.
+  - Not checked, needs a real Ollama (part 2 of the Ollama follow-up in DESIGN.md "Backlog"): an installed Ollama model as available in the pickers and in the Planner's input, and a worker that runs on one, including "รอ Ollama ว่าง".
 
 ## Found while planning
 
@@ -435,9 +435,10 @@ Worked out while planning, not decisions and not tested:
 
 ## Notes for later phases
 
-Carried over from Phase 2, with one new note for P4. The ones for P3 name their step.
+Carried over from Phase 2, with one new note for P4 and one for after step 9. The ones for P3 name their step.
 
 - P3, step 5: a running Planner does not count toward `sessions.max_concurrent` (DESIGN.md "Planner", P3 prompt).
+- After step 9 and before P4, a small task (the user, 2027-01-01): app remembers over a restart which models are installed in Ollama, and then the checks that need a real Ollama. DESIGN.md "Backlog", the entry "จำ model ที่ติดตั้งใน Ollama ข้าม restart". Until then the fault is known and left.
 - P5: the reviewer's `npm test`, looked at again when the sandbox works (DESIGN.md "`npm test` ของ `reviewer`" and the P5 prompt).
 - P4, shortening reports: the `compress` prompt keeps every file path, number and open issue. It has to keep the test command too, because the reviewer needs it. New on 2026-12-14.
 - P4, local jobs: write their usage with `usage.kind = local_job` (migration 0003). The Planner's numbers count only `planner` rows, so a local job that names a task is not charged to the Planner.
