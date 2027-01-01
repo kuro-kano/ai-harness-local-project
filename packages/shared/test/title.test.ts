@@ -45,7 +45,7 @@ describe('clipPlanTitle', () => {
     questions: [],
     assumptions: [],
   };
-  const ctx = { agents: [{ name: 'coder', role: 'both' as const }], modelIds: ['claude-sonnet-5-5'], maxWorkers: 0, taskBudgetCapUsd: 5 };
+  const ctx = { agents: [{ name: 'coder', role: 'both' as const, model: 'claude-sonnet-5-5' }], modelIds: ['claude-sonnet-5-5'], modelProblems: [], maxWorkers: 0, taskBudgetCapUsd: 5 };
 
   it('cuts a title over 60 characters, so it is not a validation error', () => {
     expect(validatePlan(plan, ctx)).toEqual(['title is longer than 60 characters']);

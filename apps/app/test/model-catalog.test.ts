@@ -197,6 +197,7 @@ describe('an ID that Claude Code does not list', () => {
     expect(await row('claude-opus-5-5')).toMatchObject({ checked: true, unavailable: 'not_found' });
     expect(h.ctx.agents.get('old')).toMatchObject({ state: 'warning', issues: [{ message: 'model: claude-opus-5-5 does not exist for this login.' }] });
     expect(h.ctx.catalog.ids()).not.toContain('claude-opus-5-5');
+    expect(h.ctx.catalog.problems()).toContainEqual({ id: 'claude-opus-5-5', reason: 'does not exist for this login' });
     expect((await startTask('old')).status).toBeGreaterThanOrEqual(400);
     // One that comes back is found by the next refresh.
     exists = true;
@@ -342,6 +343,10 @@ describe('Fable', () => {
     }
     expect((await call('POST', '/models', { id: 'claude-fable-5-1' })).status).toBe(400);
     expect(h.ctx.catalog.ids().filter((id) => id.includes('fable'))).toEqual([]);
+    // The same reason as in the picker, for what the page lists: an older version that only models.yaml has is not.
+    const off = 'is off, because it can use paid credits';
+    h.ctx.agents.save('teller', agentMd('teller', 'sonnet'));
+    expect(h.ctx.catalog.problems()).toEqual([{ id: 'fable', reason: off }, { id: 'claude-fable-9', reason: off }]);
     expect((await h.ctx.catalog.forPlanner()).filter((m) => m.id.includes('fable'))).toEqual([]);
     expect(runner.calls).toEqual([]);
     expect(modelCheck).not.toHaveBeenCalled();
@@ -507,6 +512,9 @@ describe('what the Planner may pick by itself', () => {
     h.ollama.version = null;
     await list();
     expect(why().slice(2)).toEqual(['ollama:qwen3 runs on Ollama, which does not answer.', 'ollama:gemma3 runs on Ollama, which does not answer.']);
+    // No reason against a plan (decision 38).
+    expect(h.ctx.catalog.problems().filter((m) => m.id.startsWith('ollama:'))).toEqual([]);
+    expect(h.ctx.catalog.ids()).toEqual(expect.arrayContaining(['ollama:qwen3', 'ollama:gemma3']));
   });
 
   it('has no switch for what is not in the list', async () => {

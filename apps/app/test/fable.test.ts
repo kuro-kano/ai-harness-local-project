@@ -203,7 +203,7 @@ describe('the Planner on Fable', () => {
     await waitUntil(() => task(taskId).plannerStatus === 'ready');
     await fable(false);
     const [plan] = (await detail(taskId)).plans;
-    expect(plan!.warnings).toEqual(['main: model "fable" is not in the list of models']);
+    expect(plan!.warnings).toEqual(['main: model "fable" is off, because it can use paid credits']);
     expect(await call('POST', `/plans/${plan!.id}/approve`)).toMatchObject({ status: 400, code: 'plan_invalid' });
     expect((await call('POST', `/plans/${plan!.id}/revise`, { feedback: 'Smaller' })).code).toBe('fable_off');
     await call('PUT', `/plans/${plan!.id}/edits`, { edited: { ...PLAN, main: { ...PLAN.main, model: 'sonnet' } } });

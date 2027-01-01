@@ -12,6 +12,7 @@ import {
   clipPlanTitle,
   diffPlans,
   planJsonSchema,
+  planModelProblem,
   titleFromRequest,
   validatePlan,
   providerOf,
@@ -61,7 +62,8 @@ import { asSdkMessage, isRecord, turnOutcome } from '../sessions/messages.ts';
 import type { SdkMessage } from '../sessions/messages.ts';
 import { UsageTracker } from '../sessions/usage-tracker.ts';
 import { buildPlannerInput, buildRedraftMessage, buildReplayMessage, buildRetryMessage, buildRevisionMessage, catalogText, hasCatalog, hasThisCatalog, isRetryMessage, withNewCatalog } from './input.ts';
-import type { PlannerCatalog, PlannerTurn } from './input.ts';
+import type { PickedModel, PlannerCatalog, PlannerTurn } from './input.ts';
+import { modelPicks } from './picks.ts';
 import type { PlannerTraffic } from './traffic.ts';
 
 /** Runner session ids of Planners: `planner-<task id>` (DESIGN.md "Planner"). */
@@ -114,7 +116,7 @@ export type PlannerServiceDeps = {
   db: Db;
   log: Logger;
   settings: Pick<SettingsService, 'get'>;
-  models: Pick<ModelCatalog, 'cannotRun' | 'describe' | 'effort' | 'forStart' | 'forPlanner' | 'isOff' | 'problem' | 'requirePick'>;
+  models: Pick<ModelCatalog, 'cannotRun' | 'describe' | 'effort' | 'forStart' | 'forPlanner' | 'isOff' | 'problem' | 'requirePick' | 'resolve'>;
   agents: Pick<AgentsService, 'list' | 'ready' | 'forSession'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
   runner: Pick<RunnerHub, 'request' | 'hello'>;
@@ -208,6 +210,7 @@ export class PlannerService implements PlannerTraffic {
       feedback: request.feedback,
       answers: request.answers,
       edits: plan.editedJson ? diffPlans(plan.json, plan.editedJson) : [],
+      picks: this.#picks(task),
     });
     const text = this.#withCatalogIfNew(task, catalog, revision);
     this.#newDraft(task.id, () => this.#addTurn(task.id, 'user', text));
@@ -658,6 +661,21 @@ export class PlannerService implements PlannerTraffic {
       if (task.plannerSdkSessionId === null || i === 0 || turns[i + 1]?.role === 'assistant') return message;
     }
     return withNewCatalog(text, message);
+  }
+
+  /**
+   * The models that the user picked in the card and that the plan that waits still has, each with why it does not pass
+   * the check of a plan any more (decisions 44 to 46).
+   */
+  #picks(task: TaskRow): PickedModel[] {
+    const { db, models, tasks: reader } = this.#deps;
+    const versions = db.select({ json: plans.json, editedJson: plans.editedJson }).from(plans).where(eq(plans.taskId, task.id)).orderBy(asc(plans.version)).all();
+    const check = reader.planValidation(task.budgetCapUsd);
+    return modelPicks(versions, (model) => models.resolve(model)).map(({ key, model }) => ({
+      path: key === 'main' ? 'main.model' : `workers.${key}.model`,
+      model,
+      problem: planModelProblem(model, check),
+    }));
   }
 
   // --- the runner -----------------------------------------------------------

@@ -21,11 +21,13 @@ const PICKED_BY_DEFAULT: readonly string[] = ['opus', 'sonnet', 'haiku'];
 
 /** Why a model cannot run now, as it goes on after its name. */
 const CANNOT_RUN: Record<ModelUnavailable, string> = {
-  fable_off: 'is off, because it can use paid credits. Turn on "plan ของฉันรวม Fable" in Settings if your plan includes it.',
-  not_found: 'does not exist for this login.',
-  ollama_unreachable: 'runs on Ollama, which does not answer.',
-  not_installed: 'is not installed in Ollama.',
+  fable_off: 'is off, because it can use paid credits',
+  not_found: 'does not exist for this login',
+  ollama_unreachable: 'runs on Ollama, which does not answer',
+  not_installed: 'is not installed in Ollama',
 };
+/** What the user can do about `fable_off`. */
+const TURN_ON_FABLE = 'Turn on "plan ของฉันรวม Fable" in Settings if your plan includes it.';
 
 type Row = typeof modelsTable.$inferSelect;
 
@@ -129,7 +131,7 @@ export class ModelCatalog {
     return code && this.#why(id, code);
   }
 
-  #why = (id: string, code: ModelUnavailable) => `${code === 'fable_off' ? this.label(id) : id} ${CANNOT_RUN[code]}`;
+  #why = (id: string, code: ModelUnavailable) => (code === 'fable_off' ? `${this.label(id)} ${CANNOT_RUN[code]}. ${TURN_ON_FABLE}` : `${id} ${CANNOT_RUN[code]}.`);
 
   #unavailable(id: string): ModelUnavailable | null {
     if (providerOf(id) === 'ollama') {
@@ -161,6 +163,18 @@ export class ModelCatalog {
       ...this.#pulled.map(ollamaModelId),
     ];
     return [...new Set(known)].filter((id) => this.problem(id) === null);
+  }
+
+  /**
+   * The Claude models of the page that a plan may not name, each with the reason that the picker gives too, as it
+   * goes on after the ID (decision 49). Ollama being away is none (decision 38).
+   */
+  problems(): { id: string; reason: string }[] {
+    const listed = new Set(this.#listed().flatMap((r) => [r.id, r.model]));
+    return [...listed].flatMap((id) => {
+      const code = this.#unavailable(id);
+      return code ? [{ id, reason: CANNOT_RUN[code] }] : [];
+    });
   }
 
   /**

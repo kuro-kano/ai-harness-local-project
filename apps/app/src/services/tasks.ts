@@ -5,6 +5,7 @@ import type { AgentsService } from '../agents/service.ts';
 import type { Db } from '../db/client.ts';
 import { events, plannerTurns, plans, sessions, tasks, usage, workspaces } from '../db/schema.ts';
 import { isRetryMessage } from '../planner/input.ts';
+import { picksInPlan } from '../planner/picks.ts';
 import { sessionMode } from '../sessions/config-builder.ts';
 import type { ApprovalsService } from './approvals.ts';
 import type { ModelCatalog } from './model-catalog.ts';
@@ -16,7 +17,7 @@ export type TasksServiceDeps = {
   approvals: Pick<ApprovalsService, 'pendingForTask'>;
   events: Pick<SessionEventsService, 'last'>;
   agents: Pick<AgentsService, 'ready'>;
-  models: Pick<ModelCatalog, 'effort' | 'ids'>;
+  models: Pick<ModelCatalog, 'effort' | 'ids' | 'problems' | 'resolve'>;
   settings: Pick<SettingsService, 'get'>;
   /** What each node of the session line says (`SessionManager.nodesOf`). */
   lines: {
@@ -38,15 +39,15 @@ export class TasksService {
 
   /** What a plan of a task with this cap is checked against now (DESIGN.md "Plan"). */
   planValidation(taskBudgetCapUsd: number): PlanValidationContext {
-    let modelIds: string[] = [];
+    let models: Pick<PlanValidationContext, 'modelIds' | 'modelProblems'> = { modelIds: [], modelProblems: [] };
     try {
-      modelIds = this.#deps.models.ids();
+      models = { modelIds: this.#deps.models.ids(), modelProblems: this.#deps.models.problems() };
     } catch {
       // A broken models.yaml: every model is unknown, as the Agents page says too.
     }
     return {
-      agents: this.#deps.agents.ready({ anyModel: true }).map(({ name, frontmatter }) => ({ name, role: frontmatter.role })),
-      modelIds,
+      agents: this.#deps.agents.ready({ anyModel: true }).map(({ name, frontmatter }) => ({ name, role: frontmatter.role, model: frontmatter.model })),
+      ...models,
       maxWorkers: this.#deps.settings.get('workers.max_per_plan'),
       taskBudgetCapUsd,
     };
@@ -144,6 +145,7 @@ export class TasksService {
         autoAccept: p.autoAcceptJson ?? [],
         // Worked out on every read, against the agents and models of now. Only a proposed plan can still change.
         warnings: p.status === 'proposed' ? validatePlan(p.editedJson ?? p.json, planValidation) : [],
+        picks: p.status === 'proposed' ? picksInPlan(planRows.filter((row) => row.version < p.version).reverse(), p.json, (model) => this.#deps.models.resolve(model)) : [],
         ...this.#draft(id, drafts.get(p.id)),
       }),
     );

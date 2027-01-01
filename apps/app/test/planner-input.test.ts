@@ -70,8 +70,13 @@ describe('the Planner system prompt', () => {
     const rule = loadPlannerPrompt().split('\n').find((line) => line.startsWith('- Pick agent, model and effort'))!;
     expect(rule).toContain("A model is an id from the list of models, or the agent's own model, which is always allowed for that agent.");
     expect(rule).toContain('Never name any other model, not even one from the examples below when it is not in the list.');
-    expect(rule).toContain('Only a model that the user picked in the card stays');
+    expect(rule).toContain('Only a model that the user picked in the card stays, whatever the list says, unless a message says that it cannot run now.');
     expect(rule).toMatch(/Prefer the cheapest fit of what you may use, for example haiku .* sonnet .* opus .* local models/);
+  });
+
+  it('keeps the key of a worker over a revision, because the card matches its rows by it', () => {
+    const rule = loadPlannerPrompt().split('\n').find((line) => line.startsWith('- On revision:'))!;
+    expect(rule).toContain('A worker that stays keeps its key, and a new worker gets a key that no earlier version had.');
   });
 
   it('is read at start-up, and an empty file stops the app', async () => {
@@ -319,6 +324,41 @@ Keep it short.
     const message = buildRevisionMessage({ edits: diffPlans(plan({ workers: [worker] }), plan({ workers: [{ ...worker, brief: 'New.', run: 'manual' }] })) });
     expect(message).toContain('- workers.w1.brief: the new text is in the edited_text block for it below\n- workers.w1.run from "auto" to "manual"');
     expect(message.endsWith('<edited_text field="workers.w1.brief">\nNew.\n</edited_text>')).toBe(true);
+  });
+});
+
+describe('buildRevisionMessage with the models that the user picked', () => {
+  const worker = { key: 'w1', agent: 'coder', model: 'sonnet', effort: 'medium' as const, budget_usd: 1, brief: 'Old.', depends_on: [], run: 'auto' as const };
+  const before = plan({ workers: [worker] });
+  const edits = diffPlans(before, plan({ workers: [{ ...worker, model: 'claude-opus-5-5', brief: 'New.' }] }));
+  const mine = { path: 'workers.w1.model', model: 'claude-opus-5-5', problem: null };
+
+  it('names one of an earlier version by itself, and one of this version only among the edits', () => {
+    expect(buildRevisionMessage({ feedback: 'Shorter.', picks: [{ path: 'main.model', model: 'haiku', problem: null }, mine], edits })).toBe(`Revise the plan.
+
+Feedback from the user:
+Shorter.
+
+The user picked these models in the card of an earlier version. Keep them unless the feedback asks for something else:
+- main.model: "haiku"
+
+The user changed the plan in the card before this message. Keep these changes unless the feedback asks for something else:
+- workers.w1.model from "sonnet" to "claude-opus-5-5"
+- workers.w1.brief: the new text is in the edited_text block for it below
+
+<edited_text field="workers.w1.brief">
+New.
+</edited_text>`);
+  });
+
+  it('asks for another model instead of one that cannot run now, and keeps the other edits of that row', () => {
+    const message = buildRevisionMessage({ feedback: 'Shorter.', picks: [{ ...mine, problem: 'is not in the list of models' }], edits });
+    expect(message).toContain('The user picked these models in the card, but they cannot run now. Choose another model for each of these rows:\n- workers.w1.model: "claude-opus-5-5" is not in the list of models\n\n');
+    expect(message).not.toContain('from "sonnet" to');
+    expect(message).not.toContain('earlier version');
+    expect(message).toContain('- workers.w1.brief: the new text');
+    // Nothing left to keep: no heading without a list.
+    expect(buildRevisionMessage({ feedback: 'x', picks: [{ ...mine, problem: 'is off' }], edits: edits.slice(0, 1) })).not.toContain('Keep these changes');
   });
 });
 

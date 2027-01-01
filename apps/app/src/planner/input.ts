@@ -174,16 +174,34 @@ export type Revision = {
   answers?: PlanAnswers;
   /** The card's edits: diffPlans(the proposed plan, the edited one). */
   edits?: readonly PlanChange[];
+  /** The models that the user picked in the card, in this version or an earlier one (decisions 44 to 46). */
+  picks?: readonly PickedModel[];
 };
 
-/** One revise message: the feedback, the answers, then the edits made in the card first (DESIGN.md "วางแผน" item 6). */
-export function buildRevisionMessage({ feedback, answers = {}, edits = [] }: Revision): string {
+/** `path` as in the edits. `problem`: why it cannot run now, as it goes on after the ID. */
+export type PickedModel = { path: string; model: string; problem: string | null };
+
+/**
+ * One revise message: the feedback, the answers, the models picked in the card before, then the edits made in the card
+ * (DESIGN.md "วางแผน" item 6). Each pick is in it once: with the edits, as an earlier one, or as one that cannot run now.
+ */
+export function buildRevisionMessage({ feedback, answers = {}, edits: allEdits = [], picks = [] }: Revision): string {
+  const lost = picks.filter((pick) => pick.problem !== null);
+  const edits = allEdits.filter((change) => !lost.some((pick) => pick.path === change.path));
+  const earlier = picks.filter((pick) => pick.problem === null && !edits.some((change) => change.path === pick.path));
   const parts = ['Revise the plan.'];
   if (feedback?.trim()) parts.push(`Feedback from the user:\n${feedback.trim()}`);
 
   const answered = Object.entries(answers);
   if (answered.length > 0) {
     parts.push(['Answers to your questions (question → answer):', ...answered.map(([question, chosen]) => `- ${indented(question)} → ${indented(chosen.join(', '))}`)].join('\n'));
+  }
+
+  if (lost.length > 0) {
+    parts.push(['The user picked these models in the card, but they cannot run now. Choose another model for each of these rows:', ...lost.map(({ path, model, problem }) => `- ${path}: ${JSON.stringify(model)} ${problem}`)].join('\n'));
+  }
+  if (earlier.length > 0) {
+    parts.push(['The user picked these models in the card of an earlier version. Keep them unless the feedback asks for something else:', ...earlier.map(({ path, model }) => `- ${path}: ${JSON.stringify(model)}`)].join('\n'));
   }
 
   if (edits.length > 0) {

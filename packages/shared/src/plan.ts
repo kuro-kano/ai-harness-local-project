@@ -87,13 +87,26 @@ export const PLAN_TITLE_MAX = 60;
 
 /** What validatePlan checks a plan against. The Task view gets it too, to check inline edits. */
 export const PlanValidationContext = z.object({
-  agents: z.array(z.object({ name: z.string(), role: AgentRole })),
+  /** `model`: the agent's own. validatePlan does not look at it; the card never warns about it at a row of that agent. */
+  agents: z.array(z.object({ name: z.string(), role: AgentRole, model: z.string() })),
+  /** The models that a plan may name. */
   modelIds: z.array(z.string()),
+  /** The others of the list, each with why it cannot run now, as it goes on after the ID. */
+  modelProblems: z.array(z.object({ id: z.string(), reason: z.string() })),
   /** `workers.max_per_plan`. */
   maxWorkers: z.number().int().nonnegative(),
   taskBudgetCapUsd: z.number(),
 });
 export type PlanValidationContext = z.infer<typeof PlanValidationContext>;
+
+/**
+ * Why a plan may not name this model now, as it goes on after the ID, or null. The one reason for the check of a plan
+ * and for a revise message (DESIGN.md "เลือก model ได้อิสระ", decision 49).
+ */
+export function planModelProblem(model: string, { modelIds, modelProblems }: Pick<PlanValidationContext, 'modelIds' | 'modelProblems'>): string | null {
+  if (modelIds.includes(model)) return null;
+  return modelProblems.find(({ id }) => id === model)?.reason ?? 'is not in the list of models';
+}
 
 /**
  * The checks DESIGN.md "Plan" lists for after the Planner answers. Returns readable
@@ -102,7 +115,10 @@ export type PlanValidationContext = z.infer<typeof PlanValidationContext>;
 export function validatePlan(plan: Plan, ctx: PlanValidationContext): string[] {
   const errors: string[] = [];
   const agents = new Map(ctx.agents.map((a) => [a.name, a.role]));
-  const models = new Set(ctx.modelIds);
+  const checkModel = (name: string, model: string) => {
+    const problem = planModelProblem(model, ctx);
+    if (problem) errors.push(`${name}: model "${model}" ${problem}`);
+  };
 
   if ([...plan.title].length > PLAN_TITLE_MAX) {
     errors.push(`title is longer than ${PLAN_TITLE_MAX} characters`);
@@ -120,7 +136,7 @@ export function validatePlan(plan: Plan, ctx: PlanValidationContext): string[] {
   const mainRole = agents.get(plan.main.agent);
   if (mainRole === undefined) errors.push(`main: agent "${plan.main.agent}" does not exist`);
   else if (!canRunAs(mainRole, 'main')) errors.push(`main: agent "${plan.main.agent}" cannot run as main`);
-  if (!models.has(plan.main.model)) errors.push(`main: model "${plan.main.model}" is not in the list of models`);
+  checkModel('main', plan.main.model);
   if (!(plan.main.budget_usd > 0)) errors.push('main: budget_usd must be greater than 0');
 
   const keys = new Set<string>();
@@ -131,7 +147,7 @@ export function validatePlan(plan: Plan, ctx: PlanValidationContext): string[] {
     const role = agents.get(w.agent);
     if (role === undefined) errors.push(`${w.key}: agent "${w.agent}" does not exist`);
     else if (!canRunAs(role, 'worker')) errors.push(`${w.key}: agent "${w.agent}" cannot run as a worker`);
-    if (!models.has(w.model)) errors.push(`${w.key}: model "${w.model}" is not in the list of models`);
+    checkModel(w.key, w.model);
     if (!(w.budget_usd > 0)) errors.push(`${w.key}: budget_usd must be greater than 0`);
   }
   for (const w of plan.workers) {

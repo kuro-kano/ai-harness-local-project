@@ -69,6 +69,9 @@ export function modelProblem(list: ModelList, id: string, { unlisted = false } =
   return 'ไม่มีในรายการ model';
 }
 
+/** Whether the switch that lets the Planner pick a stored model by itself is off. One that is not in the list has none. */
+export const plannerSwitchOff = (list: ModelList, id: string) => rowOf(list, id)?.plannerPicks === false;
+
 export type ModelOption = { value: string; text: string; disabled: boolean };
 
 /**

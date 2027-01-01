@@ -35,11 +35,12 @@ const basePlan = (): Plan => ({
 
 const ctx: PlanValidationContext = PlanValidationContext.parse({
   agents: [
-    { name: 'orchestrator', role: 'main' },
-    { name: 'researcher', role: 'worker' },
-    { name: 'coder', role: 'both' },
+    { name: 'orchestrator', role: 'main', model: 'opus' },
+    { name: 'researcher', role: 'worker', model: 'sonnet' },
+    { name: 'coder', role: 'both', model: 'sonnet' },
   ],
   modelIds: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+  modelProblems: [{ id: 'claude-fable-5-2', reason: 'is off, because it can use paid credits' }],
   maxWorkers: 5,
   taskBudgetCapUsd: 2,
 });
@@ -181,6 +182,13 @@ describe('validatePlan', () => {
     const p = basePlan();
     p.workers[0]!.model = 'gpt-9';
     expect(validatePlan(p, ctx)).toContain('w1: model "gpt-9" is not in the list of models');
+  });
+
+  it('says why a model of the list cannot run, for main and for a worker', () => {
+    const p = basePlan();
+    p.main.model = 'claude-fable-5-2';
+    p.workers[1]!.model = 'claude-fable-5-2';
+    expect(validatePlan(p, ctx)).toEqual(['main: model "claude-fable-5-2" is off, because it can use paid credits', 'w2: model "claude-fable-5-2" is off, because it can use paid credits']);
   });
 
   it('checks duplicate keys, unknown dependencies and cycles', () => {

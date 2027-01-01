@@ -682,6 +682,11 @@ export const PlanVersionDto = z.object({
   autoAccept: z.array(z.string()),
   /** validatePlan of `edited ?? plan` (what Confirm checks) against the agents, models and cap of now. Only for the proposed plan; empty for others. */
   warnings: z.array(z.string()),
+  /**
+   * The models that the user had picked on the card of the plan before this one, by row: whether this version `kept`
+   * it or has another model there (DESIGN.md "เลือก model ได้อิสระ", decision 45). Only for the proposed plan.
+   */
+  picks: z.array(z.object({ key: z.string(), model: z.string(), kept: z.boolean() })),
   /** What was sent that led to this version: the request for the first draft, then the revise message. */
   message: z.string().nullable(),
   /** From the usage rows of its draft. Null without a draft (the skip path). */

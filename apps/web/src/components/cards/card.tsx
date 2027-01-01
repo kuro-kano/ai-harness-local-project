@@ -100,4 +100,13 @@ export function ErrorText({ error, prefix = '' }: { error: unknown; prefix?: str
 
 export const CardButtons = ({ children }: { children: ReactNode }) => <div className="flex flex-wrap gap-2">{children}</div>;
 export const CardText = ({ children }: { children: ReactNode }) => <p className="m-0 text-body leading-[1.65]">{children}</p>;
+/** Something to know that stops nothing. What stops something is an error. */
+export const CardWarning = ({ children }: { children: ReactNode }) => (
+  <p className="m-0 flex items-start gap-2 text-small">
+    <span className="pt-1.5">
+      <Lamp small lamp="hold" />
+    </span>
+    <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+  </p>
+);
 export const CardHint = ({ children }: { children: ReactNode }) => <p className="m-0 text-small text-muted [overflow-wrap:anywhere]">{children}</p>;

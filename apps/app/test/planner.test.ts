@@ -1268,4 +1268,115 @@ describe('the agents and models that the Planner gets', () => {
     await createTask();
     expect(offered(messages()[0]!).agents).toEqual(['local', 'reader']);
   });
+
+  describe('and the models that the user picked in the card', () => {
+    const OPUS = 'claude-opus-5-5';
+    const EARLIER = 'The user picked these models in the card of an earlier version.';
+    const GONE = 'The user picked these models in the card, but they cannot run now.';
+    const team = (w1: Partial<PlanWorker>, main: Partial<Plan['main']> = {}): Plan => ({ ...TEAM, main: { ...TEAM.main, ...main }, workers: [{ ...TEAM.workers[0]!, ...w1 }, TEAM.workers[1]!] });
+    const latest = async (taskId: string) => (await detail(taskId)).plans[0]!;
+    /** Changes the plan that waits in the card, revises it, and lets the Planner answer with `next`. Gives what the Planner got. */
+    async function card(taskId: string, edited: Plan | null, next: Plan): Promise<string> {
+      const { id } = versions(taskId).at(-1)!;
+      if (edited) expect((await saveEdits(id, edited)).status).toBe(200);
+      const before = messages().length;
+      expect(await post(`/plans/${id}/revise`, { feedback: 'Shorter briefs.' })).toMatchObject({ status: 202 });
+      await play(taskId, INIT, answer(next));
+      await settled(taskId);
+      // One message, so nothing was sent back.
+      expect(messages()).toHaveLength(before + 1);
+      return messages().at(-1)!;
+    }
+
+    it('a model whose switch is off is no error: nothing goes back to the Planner, and Confirm works', async () => {
+      await start();
+      await pick('opus', false);
+      const taskId = await waiting(team({ model: 'opus' }, { model: OPUS }));
+      expect(messages()).toHaveLength(1);
+      expect(await latest(taskId)).toMatchObject({ version: 1, warnings: [], picks: [] });
+      expect((await post(`/plans/${versions(taskId)[0]!.id}/approve`)).status).toBe(200);
+    });
+
+    it('are in every later message, each once, while the plan has them, and the newest at a row counts', async () => {
+      await start();
+      await pick('opus', false);
+      const taskId = await waiting(TEAM);
+      const first = await card(taskId, team({ model: OPUS }, { model: 'claude-haiku-5-5' }), team({ model: 'opus' }, { model: 'haiku' }));
+      expect(first).toContain(`- main.model from "claude-sonnet-5-5" to "claude-haiku-5-5"\n- workers.w1.model from "claude-sonnet-5-5" to "${OPUS}"`);
+      expect(first).not.toContain(EARLIER);
+      expect((await latest(taskId)).picks).toEqual([{ key: 'main', model: 'claude-haiku-5-5', kept: true }, { key: 'w1', model: OPUS, kept: true }]);
+
+      const second = await card(taskId, null, team({ model: 'opus' }, { model: 'haiku' }));
+      expect(second).toContain(`${EARLIER} Keep them unless the feedback asks for something else:\n- main.model: "haiku"\n- workers.w1.model: "opus"`);
+
+      const third = await card(taskId, team({ model: 'opus' }, { model: 'claude-sonnet-5-5' }), team({ model: 'opus' }, { model: 'sonnet' }));
+      expect(third).toContain('- main.model from "haiku" to "claude-sonnet-5-5"');
+      expect(third.match(/main\.model/gu)).toHaveLength(1);
+      expect(third.match(/workers\.w1\.model/gu)).toHaveLength(1);
+      expect((await latest(taskId)).picks).toEqual([{ key: 'main', model: 'claude-sonnet-5-5', kept: true }, { key: 'w1', model: 'opus', kept: true }]);
+    });
+
+    it('a new version with another model says so once, and the pick is over with the next revise', async () => {
+      await start();
+      const taskId = await waiting(TEAM);
+      await card(taskId, team({ model: OPUS }), team({ model: 'haiku' }));
+      // App does not put it back.
+      expect(versions(taskId).at(-1)).toMatchObject({ editedJson: null, json: { workers: [{ model: 'haiku' }, {}] } });
+      expect((await latest(taskId)).picks).toEqual([{ key: 'w1', model: OPUS, kept: false }]);
+      const next = await card(taskId, null, team({ model: OPUS }));
+      expect(next).toBe('Revise the plan.\n\nFeedback from the user:\nShorter briefs.');
+      // Back by the Planner's own choice.
+      expect((await latest(taskId)).picks).toEqual([]);
+      const older = (await detail(taskId)).plans.slice(1);
+      expect(older.map((p) => p.picks)).toEqual([[], []]);
+    });
+
+    it('one that cannot run any more: the message says why and asks for another, in its own version and in a later one', async () => {
+      await start();
+      await h.ctx.settings.update({ 'models.fable_included': true });
+      await h.ctx.catalog.add('claude-opus-8');
+      const taskId = await waiting(TEAM);
+      await card(taskId, team({ model: 'claude-opus-8' }), team({ model: 'claude-opus-8' }));
+      h.ctx.catalog.remove('claude-opus-8');
+      const edited = team({ model: 'claude-opus-8' }, { model: 'claude-fable-5-2', budget_usd: 1 });
+      expect((await saveEdits(versions(taskId).at(-1)!.id, edited)).status).toBe(200);
+      await h.ctx.settings.update({ 'models.fable_included': false });
+      const message = await card(taskId, null, TEAM);
+      expect(message).toContain(
+        `${GONE} Choose another model for each of these rows:\n- main.model: "claude-fable-5-2" is off, because it can use paid credits\n- workers.w1.model: "claude-opus-8" is not in the list of models\n\n`,
+      );
+      expect(message).not.toContain(EARLIER);
+      expect(message).not.toContain('main.model from');
+      expect(message).toContain('- main.budget_usd from 2 to 1');
+      expect(await latest(taskId)).toMatchObject({ warnings: [], picks: [{ key: 'main', model: 'claude-fable-5-2', kept: false }, { key: 'w1', model: 'claude-opus-8', kept: false }] });
+    });
+
+    it('one on Ollama stays while Ollama does not answer', async () => {
+      await start(QWEN);
+      h.ctx.models.addOllamaModels(['qwen3:8b']);
+      const local = team({ model: 'ollama:qwen3:8b' });
+      const taskId = await waiting(TEAM);
+      await card(taskId, local, local);
+      h.ollama.version = null;
+      const message = await card(taskId, null, local);
+      expect(message).toContain(`${EARLIER} Keep them unless the feedback asks for something else:\n- workers.w1.model: "ollama:qwen3:8b"`);
+      expect(message).not.toContain(GONE);
+      expect((await latest(taskId)).warnings).toEqual([]);
+    });
+
+    it('a model of the list that cannot run goes back once, with its reason', async () => {
+      await start();
+      const taskId = await createTask();
+      await play(taskId, INIT, answer(team({}, { model: 'claude-fable-5-2' })));
+      await waitUntil(() => messages().length === 2);
+      expect(messages()[1]).toContain('- main: model "claude-fable-5-2" is off, because it can use paid credits\n');
+      await play(taskId, INIT, answer(team({}, { model: 'claude-fable-5-2' })));
+      await settled(taskId);
+      const waits = await latest(taskId);
+      expect(waits.warnings).toEqual(['main: model "claude-fable-5-2" is off, because it can use paid credits']);
+      const refused = await post(`/plans/${waits.id}/approve`);
+      expect(refused).toMatchObject({ status: 400, code: 'plan_invalid' });
+      expect(refused.body.error.details).toEqual(waits.warnings);
+    });
+  });
 });

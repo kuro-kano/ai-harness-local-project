@@ -150,15 +150,16 @@ describe('plan validation for the card', () => {
     // local-helper has no Ollama model in a fresh harness, but a plan names the model of each session itself.
     expect(planValidation).toEqual({
       agents: [
-        { name: 'assistant', role: 'main' },
-        { name: 'coder', role: 'both' },
-        { name: 'local-helper', role: 'worker' },
-        { name: 'orchestrator', role: 'main' },
-        { name: 'researcher', role: 'worker' },
-        { name: 'reviewer', role: 'worker' },
-        { name: 'writer', role: 'both' },
+        { name: 'assistant', role: 'main', model: 'sonnet' },
+        { name: 'coder', role: 'both', model: 'sonnet' },
+        { name: 'local-helper', role: 'worker', model: 'ollama:choose-a-model' },
+        { name: 'orchestrator', role: 'main', model: 'opus' },
+        { name: 'researcher', role: 'worker', model: 'sonnet' },
+        { name: 'reviewer', role: 'worker', model: 'sonnet' },
+        { name: 'writer', role: 'both', model: 'sonnet' },
       ],
       modelIds: ['opus', 'sonnet', 'haiku', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+      modelProblems: ['fable', 'claude-fable-5-2'].map((id) => ({ id, reason: 'is off, because it can use paid credits' })),
       maxWorkers: 5,
       taskBudgetCapUsd: 2,
     });

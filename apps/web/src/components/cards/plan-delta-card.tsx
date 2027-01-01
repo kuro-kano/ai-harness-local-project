@@ -6,12 +6,11 @@ import { formatTime, formatUsd } from '@/lib/format.ts';
 import { effortChoice, versionOf } from '@/lib/models.ts';
 import { useDecide, useModels } from '@/lib/queries.ts';
 import { AutoAcceptSwitch } from '../auto-accept-switch.tsx';
-import { Lamp } from '../lamp.tsx';
 import { EffortSelect, ModelSelect } from '../model-picker.tsx';
 import { Button } from '../ui/button.tsx';
 import { Input } from '../ui/input.tsx';
 import { Label } from '../ui/label.tsx';
-import { Card, CardButtons, CardHint } from './card.tsx';
+import { Card, CardButtons, CardHint, CardWarning } from './card.tsx';
 
 type DeltaCard = Extract<PendingApproval, { kind: 'plan_delta' }>;
 
@@ -85,12 +84,7 @@ export function PlanDeltaCard({ card, who, first, cooldown }: { card: DeltaCard;
         </pre>
       </div>
       {warnings.map((warning) => (
-        <p key={warning.kind} className="m-0 flex items-start gap-2 text-small">
-          <span className="pt-1.5">
-            <Lamp small lamp="hold" />
-          </span>
-          <span>{warningText(warning, key)}</span>
-        </p>
+        <CardWarning key={warning.kind}>{warningText(warning, key)}</CardWarning>
       ))}
       {local ? null : (
         <div className="flex flex-col gap-1">

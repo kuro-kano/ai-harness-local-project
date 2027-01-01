@@ -86,8 +86,8 @@ describe('what the card shows', () => {
       ],
     };
     const models = ['claude-opus-5-5', 'claude-sonnet-5-5', 'ollama:qwen3:8b'];
-    const agents = [{ name: 'writer', role: 'both' as const }, { name: 'researcher', role: 'worker' as const }, { name: 'local-helper', role: 'worker' as const }];
-    openTask(waiting(plan, {}, { planValidation: { agents, modelIds: models, maxWorkers: 2, taskBudgetCapUsd: 5 } }), WITH_OLLAMA);
+    const agents = [{ name: 'writer', role: 'both' as const, model: 'sonnet' }, { name: 'researcher', role: 'worker' as const, model: 'sonnet' }, { name: 'local-helper', role: 'worker' as const, model: 'ollama:qwen3:8b' }];
+    openTask(waiting(plan, {}, { planValidation: { agents, modelIds: models, modelProblems: [], maxWorkers: 2, taskBudgetCapUsd: 5 } }), WITH_OLLAMA);
     const c = await card();
     expect(c.getByText(/v1 · budget รวม/)).toHaveTextContent('v1 · budget รวม $2.50');
     const table = within(c.getByRole('table', { name: 'Session ตามแผนนี้' }));
@@ -540,6 +540,78 @@ describe('the edits, stored on app', () => {
     // App has them: picked no more.
     expect(box).not.toHaveAccessibleDescription();
     expect(c.getByRole('button', { name: /README และ docs\// })).toHaveAttribute('aria-pressed', 'false');
+  });
+});
+
+describe('what a row says about the model that the Planner gave it', () => {
+  const OFF = 'สวิตช์ "Planner เลือกเองได้" ของ Opus 5.5 ปิดอยู่';
+  const LOST = 'คุณเลือก Opus 5.5 ไว้ในแผนก่อนหน้า แผนนี้ใช้ model อื่น';
+  const worker = { key: 'w1', agent: 'researcher', model: 'claude-opus-5-5', effort: 'medium' as const, budget_usd: 0.1, brief: 'Read.', depends_on: [], run: 'auto' as const };
+  const team = (main: string, w1: string): Plan => ({ ...asked({ questions: [] }), mode: 'orchestrated', main: { ...asked().main, model: main }, workers: [{ ...worker, model: w1 }] });
+  const check = (own: string, modelIds = ['opus', 'sonnet', 'haiku', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) => ({
+    ...taskDetail().planValidation,
+    agents: [{ name: 'writer', role: 'both' as const, model: 'sonnet' }, { name: 'researcher', role: 'worker' as const, model: own }],
+    modelIds,
+  });
+  /** The list with the switch of Opus off. */
+  const OPUS_OFF = { 'GET /models': { ...modelsResponse(), models: modelsResponse().models.map((m) => (m.id === 'opus' ? { ...m, plannerPicks: false } : m)) } };
+  const open = async (plan: Plan, picks: PlanVersionDto['picks'] = [], { own = 'sonnet', models = OPUS_OFF as Record<string, unknown>, modelIds = undefined as string[] | undefined } = {}) => {
+    const opened = openTask(waiting(plan, { picks }, { planValidation: check(own, modelIds) }), { ...models, 'POST /plans/p1/approve': { sessionId: 's1' } });
+    const c = await card();
+    const model = (name: string) => c.getByRole('combobox', { name: `Model ของ ${name}` });
+    await waitFor(() => expect(within(model('main')).getAllByRole('option').length).toBeGreaterThan(1));
+    return { ...opened, c, model };
+  };
+
+  it('that its switch is off, for main and for a worker, by family or full ID; it is no check and Confirm works', async () => {
+    const { user, writes, c, model } = await open(team('opus', 'claude-opus-5-5'));
+    expect(model('main')).toHaveAccessibleDescription(OFF);
+    expect(model('w1')).toHaveAccessibleDescription(OFF);
+    expect(c.queryByRole('region', { name: 'คำเตือนจากการตรวจ' })).not.toBeInTheDocument();
+    await user.click(c.getByRole('button', { name: /ยืนยันแผน/ }));
+    await waitFor(() => expect(writes().map((w) => w.path)).toEqual(['/plans/p1/approve']));
+  });
+
+  it('nothing for a model whose switch is on, and nothing for the own model of the agent', async () => {
+    const { model } = await open(team('claude-sonnet-5-5', 'claude-opus-5-5'), [], { own: 'opus' });
+    expect(model('main')).not.toHaveAccessibleDescription();
+    expect(model('w1')).not.toHaveAccessibleDescription();
+  });
+
+  it('nothing for a model that the user picks here, or picked before and that this version kept', async () => {
+    const { user, model } = await open(team('claude-sonnet-5-5', 'opus'), [{ key: 'w1', model: 'claude-opus-5-5', kept: true }]);
+    expect(model('w1')).not.toHaveAccessibleDescription();
+    await user.selectOptions(model('main'), 'claude-opus-5-5');
+    expect(model('main')).toHaveValue('claude-opus-5-5');
+    expect(model('main')).not.toHaveAccessibleDescription();
+  });
+
+  it('which model the user had picked, until the user picks at that row again', async () => {
+    const { user, model } = await open(team('claude-sonnet-5-5', 'claude-haiku-5-5'), [{ key: 'w1', model: 'opus', kept: false }]);
+    expect(model('main')).not.toHaveAccessibleDescription();
+    expect(model('w1')).toHaveAccessibleDescription(LOST);
+    await user.selectOptions(model('w1'), 'claude-sonnet-5-5');
+    expect(model('w1')).not.toHaveAccessibleDescription();
+    // Back to the Planner's own: no edit, so the pick is still missing.
+    await user.selectOptions(model('w1'), 'claude-haiku-5-5');
+    expect(model('w1')).toHaveAccessibleDescription(LOST);
+  });
+
+  it('nothing of the switch where the check says that the model cannot run', async () => {
+    const { c, model } = await open(team('claude-sonnet-5-5', 'claude-opus-5-5'), [], { modelIds: ['claude-sonnet-5-5'] });
+    expect(c.getByRole('region', { name: 'คำเตือนจากการตรวจ' })).toHaveTextContent('w1: model "claude-opus-5-5" is not in the list of models');
+    expect(model('w1')).not.toHaveAccessibleDescription();
+  });
+
+  it('follows the switch without a reload', async () => {
+    let on = false;
+    const { refresh, model } = await open(team('opus', 'claude-sonnet-5-5'), [], {
+      models: { 'GET /models': () => Response.json({ ...modelsResponse(), models: modelsResponse().models.map((m) => (m.id === 'opus' ? { ...m, plannerPicks: on } : m)) }) },
+    });
+    expect(model('main')).toHaveAccessibleDescription(OFF);
+    on = true;
+    await refresh();
+    await waitFor(() => expect(model('main')).not.toHaveAccessibleDescription());
   });
 });
 

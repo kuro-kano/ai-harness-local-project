@@ -2,18 +2,18 @@ import { ChevronDown } from 'lucide-react';
 import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
-import { PLAN_TITLE_MAX, assumedOption, clipText, diffPlans, providerOf, validatePlan } from '@harness/shared';
-import type { LastDraft, Plan, PlanMain, PlanVersionDto, PlanWorker, TaskDetail } from '@harness/shared';
+import { PLAN_TITLE_MAX, assumedOption, clipText, diffPlans, planModelProblem, providerOf, validatePlan } from '@harness/shared';
+import type { LastDraft, Plan, PlanMain, PlanValidationContext, PlanVersionDto, PlanWorker, TaskDetail } from '@harness/shared';
 import { plannerErrorText } from '@/lib/error-text.ts';
 import { estimateTokens, formatReset, formatTime, formatUsd, parseUsd, usdInputText } from '@/lib/format.ts';
-import { NO_EFFORT, effortChoice } from '@/lib/models.ts';
+import { NO_EFFORT, effortChoice, plannerSwitchOff, versionOf } from '@/lib/models.ts';
 import { answerOf, usePlanEditsState } from '@/lib/plan-edits.ts';
 import type { AnswerDraft, PlanEdits } from '@/lib/plan-edits.ts';
 import { RUN_TEXT, afterText } from '@/lib/plan-history.ts';
-import { useAnswerPlanner, useApprovePlan, useModels, useTaskAction } from '@/lib/queries.ts';
+import { useAnswerPlanner, useApprovePlan, useModelLabel, useModels, useTaskAction } from '@/lib/queries.ts';
 import { cn } from '@/lib/utils.ts';
 import { AutoAcceptSwitch } from './auto-accept-switch.tsx';
-import { Card, CardButtons, CardHint, CardText, ErrorText } from './cards/card.tsx';
+import { Card, CardButtons, CardHint, CardText, CardWarning, ErrorText } from './cards/card.tsx';
 import { Question } from './cards/question-card.tsx';
 import { focusPlannerComposer } from './composer.tsx';
 import { Lamp } from './lamp.tsx';
@@ -77,7 +77,7 @@ export function PlanCard({
       {lastDraft && lastDraft.outcome !== 'plan' ? <RevisionNote taskId={detail.task.id} lastDraft={lastDraft} version={version.version} /> : null}
       <TitleField edits={edits} title={draft.title} disabled={busy} />
       {draft.summary_th ? <CardText>{draft.summary_th}</CardText> : null}
-      <SessionsTable plan={draft} autoAccept={autoAccept} savingAutoAccept={savingAutoAccept} disabled={busy} edits={edits} />
+      <SessionsTable plan={draft} picks={version.picks} check={detail.planValidation} autoAccept={autoAccept} savingAutoAccept={savingAutoAccept} disabled={busy} edits={edits} />
       <TextSection
         label="prompt ของ main"
         text={draft.main.prompt}
@@ -220,12 +220,16 @@ const CELL_SELECT = 'w-auto min-w-full';
 /** Session, Agent, Model, Effort, Budget, อนุมัติอัตโนมัติ and เริ่ม of main and each worker. */
 function SessionsTable({
   plan,
+  picks,
+  check,
   autoAccept,
   savingAutoAccept,
   disabled,
   edits,
 }: {
   plan: Plan;
+  picks: PlanVersionDto['picks'];
+  check: PlanValidationContext;
   autoAccept: readonly string[];
   savingAutoAccept: readonly string[];
   disabled: boolean;
@@ -239,6 +243,8 @@ function SessionsTable({
     autoAcceptWaiting: savingAutoAccept.includes(key),
     onAutoAccept: (on: boolean) => edits.setAutoAccept(key, on),
   });
+  const noteOf = useModelNotes(check);
+  const notes = (key: string, session: Pick<PlanMain, 'agent' | 'model'>) => noteOf(session, row(key).planned, picks.find((p) => p.key === key));
   const setMain = (patch: Partial<PlanMain>) => edits.edit((d) => ({ ...d, main: { ...d.main, ...patch } }));
   const setWorker = (key: string, patch: Partial<PlanWorker>) =>
     edits.edit((d) => ({ ...d, workers: d.workers.map((w) => (w.key === key ? { ...w, ...patch } : w)) }));
@@ -257,11 +263,11 @@ function SessionsTable({
           </tr>
         </thead>
         <tbody>
-          <SessionRow {...row('main')} session={plan.main} onChange={setMain}>
+          <SessionRow {...row('main')} session={plan.main} notes={notes('main', plan.main)} onChange={setMain}>
             <span className="text-muted">ทันที</span>
           </SessionRow>
           {plan.workers.map((w) => (
-            <SessionRow key={w.key} {...row(w.key)} session={w} onChange={(patch) => setWorker(w.key, patch)}>
+            <SessionRow key={w.key} {...row(w.key)} session={w} notes={notes(w.key, w)} onChange={(patch) => setWorker(w.key, patch)}>
               <NativeSelect
                 aria-label={`การเริ่มของ ${w.key}`}
                 value={w.run}
@@ -281,9 +287,31 @@ function SessionsTable({
   );
 }
 
+/**
+ * What a row says under its picker about the model that the Planner gave it (DESIGN.md "เลือก model ได้อิสระ", decisions
+ * 30 and 41 to 45). Only facts, and none of them stops Confirm, so they are not in the box of the checks. Nothing at a
+ * row whose model the user has changed in this version.
+ */
+function useModelNotes(check: PlanValidationContext) {
+  const models = useModels().data;
+  const label = useModelLabel();
+  return ({ agent, model }: Pick<PlanMain, 'agent' | 'model'>, planned: Pick<PlanMain, 'model'> | undefined, pick: PlanVersionDto['picks'][number] | undefined): string[] => {
+    const same = (a: string, b: string) => versionOf(models, a) === versionOf(models, b);
+    if (!planned || !same(model, planned.model)) return [];
+    const own = check.agents.find((a) => a.name === agent)?.model;
+    const allowed = pick?.kept || (own !== undefined && same(own, model));
+    return [
+      ...(pick && !pick.kept ? [`คุณเลือก ${label(pick.model)} ไว้ในแผนก่อนหน้า แผนนี้ใช้ model อื่น`] : []),
+      // One that cannot run is an error, which the box and the picker explain.
+      ...(!allowed && plannerSwitchOff(models, model) && planModelProblem(model, check) === null ? [`สวิตช์ "Planner เลือกเองได้" ของ ${label(model)} ปิดอยู่`] : []),
+    ];
+  };
+}
+
 function SessionRow({
   name,
   session,
+  notes,
   planned,
   disabled,
   autoAccept,
@@ -294,6 +322,7 @@ function SessionRow({
 }: {
   name: string;
   session: Pick<PlanMain, 'agent' | 'model' | 'effort' | 'budget_usd'>;
+  notes: readonly string[];
   /** The Planner's own row, so that going back to its model is no edit. */
   planned: Pick<PlanMain, 'model'> | undefined;
   disabled: boolean;
@@ -306,6 +335,7 @@ function SessionRow({
 }) {
   // The plan keeps its effort, also when the model has none or supports a lower one.
   const levels = effortChoice(useModels().data, session.model, session.effort);
+  const notesId = useId();
   return (
     <tr className="border-t border-hair">
       <th scope="row" className="py-1.5 pr-3 text-left font-semibold">
@@ -314,7 +344,21 @@ function SessionRow({
       <td className="py-1.5 pr-3">{session.agent}</td>
       <td className="py-1.5 pr-3">
         <div className="w-56">
-          <ModelSelect aria-label={`Model ของ ${name}`} value={session.model} original={planned?.model} disabled={disabled} onChange={(model) => onChange({ model })} />
+          <ModelSelect
+            aria-label={`Model ของ ${name}`}
+            aria-describedby={notes.length > 0 ? notesId : undefined}
+            value={session.model}
+            original={planned?.model}
+            disabled={disabled}
+            onChange={(model) => onChange({ model })}
+          />
+          {notes.length > 0 ? (
+            <div id={notesId} className="mt-1 flex flex-col gap-1">
+              {notes.map((note) => (
+                <CardWarning key={note}>{note}</CardWarning>
+              ))}
+            </div>
+          ) : null}
         </div>
       </td>
       <td className="py-1.5 pr-3">
