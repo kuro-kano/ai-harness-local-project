@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
-import { HARNESS_EVENT, HARNESS_TOOLS, REPORT_SUMMARY_MAX_WORDS, SessionError, canRunAs, countWords } from '@harness/shared';
+import { HARNESS_EVENT, HARNESS_TOOLS, REPORT_SUMMARY_MAX_WORDS, SessionError, canRunAs, commandRefusal, countWords, refusedCommand } from '@harness/shared';
 import type {
   AgentDefinition,
   ApprovalDecision,
@@ -159,6 +159,9 @@ export class Orchestrator {
         return ok(this.#list(session));
       case 'message_worker': {
         const { key, text } = args as MainArgs<'message_worker'>;
+        // It stands first in what the worker gets, so Claude Code would run it there.
+        const command = refusedCommand(text);
+        if (command) return refused(commandRefusal('The message', command));
         const worker = this.#worker(session.taskId, key);
         if (!worker) {
           const planned = this.#plan(session.taskId)?.plan.workers.some((w) => w.key === key);
@@ -274,6 +277,8 @@ export class Orchestrator {
     const { mailbox } = this.#deps;
     const refuse = (content: string): Decision => ({ kind: 'answer', answer: refused(content) });
     if (key === 'main') return refuse('main is you. Choose another key.');
+    const command = brief !== undefined && refusedCommand(brief);
+    if (command) return refuse(commandRefusal('The brief', command));
     const approved = this.#plan(main.taskId);
     const planned = approved?.plan.workers.find((w) => w.key === key);
     // Else main could put another agent behind the auto-accept that the user gave to this one.

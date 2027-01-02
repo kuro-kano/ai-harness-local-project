@@ -6,6 +6,7 @@ import {
   ACTIVE_STATUSES,
   HARNESS_EVENT,
   HarnessMessageEvent,
+  HarnessModelEvent,
   HarnessNotRunEvent,
   PLAN_TITLE_MAX,
   RESUMABLE_STATUSES,
@@ -16,6 +17,7 @@ import {
   canWrite,
   clipText,
   harnessToolId,
+  limitStops,
   titleFromRequest,
   providerOf,
 } from '@harness/shared';
@@ -60,6 +62,7 @@ import { newId, sha256Hex } from '../ids.ts';
 import type { ApprovalsService } from '../services/approvals.ts';
 import { BUDGET_RAISED_MESSAGE, requireAddable } from '../services/budget.ts';
 import type { BudgetService } from '../services/budget.ts';
+import { requireNoCommand } from '../services/commands.ts';
 import type { EventsHub } from '../services/events-hub.ts';
 import type { HealthService } from '../services/health.ts';
 import type { MailboxService, MailRow } from '../services/mailbox.ts';
@@ -94,6 +97,8 @@ type Row = typeof sessions.$inferSelect;
 /** A session that is open in the runner. */
 type Live = {
   auth: SessionAuth;
+  /** The model that its process runs on. Null when nobody knows: Claude Code was changing it when the answer got lost. */
+  model: string | null;
   authFailed: boolean;
   tracker: UsageTracker;
   /** The plan limit it has hit. Claude Code reports a limit only when it changes, so this is kept. */
@@ -105,7 +110,7 @@ type Live = {
   /** The permission mode it last reported. Null before its first turn. */
   mode: string | null;
 };
-const newLive = (auth: SessionAuth, limit: SessionLimit | null = null): Live => ({ auth, authFailed: false, tracker: new UsageTracker(), limit, halted: false, unexpectedTools: '', mode: null });
+const newLive = (auth: SessionAuth, model: string | null, limit: SessionLimit | null = null): Live => ({ auth, model, authFailed: false, tracker: new UsageTracker(), limit, halted: false, unexpectedTools: '', mode: null });
 type Prepared = { config: SessionConfig; snapshot: SessionConfigSnapshot; tokenHash: string | null };
 
 /** What a session starts with, whatever its role. */
@@ -164,7 +169,7 @@ export type SessionManagerDeps = {
   db: Db;
   log: Logger;
   settings: Pick<SettingsService, 'get'>;
-  models: Pick<ModelCatalog, 'effort' | 'forStart' | 'isOff' | 'label' | 'problem' | 'requirePick'>;
+  models: Pick<ModelCatalog, 'autoMode' | 'effort' | 'forStart' | 'isOff' | 'label' | 'problem' | 'requirePick'>;
   mcp: Pick<McpService, 'pick'>;
   agents: Pick<AgentsService, 'forSession' | 'ready'>;
   workspaces: Pick<WorkspacesService, 'scan'>;
@@ -265,6 +270,7 @@ export class SessionManager implements SessionTraffic {
     const { db, settings, agents, models } = this.#deps;
     // A task with the Planner is the PlannerService's.
     if (request.skipPlanner !== true || request.agent === undefined) throw new Error('createTask: only the skip-Planner path starts here');
+    requireNoCommand(request.request);
     const workspace = db.select().from(workspaces).where(eq(workspaces.id, request.workspaceId)).get();
     if (!workspace) throw new HttpError(404, 'workspace_not_found', 'No such workspace.');
     const agent = agents.forSession(request.agent, 'main', { model: request.model });
@@ -393,7 +399,8 @@ export class SessionManager implements SessionTraffic {
       protocol: start.protocol,
       idleTimeoutMs: settings.get('sessions.idle_close_minutes') * 60_000,
     });
-    const autoAccept = start.autoAccept && provider === 'anthropic';
+    const wantsAuto = start.autoAccept && provider === 'anthropic';
+    const autoAccept = wantsAuto && models.autoMode(model);
     const prepared = this.#prepare({ id: sessionId, agent: start.agent.name, provider, sdkSessionId: null, configJson: snapshot, autoAccept });
 
     const begins = db.transaction(() => {
@@ -418,7 +425,7 @@ export class SessionManager implements SessionTraffic {
         .returning()
         .get();
       if (start.message) events.store(sessionId, HARNESS_EVENT.message, { ...start.message, unsent: true } satisfies HarnessMessage);
-      if (autoAccept) events.store(sessionId, HARNESS_EVENT.autoAccept, { enabled: true, refused: null } satisfies HarnessAutoAcceptEvent);
+      if (wantsAuto) events.store(sessionId, HARNESS_EVENT.autoAccept, { enabled: autoAccept, refused: autoAccept ? null : noAutoMode(models.label(model)) } satisfies HarnessAutoAcceptEvent);
       start.after?.(session);
       const now = this.#turns.begin(sessionId);
       try {
@@ -458,6 +465,7 @@ export class SessionManager implements SessionTraffic {
    */
   async send(sessionId: string, text: string): Promise<void> {
     this.#row(sessionId);
+    requireNoCommand(text);
     await this.#inOrder(sessionId, () => {
       const { role, taskId } = this.#row(sessionId);
       return this.#say(sessionId, role === 'main' ? { text, origin: 'user', beginsRound: this.#rounds.atRest(taskId) } : { text, origin: 'user' });
@@ -513,6 +521,7 @@ export class SessionManager implements SessionTraffic {
       const row = this.#row(sessionId);
       if (row.provider !== 'anthropic') throw new HttpError(409, 'auto_accept_unavailable', 'A session on Ollama always asks: only Claude models have the check that auto-accept needs.');
       if (row.autoAccept === enabled) return;
+      if (enabled && !this.#deps.models.autoMode(row.model)) throw new HttpError(409, 'auto_accept_no_mode', noAutoMode(this.#deps.models.label(row.model)));
       try {
         await this.#applyMode(row, enabled);
       } catch (error) {
@@ -524,6 +533,39 @@ export class SessionManager implements SessionTraffic {
       }
       this.#storeAutoAccept(row, { enabled, refused: null });
     });
+  }
+
+  /**
+   * Another Claude model for a session (DESIGN.md "เลือก model ได้อิสระ", decisions 51 and 52). Only the user asks for it.
+   * During a turn the pick waits for the next one, whoever begins that: the newest pick counts, and the model that
+   * runs takes it back. Between turns it takes effect at once, so that a refusal of Claude Code is heard here.
+   */
+  async setModel(sessionId: string, picked: string): Promise<void> {
+    const { models } = this.#deps;
+    const { provider, model: own } = this.#row(sessionId);
+    if (provider !== 'anthropic' || providerOf(picked) !== 'anthropic') {
+      throw new HttpError(409, 'model_switch_unavailable', 'A session changes only from one Claude model to another. Start a new session for a model on Ollama.');
+    }
+    models.requirePick(picked, { own });
+    const model = await models.forStart(picked);
+    await this.#inOrder(sessionId, async () => {
+      this.#requireRunner();
+      const row = this.#row(sessionId);
+      this.#requireClear(row);
+      if (model === row.model) return this.#waitWith(row, null);
+      this.#requireModel(model);
+      // Until the runner has said who is in a turn, it may be in one.
+      if (this.#turns.has(sessionId) || !this.#turns.isReady) return this.#waitWith(row, model);
+      try {
+        await this.#switchModel(row, model);
+      } catch (error) {
+        if (!isOffline(error)) throw toHttpError(error);
+        // The pick is stored by now, and the next turn begins on it in a new process (`#mustReopen`).
+        this.#deps.hub.broadcast({ type: 'session.updated', taskId: row.taskId, sessionId });
+      }
+    });
+    // It may have been the old model that kept it in the queue.
+    this.#turns.check();
   }
 
   async stopTask(taskId: string): Promise<void> {
@@ -656,7 +698,9 @@ export class SessionManager implements SessionTraffic {
     for (const id of listed) {
       const row = db.select().from(sessions).where(eq(sessions.id, id)).get();
       if (row) {
-        const live = before.get(id) ?? newLive(row.configJson?.auth ?? 'plan', row.status === 'limited' ? this.#lastLimit(id) : null);
+        // App may have gone away while Claude Code was changing to the model that the user picked (`#switchModel`).
+        const model = row.nextModel === null ? row.model : null;
+        const live = before.get(id) ?? newLive(row.configJson?.auth ?? 'plan', model, row.status === 'limited' ? this.#lastLimit(id) : null);
         live.tracker.gap();
         // An interrupt may have been lost with the connection.
         live.halted = false;
@@ -905,7 +949,8 @@ export class SessionManager implements SessionTraffic {
 
     const waitsForBudget = approvals.pendingForSession(id).some((c) => c.kind === 'budget');
     if (waitsForBudget || STOPPED.includes(row.status)) return;
-    if (live.limit && (outcome.kind === 'aborted' ? live.halted : outcome.kind === 'error' && outcome.status === 429)) {
+    // Claude Code tells of a limit only when it changes, so this may be one that only the model before this one has.
+    if (live.limit && limitStops(live.limit, row.model) && (outcome.kind === 'aborted' ? live.halted : outcome.kind === 'error' && outcome.status === 429)) {
       this.#limited(id, live.limit);
       return;
     }
@@ -1027,7 +1072,7 @@ export class SessionManager implements SessionTraffic {
     const code = error instanceof HttpError ? error.code : null;
     // Like a turn that ran into the limit: it goes on by itself after the reset.
     if (code === 'fable_used_up') this.#limited(id, { window: 'fable_share', resetsAt: this.#deps.planLimits.fableUsedUpUntil(), extraUsage: false });
-    else this.#failedOutsideTurn(id, code === 'fable_off' ? 'fable_off' : 'start_failed', messageOf(error));
+    else this.#failedOutsideTurn(id, code === 'fable_off' || code === 'model_refused' ? code : 'start_failed', messageOf(error));
   }
 
   /** It did not get as far as a turn, so nothing from Claude Code will say that one is over. */
@@ -1051,16 +1096,14 @@ export class SessionManager implements SessionTraffic {
     const { events, status } = this.#deps;
     this.#requireRunner();
     const row = this.#row(id);
-    if (this.#isUnclear(row)) throw new HttpError(409, 'turn_unclear', 'Claude Code has not said that the last turn is over. Stop the session first.');
-    // Also when it would join a turn: that one finishes, and nothing new begins.
-    this.#requireModel(row.model);
+    this.#requireClear(row);
     // Its turn has come: `#begin` is next in line and sends whatever waits by then.
     const starting = this.#starting.has(id);
-    if (!starting) {
-      // Claude Code may still be ending a turn that was stopped. The next one has to wait for that, or it would have no snapshot.
-      const joins = this.#turns.has(id) && this.#inTurn(row);
-      if (joins || (row.status !== 'queued' && this.#turns.begin(id))) return this.#deliver(id, message, { joins, beforeSend });
-    }
+    // Claude Code may still be ending a turn that was stopped. The next one has to wait for that, or it would have no snapshot.
+    const joins = !starting && this.#turns.has(id) && this.#inTurn(row);
+    // Also when it would join a turn: that one finishes, and nothing new begins. A new one begins on what the user has picked for it.
+    this.#requireModel(joins ? row.model : (row.nextModel ?? row.model));
+    if (joins || (!starting && row.status !== 'queued' && this.#turns.begin(id))) return this.#deliver(id, message, { joins, beforeSend });
 
     this.#requireAuth(row.provider);
     beforeSend();
@@ -1095,6 +1138,7 @@ export class SessionManager implements SessionTraffic {
   async #send(id: string, message: HarnessMessage | null, { joins, beforeSend, sent: taken }: { joins: boolean; beforeSend: () => void; sent: (over: boolean) => void }): Promise<void> {
     const { approvals, calls, db, events, mailbox, status } = this.#deps;
     this.#requireRunner();
+    await this.#takeNextModel(id, joins);
     const row = this.#row(id);
     const waited = events.unsent(id);
     const mail = this.#orchestrator.mailFor(id, message !== null || waited.length > 0);
@@ -1125,11 +1169,11 @@ export class SessionManager implements SessionTraffic {
       return { event, synthetic: (payload as HarnessMessage).origin === 'worker', taken };
     });
     try {
-      const live = this.#live.get(id);
-      const opens = !live || this.#mustReopen(row, live);
+      const wasOpen = this.#live.has(id);
+      const opens = this.#needsProcess(row);
       if (opens) await this.#open(id);
       // Nothing of the conversation exists before the first init, so it starts from the beginning.
-      const begun = row.sdkSessionId !== null || (live !== undefined && joins);
+      const begun = row.sdkSessionId !== null || (wasOpen && joins);
       // A message during a turn joins it, and the snapshot from its start still holds.
       const turnBegins = !joins || opens;
       beforeSend();
@@ -1263,13 +1307,20 @@ export class SessionManager implements SessionTraffic {
     }
   }
 
+  /** The next message goes to a new process: there is none, or it was opened under conditions that no longer hold. */
+  #needsProcess(row: Row): boolean {
+    const live = this.#live.get(row.id);
+    return !live || this.#mustReopen(row, live);
+  }
+
   /** A turn that runs on the plan may finish there; one on the gateway is refused from now on. */
   #mustReopen(row: Row, live: Live): boolean {
     const wanted = sessionAuth(row.model, this.#deps.settings.get('claude.auth_mode'));
     const inTurn = !this.#starting.has(row.id) && this.#inTurn(row);
     if (wanted !== live.auth) return !(live.auth === 'plan' && inTurn);
-    // This process has reported the extra usage, or that Fable's share is used up, and would not do it again.
-    return mustStop(live.limit) && !inTurn;
+    // This process has reported the extra usage, or that Fable's share is used up, and would not do it again. Or
+    // it may run on another model than the page says.
+    return !inTurn && (mustStop(live.limit) || live.model !== row.model);
   }
 
   async #open(id: string): Promise<void> {
@@ -1313,7 +1364,7 @@ export class SessionManager implements SessionTraffic {
       if (isRpcError(error, RPC_ERROR.TIMEOUT)) runner.request('session.close', { id }).catch(() => {});
       throw error;
     }
-    this.#live.set(id, newLive(config.auth));
+    this.#live.set(id, newLive(config.auth, config.model));
   }
 
   /**
@@ -1332,6 +1383,100 @@ export class SessionManager implements SessionTraffic {
       // It closed a moment ago (idle timeout).
       if (!isRpcError(error, RPC_ERROR.SESSION_NOT_LIVE)) throw error;
     }
+  }
+
+  /**
+   * A turn begins on the model that the user has picked for it (decision 51). First of all, so that the transcript says so
+   * above a new message, and so that nothing has gone out when Claude Code refuses the model. A message that joins a
+   * turn stays on the model of that turn, unless its process has to be replaced.
+   */
+  async #takeNextModel(id: string, joins: boolean): Promise<void> {
+    const row = this.#row(id);
+    if (row.nextModel === null || (joins && !this.#needsProcess(row))) return;
+    try {
+      await this.#switchModel(row, row.nextModel);
+    } catch (error) {
+      throw toHttpError(error);
+    }
+  }
+
+  /**
+   * Another model, between two turns (DESIGN.md "เลือก model ได้อิสระ", decisions 52 to 57). An open process is asked, and
+   * only once Claude Code has taken the model is it stored, so what the page shows is what runs. A process that
+   * cannot change, or that did not answer, is closed: the next one starts on what is stored. Everything that
+   * goes by the model changes together.
+   */
+  async #switchModel(row: Row, model: string): Promise<void> {
+    const { db, events, hub, log, models, runner, status } = this.#deps;
+    const { id, taskId } = row;
+    const effort = this.#effortOn(row, model);
+    const live = this.#live.get(id);
+    if (live) {
+      // Already now: should app go away before the answer, this says that the process may run on either (`hello`).
+      this.#storeNext(id, model);
+      if (!this.#canAsk(row, live, model, effort)) await this.#close(id);
+      else {
+        live.model = null;
+        try {
+          await runner.request('session.setModel', { id, model });
+          live.model = model;
+        } catch (error) {
+          // No answer, or the process has just ended.
+          if (!isRpcError(error, RPC_ERROR.MODEL_REFUSED)) await this.#close(id);
+          else {
+            live.model = row.model;
+            this.#storeNext(id, row.nextModel);
+            throw new HttpError(409, 'model_refused', `Claude Code did not take ${models.label(model)}: ${messageOf(error)}`);
+          }
+        }
+      }
+    }
+
+    const autoAccept = row.autoAccept && models.autoMode(model);
+    const change: HarnessModelEvent = { from: row.model, to: model, effort: { from: row.effort, to: effort }, autoAcceptOff: row.autoAccept && !autoAccept ? 'no_auto_mode' : null };
+    const event = db.transaction(() => {
+      const configJson = row.configJson && { ...row.configJson, model, effort: effort ?? undefined };
+      db.update(sessions).set({ model, effort, nextModel: null, autoAccept, configJson }).where(eq(sessions.id, id)).run();
+      return events.store(id, HARNESS_EVENT.model, change);
+    });
+    events.announce(event);
+    // Claude Code has left `auto` by itself, but for `default`, not for the mode of the agent. The next process gets that one.
+    if (change.autoAcceptOff) {
+      await this.#applyMode(this.#row(id), false)
+        .catch(() => this.#close(id))
+        .catch((error: unknown) => log.warn({ err: error, session: id }, 'could not set the permission mode after a change of the model'));
+    }
+    // The new model does not wait for that reset, so the user can go on now. The timer finds the session no longer limited.
+    const limit = row.status === 'limited' ? this.#lastLimit(id) : null;
+    if (limit && !limitStops(limit, model)) status.set(id, 'interrupted');
+    hub.broadcast({ type: 'session.updated', taskId, sessionId: id });
+  }
+
+  /**
+   * Whether an open process can change its model. It keeps its effort, and Claude Code checks the model with a request
+   * of one token: that one must not be refused for something else than the model.
+   */
+  #canAsk(row: Row, live: Live, model: string, effort: Effort | null): boolean {
+    if (this.#mustReopen(row, live) || effort !== (row.configJson?.effort ?? null)) return false;
+    if (live.limit && limitStops(live.limit, model)) return false;
+    // The gateway serves no session that was stopped, and none that has used up its budget.
+    return live.auth === 'plan' || (WORKING.includes(row.status) && this.#deps.budget.check(row.id).length === 0);
+  }
+
+  /** The effort that the session began with, as near as another model has it: so a model in between without that level takes nothing away. */
+  #effortOn({ id, effort }: Row, model: string): Effort | null {
+    const first = this.#deps.events.ofType(id, HARNESS_EVENT.model)[0];
+    return this.#deps.models.effort(model, (first ? HarnessModelEvent.parse(first.payload).effort.from : effort) ?? 'medium');
+  }
+
+  #storeNext(id: string, nextModel: string | null): void {
+    this.#deps.db.update(sessions).set({ nextModel }).where(eq(sessions.id, id)).run();
+  }
+
+  /** The pick of the user that the next turn begins on. None: the model that runs stays. */
+  #waitWith({ id, taskId }: Row, nextModel: string | null): void {
+    this.#storeNext(id, nextModel);
+    this.#deps.hub.broadcast({ type: 'session.updated', taskId, sessionId: id });
   }
 
   #storeAutoAccept({ id, taskId }: Row, event: HarnessAutoAcceptEvent): void {
@@ -1416,6 +1561,11 @@ export class SessionManager implements SessionTraffic {
     return hello;
   }
 
+  /** Only the user ends a turn whose end Claude Code has not told. Until then the session takes nothing. */
+  #requireClear(row: Row): void {
+    if (this.#isUnclear(row)) throw new HttpError(409, 'turn_unclear', 'Claude Code has not said that the last turn is over. Stop the session first.');
+  }
+
   /** No turn begins on Fable while its switch is off, or once its share of the plan is used up (DESIGN.md "เลือก model ได้อิสระ", decisions 13 and 25). */
   #requireModel(model: string): void {
     const problem = modelRefusal(this.#deps, model);
@@ -1459,6 +1609,7 @@ const sentOnce = (payload: unknown) => {
   const { unsent: _unsent, ...message } = HarnessMessageEvent.parse(payload);
   return message;
 };
+const noAutoMode = (label: string) => `${label} has no auto mode, which auto-accept needs.`;
 const offline = (status: 409 | 503) => new HttpError(status, 'runner_offline', 'The runner is not connected.');
 
 function toHttpError(error: unknown): unknown {

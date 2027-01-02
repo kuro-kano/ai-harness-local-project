@@ -14,10 +14,12 @@ export const RPC_ERROR = {
   TIMEOUT: -32000,
   NOT_CONNECTED: -32001,
   INVALID_RESULT: -32002,
-  /** session.send, interrupt, close or setPermissionMode for a session the runner does not have open. */
+  /** session.send, interrupt, close, setPermissionMode or setModel for a session the runner does not have open. */
   SESSION_NOT_LIVE: -32003,
   /** session.setPermissionMode: Claude Code does not take the mode, for example `auto` on a model without it. */
   MODE_REFUSED: -32004,
+  /** session.setModel: Claude Code does not take the model, and stays on the one it had. */
+  MODEL_REFUSED: -32005,
 } as const;
 
 export const RpcId = z.union([z.string(), z.number()]);

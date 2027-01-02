@@ -45,6 +45,7 @@ import { HttpError } from '../http-error.ts';
 import { newId, sha256Hex } from '../ids.ts';
 import { describeExceeded } from '../services/budget.ts';
 import type { BudgetService, ExceededCap } from '../services/budget.ts';
+import { requireNoCommand } from '../services/commands.ts';
 import type { EventsHub } from '../services/events-hub.ts';
 import type { HealthService } from '../services/health.ts';
 import { modelRefusal } from '../services/fable.ts';
@@ -154,6 +155,9 @@ export class PlannerService implements PlannerTraffic {
   /** New task with the Planner: the task in `planning`, its first message stored, then the first draft. */
   async createTask(request: CreateTaskRequest): Promise<CreateTaskResponse> {
     const { db, settings, hub } = this.#deps;
+    // None of the user's texts reaches Claude Code as a command here, because something always stands in front of
+    // it. But whoever typed one wanted the command, and the draft would only cost.
+    requireNoCommand(request.request);
     const workspace = db.select().from(workspaces).where(eq(workspaces.id, request.workspaceId)).get();
     if (!workspace) throw new HttpError(404, 'workspace_not_found', 'No such workspace.');
     this.#requireRunner();
@@ -200,6 +204,7 @@ export class PlannerService implements PlannerTraffic {
 
   /** A new version from feedback, answers and the card's stored edits (DESIGN.md "วางแผน" item 6). */
   async revise(planId: string, request: RevisePlanRequest): Promise<void> {
+    if (request.feedback !== undefined) requireNoCommand(request.feedback);
     // Before the checks: nothing may come between them and the draft, or two revises at once would both pass.
     const catalog = await this.#catalog();
     const plan = this.#plan(planId);
@@ -246,6 +251,7 @@ export class PlannerService implements PlannerTraffic {
    * With a plan, the plan's own revise carries the card's answers and edits.
    */
   async redraft(taskId: string, { feedback }: RevisePlannerRequest): Promise<void> {
+    requireNoCommand(feedback);
     // Before the checks, as in revise().
     const catalog = await this.#catalog();
     const task = this.#task(taskId);

@@ -242,7 +242,8 @@ export class Turns {
       role: session.role,
       workspaceId: workspaceId ?? '',
       writes: writes(session),
-      model: modelHold(session.model),
+      // Its next turn begins on what the user has picked for it.
+      model: modelHold(session.nextModel ?? session.model),
       local: session.provider === 'ollama',
       isNew,
       waitsFor: isNew ? waitsFor(session) : [],

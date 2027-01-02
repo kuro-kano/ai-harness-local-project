@@ -13,8 +13,11 @@ export const providerOf = (model: string) => (model.startsWith(OLLAMA_PREFIX) ? 
  */
 export const MODEL_FAMILIES = ['opus', 'sonnet', 'fable', 'haiku'] as const;
 
+/** The family that a Claude model belongs to, whatever version it is. Null when its name has none of ours. */
+export const familyOf = (model: string) => MODEL_FAMILIES.find((family) => new RegExp(`(^|-)${family}\\b`, 'i').test(model)) ?? null;
+
 /** Every version of Fable, also an ID that the user added (DESIGN.md "เลือก model ได้อิสระ", decision 25). */
-export const isFable = (model: string) => /(^|-)fable\b/i.test(model);
+export const isFable = (model: string) => familyOf(model) === 'fable';
 
 /**
  * The effort that a model runs with when another one was chosen: the nearest lower level that it supports, or

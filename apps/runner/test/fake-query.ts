@@ -33,6 +33,8 @@ export type FakeQuery = {
   interrupts: number;
   /** Asked for with setPermissionMode. */
   modes: string[];
+  /** Asked for with setModel. */
+  models: (string | undefined)[];
   closed: boolean;
   inputEnded: boolean;
 };
@@ -41,7 +43,14 @@ export const lifecycle = (id: string, state: string) => ({ type: 'command_lifecy
 export const sessionState = (state: 'running' | 'idle') => ({ type: 'system', subtype: 'session_state_changed', state });
 
 /** A query() whose messages the test writes. Like the CLI, it exits when its input ends. */
-export function fakeQuery(behaviour: { ignoreInputEnd?: boolean; setMode?: (mode: string, fake: FakeQuery) => { mode: string } | undefined } = {}) {
+export function fakeQuery(
+  behaviour: {
+    ignoreInputEnd?: boolean;
+    setMode?: (mode: string, fake: FakeQuery) => { mode: string } | undefined;
+    /** Throw to refuse. */
+    setModel?: (model: string | undefined, fake: FakeQuery) => void | Promise<void>;
+  } = {},
+) {
   const queries: FakeQuery[] = [];
   const query: QueryFn = ({ prompt, options }) => {
     const out = new AsyncQueue<SDKMessage>();
@@ -58,6 +67,7 @@ export function fakeQuery(behaviour: { ignoreInputEnd?: boolean; setMode?: (mode
       },
       interrupts: 0,
       modes: [],
+      models: [],
       closed: false,
       inputEnded: false,
     };
@@ -80,6 +90,10 @@ export function fakeQuery(behaviour: { ignoreInputEnd?: boolean; setMode?: (mode
       setPermissionMode: async (mode: string) => {
         fake.modes.push(mode);
         return behaviour.setMode ? behaviour.setMode(mode, fake) : { mode };
+      },
+      setModel: async (model?: string) => {
+        fake.models.push(model);
+        await behaviour.setModel?.(model, fake);
       },
       close: () => {
         fake.closed = true;

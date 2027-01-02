@@ -38,6 +38,13 @@ export function messageUsage(message: unknown): MeteredUsage | null {
   return { model: typeof m.model === 'string' && m.model ? m.model : null, tokens: normalizeAnthropicUsage(m.usage) };
 }
 
+/**
+ * Whether a call of a session goes on with its conversation. Those have tools. What Claude Code asks beside it has
+ * none, such as the one token that it checks a model with, and says nothing about how long the conversation is. In
+ * the bytes, because a body can be megabytes: inside a text of the conversation the quotes would be escaped.
+ */
+export const isConversation = (body: Buffer | undefined): boolean => body?.includes('"tools":[{') ?? false;
+
 const METERED_EVENTS = new Set(['message_start', 'message_delta', 'message_stop', '']);
 
 /** message_start gives the input side; message_delta's counts are cumulative, so they win. */

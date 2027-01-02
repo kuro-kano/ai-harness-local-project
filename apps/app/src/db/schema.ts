@@ -127,7 +127,13 @@ export const sessions = sqliteTable(
     key: text('key'),
     agent: text('agent').notNull(),
     provider: text('provider', { enum: ['anthropic', 'ollama', 'mock'] }).notNull(),
+    /** The full ID that runs, or ran last. The model and the effort of `config_json` are the same. */
     model: text('model').notNull(),
+    /**
+     * What the user has picked instead: the next turn begins on it. Also there while Claude Code is being asked to
+     * change, so an open process of a session that has one, and is in no turn, may run on either.
+     */
+    nextModel: text('next_model'),
     effort: text('effort', { enum: ['low', 'medium', 'high', 'xhigh', 'max'] }),
     status: text('status', {
       enum: ['queued', 'running', 'waiting', 'idle', 'limited', 'done', 'error', 'interrupted'],
@@ -263,10 +269,11 @@ export const usage = sqliteTable(
     source: text('source', { enum: ['gateway', 'sdk'] }).notNull().default('gateway'),
     /**
      * What made the call, since a null session_id alone does not say (DESIGN.md `usage`): a
-     * session, a task's Planner, a local job (P4), or the plan-limit check of the rail. The
-     * default exists because SQLite needs one to add the column; UsageService always sets it.
+     * session, a task's Planner, a local job (P4), or the plan-limit check of the rail. `helper`: a
+     * call that Claude Code made beside the conversation of a session, such as the check of a model.
+     * The default exists because SQLite needs one to add the column; UsageService always sets it.
      */
-    kind: text('kind', { enum: ['session', 'planner', 'local_job', 'limits_check'] })
+    kind: text('kind', { enum: ['session', 'helper', 'planner', 'local_job', 'limits_check'] })
       .notNull()
       .default('session'),
     provider: text('provider', { enum: ['anthropic', 'ollama', 'mock'] }).notNull(),

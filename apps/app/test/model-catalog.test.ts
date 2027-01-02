@@ -328,6 +328,16 @@ describe('effort', () => {
   });
 });
 
+describe('auto mode, which auto-accept needs', () => {
+  it('is what Claude Code says of a model, also by its full ID. One that nobody has checked counts as having it, and one on Ollama never does', async () => {
+    await boot();
+    await connect({ models: () => [modelRow('sonnet', 'claude-sonnet-9'), modelRow('haiku', 'claude-haiku-9', { autoMode: false })] });
+    const has = (id: string) => h.ctx.catalog.autoMode(id);
+    expect(['sonnet', 'claude-sonnet-9', 'haiku', 'claude-haiku-9'].map(has)).toEqual([true, true, false, false]);
+    expect(['claude-opus-8', 'ollama:qwen3:8b'].map(has)).toEqual([true, false]);
+  });
+});
+
 describe('Fable', () => {
   it('can be started from nowhere, because it can use paid credits', async () => {
     await boot();

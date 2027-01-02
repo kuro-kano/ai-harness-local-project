@@ -1,6 +1,6 @@
 import type { CanUseTool, Options, PermissionResult, PermissionUpdate, Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Logger } from 'pino';
-import { HARNESS_SERVER, RPC_ERROR, RpcError } from '@harness/shared';
+import { HARNESS_SERVER, RPC_ERROR, RpcError, commandRefusal, refusedCommand } from '@harness/shared';
 import type { SessionConfig, SessionEndReason, SessionPermissionMode } from '@harness/shared';
 import type { AppChannel } from './app-channel.ts';
 import { AsyncQueue } from './async-queue.ts';
@@ -31,6 +31,7 @@ export type SessionServiceDeps = {
 
 type LiveSession = {
   id: string;
+  /** The one that it runs on now (`setModel`). */
   model: string;
   idleTimeoutMs: number;
   input: AsyncQueue<SDKUserMessage>;
@@ -168,6 +169,9 @@ export class SessionService {
    */
   send(id: string, text: string, synthetic = false, ids: readonly string[] = []): { again?: { inTurn: boolean } } {
     const session = this.#live(id);
+    // App has refused these where they were written. This is the second lock, for every text that gets here.
+    const command = refusedCommand(text);
+    if (command) throw new RpcError(RPC_ERROR.INVALID_PARAMS, commandRefusal('The message', command));
     const taken = this.#taken.get(id) ?? [];
     if (ids.length > 0 && ids.every((one) => taken.includes(one))) return { again: { inTurn: session.turn.inTurn } };
     this.#taken.set(id, ids);
@@ -195,6 +199,24 @@ export class SessionService {
       this.#live(id);
       throw new RpcError(RPC_ERROR.MODE_REFUSED, error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /**
+   * Another model for an open session, between two turns. Claude Code asks the API for it first, and gives up by
+   * itself when that does not answer (after 15 seconds). When this throws MODEL_REFUSED, the session is still on
+   * the model it had.
+   */
+  async setModel(id: string, model: string): Promise<void> {
+    const session = this.#live(id);
+    try {
+      await session.query.setModel(model);
+    } catch (error) {
+      // The process may have ended meanwhile: then the next start takes the model.
+      this.#live(id);
+      throw new RpcError(RPC_ERROR.MODEL_REFUSED, error instanceof Error ? error.message : String(error));
+    }
+    session.model = model;
+    this.#deps.log.info({ session: id, model }, 'session has another model');
   }
 
   /** Stops the session now, whatever it is doing. Its transcript stays for a resume. */

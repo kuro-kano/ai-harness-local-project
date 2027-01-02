@@ -113,6 +113,11 @@ export const runnerApi = {
       params: z.strictObject({ id: z.string().min(1), mode: SessionPermissionMode }),
       result: z.strictObject({ mode: z.string().nullable() }),
     },
+    /**
+     * Only between turns. Claude Code first asks the API for the model (one request of one token) and holds messages
+     * back meanwhile. The effort stays. MODEL_REFUSED with its reason: the session is still on the model it had.
+     */
+    'session.setModel': { params: z.strictObject({ id: z.string().min(1), model: z.string().min(1) }), result: Ok },
     /** A tool output that Claude Code saved to a file, also of a session that is closed. INVALID_PARAMS for every other path. */
     'session.readToolResult': { params: z.strictObject({ id: z.string().min(1), path: z.string().min(1) }), result: ToolResultFile },
   },

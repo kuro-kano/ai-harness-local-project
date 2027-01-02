@@ -45,7 +45,7 @@ async function setup(options: Parameters<typeof fakeApp>[0] & { exec?: ExecFn; i
         checkLimits: vi.fn(),
         listModels: vi.fn(),
         checkModel: vi.fn(),
-        sessions: options.sessions ?? { start: vi.fn(), send: vi.fn(), interrupt: vi.fn(), close: vi.fn(), setPermissionMode: vi.fn() },
+        sessions: options.sessions ?? { start: vi.fn(), send: vi.fn(), interrupt: vi.fn(), close: vi.fn(), setPermissionMode: vi.fn(), setModel: vi.fn() },
         snapshots: { take: vi.fn(), list: vi.fn(), compare: vi.fn(), restore: vi.fn() },
       }),
   });
@@ -95,6 +95,7 @@ describe('RunnerConnection', () => {
         interrupt: vi.fn(),
         close: vi.fn(),
         setPermissionMode: vi.fn(),
+        setModel: vi.fn(),
       },
     });
     connection.start();

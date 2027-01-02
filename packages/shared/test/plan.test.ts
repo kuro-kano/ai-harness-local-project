@@ -191,6 +191,18 @@ describe('validatePlan', () => {
     expect(validatePlan(p, ctx)).toEqual(['main: model "claude-fable-5-2" is off, because it can use paid credits', 'w2: model "claude-fable-5-2" is off, because it can use paid credits']);
   });
 
+  it('lets no session begin with a command that app never sends', () => {
+    const p = basePlan();
+    p.main.prompt = '/model haiku';
+    p.workers[1]!.brief = '/code-review max src/';
+    const errors = validatePlan(p, ctx);
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toMatch(/^main: the prompt begins with \/model, /);
+    expect(errors[1]).toMatch(/^w2: the brief begins with \/code-review, /);
+    p.main.prompt = p.workers[1]!.brief = '/heapdump';
+    expect(validatePlan(p, ctx).map((e) => e.slice(0, e.indexOf(',')))).toEqual(['main: the prompt begins with /heapdump', 'w2: the brief begins with /heapdump']);
+  });
+
   it('checks duplicate keys, unknown dependencies and cycles', () => {
     const p = basePlan();
     p.workers[1]!.key = 'w1';

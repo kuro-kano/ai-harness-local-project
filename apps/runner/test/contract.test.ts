@@ -85,6 +85,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Where turns begin and end, and the states Claude Code reports. */
 const course = (id: string) => messages(id).flatMap((m) => (m.subtype === 'session_state_changed' ? [m.state] : m.type === 'result' ? ['result'] : m.subtype === 'init' ? ['init'] : []));
 const idles = (id: string) => course(id).filter((s) => s === 'idle').length;
+/** The ends of turns that app was told of in this session. */
+const overs = (id: string) => turnsOver.filter((t) => t.id === id);
+const isOver = (id: string, times = 1) => waitFor(() => overs(id).length >= times, `the turn of ${id} is not over`);
+const send = (id: string, message: string, synthetic?: true) => peer().request('session.send', { id, message, ...(synthetic && { synthetic }) });
 const call = (name: string, input: Record<string, unknown>) => `CALL ${JSON.stringify({ name, input })}`;
 const bash = (command: string) => call('Bash', { command, description: 'contract test' });
 
@@ -177,6 +181,7 @@ function withoutHook(id: string, options?: SessionOptions) {
   });
   const input = new AsyncQueue<SDKUserMessage>();
   const asked: PermissionRequestParams[] = [];
+  let sdkSession: string | undefined;
   let answer: (params: PermissionRequestParams) => SdkPermissionResult;
   const running = query({
     prompt: input,
@@ -196,11 +201,12 @@ function withoutHook(id: string, options?: SessionOptions) {
     for (;;) {
       const { value, done } = await running.next();
       if (done) throw new Error('Claude Code ended');
+      sdkSession = value.session_id;
       if (value.type === 'result') return output;
       if (value.type === 'user') output += blocksOf(value.message as ApiMessage).map((b) => (typeof b.content === 'string' ? b.content : JSON.stringify(b.content))).join('\n');
     }
   };
-  return { asked, say, close: () => input.end() };
+  return { asked, say, sdkSession: () => sdkSession, close: () => input.end() };
 }
 
 /** The options app builds for an agent that comes with the harness. */
@@ -1799,10 +1805,6 @@ describe('what goes on after a Bash command', { timeout: 3 * SLOW }, () => {
  * with it: do not take the new version before that is solved.
  */
 describe('the end of a turn, which the write lock waits for', { timeout: 3 * SLOW }, () => {
-  const overs = (id: string) => turnsOver.filter((t) => t.id === id);
-  const isOver = (id: string, times = 1) => waitFor(() => overs(id).length >= times, `the turn of ${id} is not over`);
-  const send = (id: string, message: string, synthetic?: true) => peer().request('session.send', { id, message, ...(synthetic && { synthetic }) });
-
   it('Claude Code says of every message that it was queued, started and completed, and then it is idle', async () => {
     const built = buildQueryOptions(sessionConfig('lifecycle', { tools: ['Bash'] }), { env: runnerEnv(), executable: resolveClaudeExecutable(), sessionsDir: path.join(root, 'sessions'), oauthToken: OAUTH_TOKEN });
     const input = new AsyncQueue<SDKUserMessage>();
@@ -1866,6 +1868,208 @@ describe('the end of a turn, which the write lock waits for', { timeout: 3 * SLO
     await send(id, 'Hello');
     await isOver(id, 3);
     expect(overs(id)).toHaveLength(3);
+  });
+});
+
+describe('another model in a session', { timeout: 3 * SLOW }, () => {
+  const [OPUS, SONNET, MADE_UP] = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-made-up-9'];
+  const setModel = (id: string, model: string) => peer().request('session.setModel', { id, model });
+  const sdkSession = (id: string) => messages(id).findLast((m) => m.subtype === 'init')!.session_id!;
+  /** Every call of a session to a model, also those that are not of its conversation. */
+  const allRequests = (id: string, from: number) => api.calls.slice(from).filter((c) => c.path === '/v1/messages' && c.headers['x-claude-code-session-id'] === sdkSession(id));
+  const ranOn = (id: string, from: number) => requestsOf(id, from).map(({ body }) => [body!.model, body!.output_config?.effort]);
+
+  it('between turns: one request of one token and no turn; the next message runs on it with the same effort and has its end', async () => {
+    const id = 'model-open';
+    await startSession(id, { model: OPUS, effort: 'high' });
+    await send(id, 'The first one');
+    await isOver(id);
+    const [from, states] = [api.calls.length, course(id)];
+    await setModel(id, SONNET);
+    expect(allRequests(id, from)).toMatchObject([{ conversation: false, body: { model: SONNET, max_tokens: 1 } }]);
+    await sleep(300);
+    // The write lock hears nothing of it.
+    expect([course(id), overs(id).length]).toEqual([states, 1]);
+
+    await send(id, 'The second one');
+    await isOver(id, 2);
+    expect(ranOn(id, from)).toEqual([[SONNET, 'high']]);
+    expect(JSON.stringify(requestsOf(id, from)[0]!.body!.messages)).toContain('The first one');
+    expect(course(id)).toEqual(['running', 'init', 'result', 'idle', 'running', 'init', 'result', 'idle']);
+    expect(overs(id).map((t) => t.state)).toEqual(['idle', 'idle']);
+  });
+
+  it('a model that the API refuses: its reason, and the session goes on where it was', async () => {
+    const id = 'model-refused';
+    await startSession(id, { model: OPUS, effort: 'high' });
+    await send(id, 'Hello');
+    await isOver(id);
+    const refused = (message: RegExp) => expect(setModel(id, MADE_UP)).rejects.toMatchObject({ code: RPC_ERROR.MODEL_REFUSED, message: expect.stringMatching(message) });
+    for (const [status, text, message] of [
+      [404, 'No such model', /^Model 'claude-made-up-9' not found$/],
+      [400, 'HARNESS_BUDGET_EXCEEDED: used up', /^API error: 400 HARNESS_BUDGET_EXCEEDED: used up/],
+      [401, 'Who are you', /^Authentication failed/],
+    ] as const) {
+      api.modelFailures.set(MADE_UP, { status, message: text });
+      await refused(message);
+    }
+    api.modelFailures.delete(MADE_UP);
+    const from = api.calls.length;
+    await send(id, 'Hello again');
+    await isOver(id, 2);
+    expect(ranOn(id, from)).toEqual([[OPUS, 'high']]);
+  });
+
+  it('a message that is sent during the check waits for it, and then runs on the new model', async () => {
+    const id = 'model-message';
+    await startSession(id, { model: OPUS });
+    await send(id, 'Hello');
+    await isOver(id);
+    let release = () => {};
+    api.hold.until = new Promise((resolve) => (release = resolve));
+    const from = api.calls.length;
+    try {
+      const taken = setModel(id, SONNET);
+      await waitFor(() => allRequests(id, from).length === 1, 'no check');
+      await send(id, 'Meanwhile');
+      await sleep(500);
+      expect(requestsOf(id, from)).toEqual([]);
+      release();
+      await taken;
+    } finally {
+      release();
+      api.hold.until = null;
+    }
+    await isOver(id, 2);
+    expect(ranOn(id, from)).toEqual([[SONNET, 'medium']]);
+    expect(overs(id)).toHaveLength(2);
+  });
+
+  it('a resume with another model: the same session, and the model gets the whole conversation', async () => {
+    const id = 'model-resume';
+    await startSession(id, { model: OPUS, effort: 'high' });
+    await turn(id, 'The first one');
+    const resume = sdkSession(id);
+    await peer().request('session.close', { id });
+    const from = api.calls.length;
+    await startSession(id, { model: SONNET, effort: 'low', resume });
+    await turn(id, 'The second one');
+    expect(sdkSession(id)).toBe(resume);
+    expect(ranOn(id, from)).toEqual([[SONNET, 'low']]);
+    expect(JSON.stringify(requestsOf(id, from)[0]!.body!.messages)).toContain('The first one');
+  });
+
+  it('from auto to a model without auto mode: Claude Code falls back to default and says so before it answers, and the mode of the agent can be set', async () => {
+    const id = 'model-auto';
+    await startSession(id, { model: SONNET, permissionMode: 'auto' });
+    await turn(id, 'Hello');
+    const before = messages(id).length;
+    await setModel(id, 'claude-haiku-4-5');
+    expect(messages(id).slice(before).flatMap((m) => m.permissionMode ?? [])).toEqual(['default']);
+    expect(await peer().request('session.setPermissionMode', { id, mode: 'acceptEdits' })).toEqual({ mode: 'acceptEdits' });
+    await turn(id, 'Hello again');
+    expect(messages(id).findLast((m) => m.subtype === 'init')).toMatchObject({ permissionMode: 'acceptEdits', model: 'claude-haiku-4-5' });
+  });
+
+  it('/compact and /clear keep the model, and say so in the events by which app knows that the conversation is shorter', async () => {
+    const id = 'model-compact';
+    await startSession(id, { model: OPUS });
+    await turn(id, 'Hello');
+    await setModel(id, SONNET);
+    await turn(id, 'Hello again');
+    const shortened = () => messages(id).flatMap((m) => ((m.type as string) === 'conversation_reset' ? [m.type] : m.subtype === 'compact_boundary' ? [m.subtype] : []));
+    for (const [command, event] of [['/compact', 'compact_boundary'], ['/clear', 'conversation_reset']] as const) {
+      const [from, over] = [api.calls.length, overs(id).length];
+      await send(id, command);
+      await isOver(id, over + 1);
+      expect(shortened().at(-1)).toBe(event);
+      await turn(id, 'And again');
+      expect(new Set(ranOn(id, from).map(([model]) => model))).toEqual(new Set([SONNET]));
+    }
+    expect(shortened()).toHaveLength(2);
+  });
+});
+
+/**
+ * What a command changes that stands at the start of a message (DESIGN.md "เลือก model ได้อิสระ", decision 58). App sends
+ * none that changes the model, the effort, the speed or what the user pays, and none that writes credentials to a file. When
+ * this fails after an SDK upgrade, look at what the command does, then put it on one of the lists, and when it does one of
+ * these things into `refusedCommand()`.
+ */
+describe('the commands of Claude Code', { timeout: 3 * SLOW }, () => {
+  const START = { model: 'claude-opus-5-5', effort: 'high' } as const;
+  const CHANGES = ['model', 'effort', 'fast', 'config', 'settings', 'team-onboarding'];
+  /** These change one turn, and only with a level behind them. */
+  const REVIEWS = ['code-review', 'review'];
+  const LEAVES = [
+    ...['__remote-workflow', 'agents', 'auto-mode-setup', 'autocompact', 'batch', 'checkup', 'claude-api', 'clear', 'color', 'compact', 'context', 'cost', 'dataviz', 'debug', 'deep-research', 'design-sync', 'doctor'],
+    ...['fewer-permission-prompts', 'focus', 'goal', 'init', 'insights', 'list-agents', 'loop', 'mcp', 'name', 'new', 'output-style', 'peers', 'plugin-authoring', 'proactive', 'recap', 'reload-plugins', 'reload-skills'],
+    ...['rename', 'reset', 'routines', 'run', 'run-skill-generator', 'schedule', 'security-review', 'simplify', 'stats', 'update-config', 'usage', 'verify', 'workflow-authoring', 'workflow-launch-exec'],
+  ];
+  /** Writes the memory of Claude Code, with its credentials, to the home folder. So no test sends it either. */
+  const LEAKS = ['heapdump'];
+
+  /** What each request of the conversation ran with. */
+  const ranWith = (calls: readonly ApiCall[]) => [...new Set(calls.map(({ body }) => [body!.model, body!.output_config?.effort, (body as { speed?: string }).speed ?? 'standard'].join(' ')))];
+  const UNCHANGED = ['claude-opus-5-5 high standard'];
+  /** Runs for all of these, several at the same time. */
+  const each = async <T>(all: readonly T[], run: (one: T) => Promise<void>) => {
+    const left = [...all];
+    await Promise.all(Array.from({ length: 6 }, async () => { for (let one = left.shift(); one !== undefined; one = left.shift()) await run(one); }));
+  };
+
+  it('are those that somebody has looked at', async () => {
+    const { hooks: _hook, ...options } = buildQueryOptions(sessionConfig('commands', START), { env: runnerEnv(), executable: resolveClaudeExecutable(), sessionsDir: path.join(root, 'sessions'), oauthToken: OAUTH_TOKEN });
+    const input = new AsyncQueue<SDKUserMessage>();
+    input.push({ type: 'user', message: { role: 'user', content: 'Hello' }, parent_tool_use_id: null });
+    const running = query({ prompt: input, options });
+    const offered = new Set((await running.supportedCommands()).flatMap(({ name, aliases }) => [name, ...(aliases ?? [])]));
+    for await (const message of running) {
+      if (message.type === 'system' && message.subtype === 'init') for (const name of message.slash_commands) offered.add(name);
+      if (message.type === 'result') break;
+    }
+    input.end();
+    expect([...offered].sort()).toEqual([...CHANGES, ...REVIEWS, ...LEAVES, ...LEAKS].sort());
+  });
+
+  it('those that app sends leave the model, the effort and the speed alone, in their own turn and after it', async () => {
+    const wrong: string[] = [];
+    await each([...LEAVES, ...REVIEWS], async (name) => {
+      const id = `command-${name}`;
+      const from = api.calls.length;
+      await startSession(id, START);
+      for (const [i, text] of ['Hello', `/${name}`, 'Hello again'].entries()) {
+        await send(id, text);
+        await isOver(id, i + 1);
+      }
+      const ran = ranWith(requestsOf(id, from));
+      if (ran.join() !== UNCHANGED.join()) wrong.push(`/${name}: ${ran.join(', ')}`);
+      await peer().request('session.close', { id });
+    });
+    expect(wrong).toEqual([]);
+  });
+
+  it('those that it refuses do change something, except /fast so far, and no session ever gets one', async () => {
+    await startSession('command-refused', START);
+    const unchanged: string[] = [];
+    const typed = ['/model haiku', '/effort low', '/fast on', '/config model=haiku', '/settings model=haiku', '/team-onboarding', '/code-review low', '/review low'];
+    await each(typed, async (text) => {
+      await expect(send('command-refused', text), text).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS, message: expect.stringContaining(text.split(' ')[0]!) });
+      const from = api.calls.length;
+      const session = withoutHook(`typed-${typed.indexOf(text)}`, START);
+      for (const message of ['Hello', text, 'Hello again']) await session.say(message);
+      session.close();
+      const own = api.calls.slice(from).filter((c) => c.conversation && c.headers['x-claude-code-session-id'] === session.sdkSession());
+      if (ranWith(own).join() === UNCHANGED.join()) unchanged.push(text);
+    });
+    expect(unchanged).toEqual(['/fast on']);
+  });
+
+  it('/heapdump, which writes the credentials to a file, never gets past the runner', async () => {
+    await startSession('command-leak', START);
+    for (const name of LEAKS) await expect(send('command-leak', `/${name}`), name).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS, message: expect.stringContaining('the credentials') });
+    await send('command-leak', 'Hello');
+    await isOver('command-leak', 1);
   });
 });
 
@@ -2306,6 +2510,14 @@ describe('the Planner: structured output', { timeout: 3 * SLOW }, () => {
       { id, subtype: 'error_during_execution', reason: 'error', error: `Claude Code returned an error result: No conversation found with session ID: ${sdkSessionId}` },
     ]);
   });
+});
+
+/** What Claude Code sent in this whole file: by the tools the gateway tells the conversation from what is asked beside it. */
+it('the gateway reads from the bytes of a request whether it has tools', () => {
+  const calls = api.calls.filter((c) => c.path === '/v1/messages' && c.body !== null);
+  const conversations = calls.filter((c) => c.conversation);
+  expect(calls.filter((c) => c.conversation !== (c.body!.tools?.length ?? 0) > 0)).toEqual([]);
+  expect([conversations.length > 50, calls.length > conversations.length]).toEqual([true, true]);
 });
 
 /** The last test: what the runner said about every session of this file. */

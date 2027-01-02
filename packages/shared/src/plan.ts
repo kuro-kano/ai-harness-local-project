@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { canRunAs } from './agent.ts';
+import { commandRefusal, refusedCommand } from './commands.ts';
 import { AgentRole, Effort } from './enums.ts';
 
 /**
@@ -119,6 +120,11 @@ export function validatePlan(plan: Plan, ctx: PlanValidationContext): string[] {
     const problem = planModelProblem(model, ctx);
     if (problem) errors.push(`${name}: model "${model}" ${problem}`);
   };
+  // It is the first thing that the session reads, so Claude Code would run it.
+  const checkText = (name: string, text: string) => {
+    const command = refusedCommand(text);
+    if (command) errors.push(commandRefusal(name, command));
+  };
 
   if ([...plan.title].length > PLAN_TITLE_MAX) {
     errors.push(`title is longer than ${PLAN_TITLE_MAX} characters`);
@@ -137,6 +143,7 @@ export function validatePlan(plan: Plan, ctx: PlanValidationContext): string[] {
   if (mainRole === undefined) errors.push(`main: agent "${plan.main.agent}" does not exist`);
   else if (!canRunAs(mainRole, 'main')) errors.push(`main: agent "${plan.main.agent}" cannot run as main`);
   checkModel('main', plan.main.model);
+  checkText('main: the prompt', plan.main.prompt);
   if (!(plan.main.budget_usd > 0)) errors.push('main: budget_usd must be greater than 0');
 
   const keys = new Set<string>();
@@ -148,6 +155,7 @@ export function validatePlan(plan: Plan, ctx: PlanValidationContext): string[] {
     if (role === undefined) errors.push(`${w.key}: agent "${w.agent}" does not exist`);
     else if (!canRunAs(role, 'worker')) errors.push(`${w.key}: agent "${w.agent}" cannot run as a worker`);
     checkModel(w.key, w.model);
+    checkText(`${w.key}: the brief`, w.brief);
     if (!(w.budget_usd > 0)) errors.push(`${w.key}: budget_usd must be greater than 0`);
   }
   for (const w of plan.workers) {

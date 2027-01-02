@@ -149,8 +149,15 @@ export class ModelCatalog {
   /** What a model runs with when this effort was chosen, so that none that it does not support reaches the SDK (decision 24). */
   effort(id: string, wanted: Effort): Effort | null {
     if (providerOf(id) === 'ollama') return null;
-    const row = this.#row(id) ?? this.#claude().find((r) => r.model === id);
-    return nearestEffort(row?.effortsJson ?? null, wanted);
+    return nearestEffort(this.#known(id)?.effortsJson ?? null, wanted);
+  }
+
+  /**
+   * Whether auto-accept can run on it, which needs the auto mode of Claude Code (decision 9). One that nobody could
+   * check counts as having it: Claude Code then refuses it if need be (decision 15).
+   */
+  autoMode(id: string): boolean {
+    return providerOf(id) === 'anthropic' && (this.#known(id)?.autoMode ?? true);
   }
 
   /** Every ID a plan may name, families first. */
@@ -443,6 +450,8 @@ export class ModelCatalog {
 
   #uses = () => this.#sources?.used() ?? [];
   #row = (id: string) => this.#all().find((r) => r.id === id);
+  /** Also by the full ID of a family's newest version, which is what a session has. */
+  #known = (id: string) => this.#row(id) ?? this.#claude().find((r) => r.model === id);
   #rowsOf = (...sources: Row['source'][]) => this.#all().filter((r) => sources.includes(r.source));
   #claude = () => this.#rowsOf('claude');
 

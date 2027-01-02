@@ -12,6 +12,7 @@ import {
   SessionStatus,
   TaskStatus,
 } from './enums.ts';
+import { familyOf } from './models.ts';
 import { Plan, PlanValidationContext, Report, WorkerKey } from './plan.ts';
 import { PlannerError, PlannerState } from './planner.ts';
 import { WorkspaceScanResult } from './rpc/methods.ts';
@@ -382,6 +383,14 @@ export type ApprovePlanResponse = z.infer<typeof ApprovePlanResponse>;
 export const SetAutoAcceptRequest = z.strictObject({ enabled: z.boolean() });
 export type SetAutoAcceptRequest = z.infer<typeof SetAutoAcceptRequest>;
 
+/**
+ * PUT /api/sessions/:id/model: another Claude model for a session on one. During a turn it waits for the next, and
+ * the model that runs takes it back. 409 for Ollama on either side, and when Claude Code refuses.
+ */
+export const SetModelRequest = z.strictObject({ model: ModelId });
+export type SetModelRequest = z.infer<typeof SetModelRequest>;
+
+/** Not one that begins with a command that `refusedCommand` names: 400. */
 export const SendMessageRequest = z.strictObject({ text: MessageText });
 export type SendMessageRequest = z.infer<typeof SendMessageRequest>;
 
@@ -409,6 +418,8 @@ export const HARNESS_EVENT = {
   limited: 'harness.limited',
   /** Auto-accept was turned on or off. */
   autoAccept: 'harness.auto_accept',
+  /** The session runs on another model from here on. */
+  model: 'harness.model',
   /** A turn began without a snapshot of the workspace. */
   snapshotFailed: 'harness.snapshot_failed',
   /** In main's transcript: the task came to rest, and this text of main is the result of its round (DESIGN.md "ผลของงาน"). */
@@ -475,6 +486,18 @@ export type HarnessResultEvent = z.infer<typeof HarnessResultEvent>;
 export const HarnessAutoAcceptEvent = z.object({ enabled: z.boolean(), refused: z.string().nullable() });
 export type HarnessAutoAcceptEvent = z.infer<typeof HarnessAutoAcceptEvent>;
 
+/**
+ * The user's switch to another model, once it has taken effect (DESIGN.md "เลือก model ได้อิสระ", decision 57). Full
+ * IDs. The effort is null for a model without one. `autoAcceptOff`: the switch also turned auto-accept off, and why.
+ */
+export const HarnessModelEvent = z.object({
+  from: z.string(),
+  to: z.string(),
+  effort: z.object({ from: Effort.nullable(), to: Effort.nullable() }),
+  autoAcceptOff: z.enum(['no_auto_mode']).nullable(),
+});
+export type HarnessModelEvent = z.infer<typeof HarnessModelEvent>;
+
 /** Why there is no snapshot: it took too long, or `message` says what went wrong. */
 export const HarnessSnapshotFailedEvent = z.object({ reason: z.enum(['timeout', 'failed']), message: z.string() });
 export type HarnessSnapshotFailedEvent = z.infer<typeof HarnessSnapshotFailedEvent>;
@@ -489,6 +512,15 @@ export const SessionLimit = z.object({
   extraUsage: z.boolean(),
 });
 export type SessionLimit = z.infer<typeof SessionLimit>;
+
+/** The windows that count one family of models only. Every other one is the plan's, for all models. */
+const LIMIT_FAMILY: Partial<Record<PlanLimitWindow, string>> = { seven_day_opus: 'opus', seven_day_sonnet: 'sonnet', fable_share: 'fable' };
+
+/** Whether a limit stops this model too: it is one of the whole plan, or of the model's own family. A window that nobody knows counts as the plan's. */
+export function limitStops({ window }: Pick<SessionLimit, 'window'>, model: string): boolean {
+  const family = window && LIMIT_FAMILY[window];
+  return !family || family === familyOf(model);
+}
 
 export const SessionErrorCode = z.enum([
   /** The runner refused or failed to open the session. */
@@ -506,6 +538,8 @@ export const SessionErrorCode = z.enum([
   'turn_unclear',
   /** It runs on Fable, whose switch is off, so app did not start its next turn. */
   'fable_off',
+  /** Claude Code did not take the model that the user had picked for this turn, so the turn did not start. */
+  'model_refused',
 ]);
 export type SessionErrorCode = z.infer<typeof SessionErrorCode>;
 export const SessionError = z.object({ code: SessionErrorCode, message: z.string() });
@@ -567,8 +601,16 @@ export const SessionDto = z.object({
   key: z.string().nullable(),
   agent: z.string(),
   provider: Provider,
+  /** The model that runs, or ran last: usage and limits go by it. */
   model: z.string(),
+  /** What the user picked during a turn: the next one begins on it, whoever begins that. */
+  nextModel: z.string().nullable(),
   effort: z.string().nullable(),
+  /**
+   * How many tokens another model would have to read again: what the last request held. Null when nobody knows:
+   * before the first request, and from a compaction or `/clear` to the next one.
+   */
+  contextTokens: z.number().int().nonnegative().nullable(),
   status: SessionStatus,
   /** The user lets Claude Code decide on tool calls instead of being asked. Never for Ollama. */
   autoAccept: z.boolean(),

@@ -18,7 +18,7 @@ export type HandlerDeps = {
   checkLimits: (request: Parameters<typeof checkLimits>[1]) => ReturnType<typeof checkLimits>;
   listModels: () => ReturnType<typeof listModels>;
   checkModel: (request: Parameters<typeof checkModel>[1]) => ReturnType<typeof checkModel>;
-  sessions: Pick<SessionService, 'start' | 'send' | 'interrupt' | 'close' | 'setPermissionMode'>;
+  sessions: Pick<SessionService, 'start' | 'send' | 'interrupt' | 'close' | 'setPermissionMode' | 'setModel'>;
   snapshots: Pick<SnapshotService, 'take' | 'list' | 'compare' | 'restore'>;
 };
 
@@ -55,4 +55,8 @@ export function registerHandlers(peer: RunnerPeer, deps: HandlerDeps): void {
   });
   peer.handle('session.readToolResult', ({ id, path }) => readToolResult(deps.config.claudeConfigDir, id, path));
   peer.handle('session.setPermissionMode', async ({ id, mode }) => ({ mode: await deps.sessions.setPermissionMode(id, mode) }));
+  peer.handle('session.setModel', async ({ id, model }) => {
+    await deps.sessions.setModel(id, model);
+    return OK;
+  });
 }

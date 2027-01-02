@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, lte, sql } from 'drizzle-orm';
-import { HARNESS_EVENT, PlannerError, SessionError, SessionLimit, plannerStateOf, validatePlan } from '@harness/shared';
+import { HARNESS_EVENT, PlannerError, SessionError, SessionLimit, plannerStateOf, promptTokens, validatePlan } from '@harness/shared';
 import type { LastDraft, PlanValidationContext, PlanVersionDto, PlannerDto, PlannerStatus, SessionDto, SessionNode, TaskDetail, TaskLine, TaskListItem, TaskStatus } from '@harness/shared';
 import type { AgentsService } from '../agents/service.ts';
 import type { Db } from '../db/client.ts';
@@ -15,7 +15,7 @@ import type { SettingsService } from './settings.ts';
 export type TasksServiceDeps = {
   db: Db;
   approvals: Pick<ApprovalsService, 'pendingForTask'>;
-  events: Pick<SessionEventsService, 'last'>;
+  events: Pick<SessionEventsService, 'last' | 'shortenedSince'>;
   agents: Pick<AgentsService, 'ready'>;
   models: Pick<ModelCatalog, 'effort' | 'ids' | 'problems' | 'resolve'>;
   settings: Pick<SettingsService, 'get'>;
@@ -113,7 +113,9 @@ export class TasksService {
       agent: s.agent,
       provider: s.provider,
       model: s.model,
+      nextModel: s.nextModel,
       effort: s.effort,
+      contextTokens: this.#contextTokens(s.id),
       status: s.status,
       autoAccept: s.autoAccept,
       permissionMode: s.configJson ? sessionMode(s.configJson, s.autoAccept) : null,
@@ -174,6 +176,15 @@ export class TasksService {
       planValidation,
       costUsd: total?.cost ?? 0,
     };
+  }
+
+  /**
+   * What the last request of a session held, from the ledger (DESIGN.md "เลือก model ได้อิสระ", decision 56). Nobody
+   * knows it from a compaction to the next request: what Claude Code says it kept counts only the messages.
+   */
+  #contextTokens(sessionId: string): number | null {
+    const last = this.#db.select().from(usage).where(and(eq(usage.sessionId, sessionId), eq(usage.kind, 'session'))).orderBy(desc(usage.id)).limit(1).get();
+    return last && !this.#deps.events.shortenedSince(sessionId, last.createdAt) ? promptTokens(last) : null;
   }
 
   /** What a version's draft cost and took: the Planner's usage rows from the version before it to it. */

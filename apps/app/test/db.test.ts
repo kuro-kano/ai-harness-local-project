@@ -14,7 +14,7 @@ import { silentLogger, tempDir } from './helpers.ts';
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** Entries in drizzle/meta/_journal.json. */
-const MIGRATIONS = 11;
+const MIGRATIONS = 12;
 
 const TABLES = [
   'approvals',
@@ -237,6 +237,27 @@ describe('database', () => {
     const { db, sqlite } = openDatabase(file);
     cleanups.push(() => sqlite.close());
     expect(db.select().from(restores).all()).toMatchObject([{ id: 1, filesJson: [], savedAs: null, restoredTo: null }]);
+  });
+
+  it('migrates a database from before a session could change its model: none waits for another one', () => {
+    const { dir, cleanup } = tempDir();
+    cleanups.push(cleanup);
+    const file = path.join(dir, 'harness.db');
+    const old = new Database(file);
+    const journal = JSON.parse(readFileSync(path.join(MIGRATIONS_DIR, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string; when: number }[] };
+    old.exec('create table __drizzle_migrations (id integer primary key, hash text not null, created_at numeric)');
+    for (const entry of journal.entries.slice(0, 11)) {
+      old.exec(readFileSync(path.join(MIGRATIONS_DIR, `${entry.tag}.sql`), 'utf8'));
+      old.prepare('insert into __drizzle_migrations (hash, created_at) values (?, ?)').run(entry.tag, entry.when);
+    }
+    old.exec("insert into workspaces (id, name) values ('w', 'shop')");
+    old.exec("insert into tasks (id, title, request, workspace_id, status, budget_cap_usd, planner_effort) values ('t1', 'Fix', 'Fix it', 'w', 'idle', 5, 'xhigh')");
+    old.exec("insert into sessions (id, task_id, role, key, agent, provider, model, status, budget_usd) values ('s1', 't1', 'main', 'main', 'coder', 'anthropic', 'claude-sonnet-5-5', 'idle', 1)");
+    old.close();
+
+    const { db, sqlite } = openDatabase(file);
+    cleanups.push(() => sqlite.close());
+    expect(db.select().from(sessions).all()).toMatchObject([{ id: 's1', model: 'claude-sonnet-5-5', nextModel: null }]);
   });
 
   it('seeds every default setting once and never overwrites', () => {

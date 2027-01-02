@@ -13,7 +13,7 @@ import { callUpstream, clientHeaders, ollamaDispatcher, upstreamHeaders, upstrea
 import { MOCK_USAGE, formatSse, mockMessage, mockStreamEvents } from './mock-provider.ts';
 import { extractToken, findCallerByToken } from './session-auth.ts';
 import type { GatewayCaller } from './session-auth.ts';
-import { createUsageMeter, meterBody } from './usage.ts';
+import { createUsageMeter, isConversation, meterBody } from './usage.ts';
 import type { MeteredUsage } from './usage.ts';
 
 /** What the mock provider needs from a request. Real providers validate their own. */
@@ -199,7 +199,7 @@ export async function gatewayRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
         ctx.usage.record({
           taskId: session.taskId,
           sessionId: session.sessionId,
-          kind: session.sessionId ? 'session' : 'planner',
+          kind: session.sessionId ? (isConversation(rawBody(request)) ? 'session' : 'helper') : 'planner',
           source: 'gateway',
           provider: session.provider,
           // Ollama names its model without the "ollama:" prefix of models.yaml.

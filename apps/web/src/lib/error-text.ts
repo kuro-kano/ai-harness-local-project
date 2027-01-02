@@ -32,6 +32,7 @@ const TEXT: Record<string, string> = {
   planner_skipped: 'งานนี้ข้าม Planner',
   auto_accept_unavailable: 'session ที่ใช้ Ollama เปิดอนุมัติอัตโนมัติไม่ได้ เพราะตัวตรวจคำสั่งมีเฉพาะ model ของ Claude',
   auto_accept_refused: 'Claude Code เปิดอนุมัติอัตโนมัติให้ model นี้ไม่ได้ session ยังถามคุณเหมือนเดิม',
+  auto_accept_no_mode: 'model นี้ไม่มีตัวตรวจคำสั่งที่อนุมัติอัตโนมัติต้องใช้ session ยังถามคุณเหมือนเดิม',
   fable_off: 'Fable ปิดอยู่ เพราะอาจใช้ paid credit เปิด "plan ของฉันรวม Fable" ใน Settings ก่อน',
   fable_used_up: 'ใช้ส่วนของ Fable ใน plan หมดแล้ว ข้อความถัดไปอาจเสียเงิน รอ limit รีเซ็ตแล้วลองใหม่',
   model_unavailable: 'model ที่เลือกใช้ไม่ได้ เพราะไม่อยู่ในรายการหรือ login ของคุณไม่มี เลือก model อื่น',
@@ -40,6 +41,9 @@ const TEXT: Record<string, string> = {
   model_not_found: 'login ของคุณไม่มี model นี้ ตรวจ ID แล้วลองใหม่',
   invalid_model: 'ID ของ model Claude ขึ้นต้นด้วย claude- และมีแค่ตัวพิมพ์เล็ก ตัวเลข จุด และขีด',
   model_check_failed: 'ตรวจ ID นี้ไม่ได้ตอนนี้ จึงยังไม่เพิ่ม ลองใหม่อีกครั้ง',
+  model_switch_unavailable: 'session เปลี่ยนได้เฉพาะจาก model ของ Claude ไป model ของ Claude ถ้าจะใช้ model ใน Ollama ให้เริ่ม session ใหม่',
+  model_refused: 'Claude Code ไม่รับ model ที่เลือกไว้ session ยังอยู่บน model เดิม ลองใหม่อีกครั้ง หรือเลือก model อื่น',
+  command_refused: 'ข้อความนี้ขึ้นต้นด้วยคำสั่งของ Claude Code ที่เปลี่ยน model, effort, ความเร็ว หรือค่าใช้จ่ายได้ หรือเขียน token ของคุณลงไฟล์ Harness จึงไม่ส่งให้ ถ้าไม่ได้ตั้งใจให้เป็นคำสั่ง ให้ขึ้นต้นด้วยคำอื่น',
   model_not_added: 'ลบได้เฉพาะ ID ที่คุณเพิ่มเอง',
   model_not_listed: 'model นี้ไม่อยู่ในรายการแล้ว กดรีเฟรชรายการแล้วดูอีกครั้ง',
   no_main_agent: 'ตอนนี้ไม่มี agent ที่เริ่มเป็น main ได้ Planner จึงทำแผนไม่ได้ แก้ตามรายการนี้แล้วลองใหม่',
@@ -65,6 +69,7 @@ export const SESSION_ERROR_TEXT: Record<SessionErrorCode, { title: string; help:
   session_crashed: { title: 'หยุดกลางทาง', help: 'Claude Code ปิดตัวกลาง turn ลองต่อเพื่อเริ่มใหม่จาก transcript' },
   turn_unclear: { title: 'ไม่รู้ว่า turn จบหรือยัง', help: 'Claude Code ไม่บอกว่าจบ turn แล้ว session นี้จึงยังกันไม่ให้ session อื่นแก้ไฟล์ใน workspace กดหยุดเพื่อปล่อย แล้วค่อยลองต่อ' },
   fable_off: { title: 'ไม่เริ่ม turn ใหม่ เพราะ Fable ปิดอยู่', help: 'เปิด "plan ของฉันรวม Fable" ใน Settings แล้วลองต่อ' },
+  model_refused: { title: 'เปลี่ยน model ไม่สำเร็จ', help: 'Claude Code ไม่รับ model ที่คุณเลือกไว้ turn ใหม่จึงยังไม่เริ่ม งานที่ทำแล้วยังอยู่ครบ ลองต่ออีกครั้ง หรือเลือก model อื่น' },
 };
 
 /**

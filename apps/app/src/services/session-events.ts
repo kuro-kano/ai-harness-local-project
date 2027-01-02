@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, max, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, max, sql } from 'drizzle-orm';
 import { HARNESS_EVENT } from '@harness/shared';
 import type { SessionEventDto, SessionEventsResponse } from '@harness/shared';
 import type { Db } from '../db/client.ts';
@@ -89,6 +89,28 @@ export class SessionEventsService {
       .get();
     const text = (row?.payload as { message: { content: { text?: unknown }[] } } | undefined)?.message.content[0]?.text;
     return typeof text === 'string' ? text : null;
+  }
+
+  /**
+   * Whether the conversation was compacted or cleared at that time or later: what its last request held before says
+   * nothing about the next one.
+   */
+  shortenedSince(sessionId: string, at: number): boolean {
+    const row = this.#db
+      .select({ seq: events.seq })
+      .from(events)
+      .where(
+        and(
+          eq(events.sessionId, sessionId),
+          // First: the time stands behind the payload, which can be large.
+          inArray(events.type, ['conversation_reset', 'system']),
+          sql`(${events.type} = 'conversation_reset' OR json_extract(${events.payloadJson}, '$.subtype') = 'compact_boundary')`,
+          gte(events.createdAt, at),
+        ),
+      )
+      .limit(1)
+      .get();
+    return row !== undefined;
   }
 
   /** The newest event of a type, or null. */

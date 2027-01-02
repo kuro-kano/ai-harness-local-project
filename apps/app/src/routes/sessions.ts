@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ApprovalDecision, CreateTaskRequest, SendMessageRequest, SessionEventsQuery, SetAutoAcceptRequest } from '@harness/shared';
+import { ApprovalDecision, CreateTaskRequest, SendMessageRequest, SessionEventsQuery, SetAutoAcceptRequest, SetModelRequest } from '@harness/shared';
 import type { ToolResultFile } from '@harness/shared';
 import type { AppContext } from '../context.ts';
 import { HttpError } from '../http-error.ts';
@@ -57,6 +57,10 @@ export async function sessionRoutes(app: FastifyInstance, { ctx }: { ctx: AppCon
   });
   app.put('/sessions/:id/auto-accept', async (request) => {
     await sessions.setAutoAccept(Params.parse(request.params).id, SetAutoAcceptRequest.parse(request.body).enabled);
+    return OK;
+  });
+  app.put('/sessions/:id/model', async (request) => {
+    await sessions.setModel(Params.parse(request.params).id, SetModelRequest.parse(request.body).model);
     return OK;
   });
   app.get('/sessions/:id/events', async (request) => {

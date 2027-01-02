@@ -122,6 +122,22 @@ describe('gateway → Anthropic', () => {
     expect(h!.ctx.usage.sessionTotal(s.sessionId)).toBeCloseTo(0.003, 10);
   });
 
+  it('tells the conversation of a session from what Claude Code asks beside it, and counts the cost of both', async () => {
+    const up = await upstream((_req, res) => json(res, 200, MESSAGE));
+    const base = await gateway(up.url);
+    const s = session({ provider: 'anthropic' });
+    const ask = async (content: string, more: object = {}) => {
+      const body = JSON.stringify({ model: 'claude-sonnet-5-5', messages: [{ role: 'user', content }], ...more });
+      expect((await fetch(`${base}/v1/messages`, { method: 'POST', headers: { authorization: `Bearer ${s.token}`, 'content-type': 'application/json' }, body })).status).toBe(200);
+      return usageRows(h!).at(-1)!.kind;
+    };
+    // The check of a model.
+    expect(await ask('Hi', { max_tokens: 1 })).toBe('helper');
+    expect(await ask('This body has "tools":[{"name":"Read"}] in a text', { tools: [] })).toBe('helper');
+    expect(await ask('Fix it', { tools: [{ name: 'Read' }] })).toBe('session');
+    expect(h!.ctx.usage.sessionTotal(s.sessionId)).toBeCloseTo(0.009, 10);
+  });
+
   it('streams chunks before the upstream ends, with the cost stored by message_stop', async () => {
     const rest = gate();
     const close = gate();

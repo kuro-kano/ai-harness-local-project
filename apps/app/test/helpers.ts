@@ -158,6 +158,8 @@ export type FakeRunnerOptions = {
   workspaceScan?: (name: string) => Partial<WorkspaceScanResult>;
   /** The mode Claude Code answers with; the one asked for without this. Throw to refuse it. */
   permissionMode?: (wanted: string, id: string) => string | null;
+  /** Runs before session.setModel is answered: Claude Code asks the API for the model. Throw to refuse it. */
+  setModel?: (model: string, id: string) => void | Promise<void>;
   /** Answers session.readToolResult; without this there is no such file. */
   toolResult?: (request: { id: string; path: string }) => ToolResultFile;
   /** Runs before snapshot.take is answered, and may give its id; throw to refuse it. */
@@ -178,6 +180,7 @@ export type SessionCall =
   | { method: 'session.start'; id: string; config: SessionConfig }
   | { method: 'session.send'; id: string; message: string; synthetic?: true }
   | { method: 'session.setPermissionMode'; id: string; mode: string }
+  | { method: 'session.setModel'; id: string; model: string }
   | { method: 'session.interrupt' | 'session.close'; id: string };
 
 export type FakeRunner = {
@@ -275,6 +278,11 @@ export async function connectRunner(h: Harness, options: FakeRunnerOptions = {})
         peer.handle('session.setPermissionMode', async ({ id, mode }) => {
           await take({ method: 'session.setPermissionMode', id, mode });
           return { mode: options.permissionMode ? options.permissionMode(mode, id) : mode };
+        });
+        peer.handle('session.setModel', async ({ id, model }) => {
+          const ok = await take({ method: 'session.setModel', id, model });
+          await options.setModel?.(model, id);
+          return ok;
         });
         peer.handle('session.readToolResult', (request) => {
           if (options.toolResult) return options.toolResult(request);

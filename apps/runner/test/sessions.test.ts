@@ -31,8 +31,8 @@ afterEach(() => {
 
 type Note = [method: string, params: Record<string, unknown>];
 
-function setup({ ignoreInputEnd, setMode, ...deps }: Parameters<typeof fakeQuery>[0] & Partial<SessionServiceDeps> = {}) {
-  const { query: fake, queries } = fakeQuery({ ignoreInputEnd, setMode });
+function setup({ ignoreInputEnd, setMode, setModel, ...deps }: Parameters<typeof fakeQuery>[0] & Partial<SessionServiceDeps> = {}) {
+  const { query: fake, queries } = fakeQuery({ ignoreInputEnd, setMode, setModel });
   const channel = new AppChannel({ log });
   const notes: Note[] = [];
   /** What app heard after each connect. */
@@ -187,6 +187,51 @@ describe('SessionService', () => {
     await expect(local.sessions.setPermissionMode('s1', 'auto')).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
     expect(local.queries.flatMap((q) => q.modes)).toEqual([]);
     expect(await local.sessions.setPermissionMode('s1', 'default')).toBe('default');
+  });
+
+  it('changes the model, and from then on goes by the new one', async () => {
+    const { sessions, queries, start } = setup();
+    // The one rule that the runner has about a model: no auto mode on Ollama.
+    await start({ model: 'ollama:qwen3', auth: 'gateway', env: { ANTHROPIC_BASE_URL: 'http://app:3001', ANTHROPIC_AUTH_TOKEN: 'hst_1' } });
+    await expect(sessions.setPermissionMode('s1', 'auto')).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+    await sessions.setModel('s1', 'claude-sonnet-5-5');
+    expect(queries[0]!.models).toEqual(['claude-sonnet-5-5']);
+    expect(await sessions.setPermissionMode('s1', 'auto')).toBe('auto');
+    expect(sessions.turns).toEqual({ inTurn: [], unclear: [] });
+  });
+
+  it('a model that Claude Code refuses leaves the session on the one it had; one that is not open or just ended has its own error', async () => {
+    const { sessions, start } = setup({
+      setModel: () => {
+        throw new Error("Model 'claude-x' not found");
+      },
+    });
+    await start({ model: 'ollama:qwen3', auth: 'gateway', env: { ANTHROPIC_BASE_URL: 'http://app:3001', ANTHROPIC_AUTH_TOKEN: 'hst_1' } });
+    await expect(sessions.setModel('s1', 'claude-x')).rejects.toMatchObject({ code: RPC_ERROR.MODEL_REFUSED, message: "Model 'claude-x' not found" });
+    await expect(sessions.setPermissionMode('s1', 'auto')).rejects.toMatchObject({ code: RPC_ERROR.INVALID_PARAMS });
+    await expect(sessions.setModel('other', 'claude-x')).rejects.toMatchObject(notLive);
+
+    const ending = setup({
+      setModel: (_model, fake) => {
+        fake.exit();
+        void ending.sessions.close('s1');
+        throw new Error('Query closed before response received');
+      },
+    });
+    await ending.start();
+    await expect(ending.sessions.setModel('s1', 'claude-x')).rejects.toMatchObject(notLive);
+  });
+
+  it('never passes on a command that changes the model or writes credentials to a file, whoever sent it, and the next message goes out', async () => {
+    const { sessions, queries, start } = setup();
+    await start();
+    expect(() => sessions.send('s1', '/model haiku', false, ['1'])).toThrow(expect.objectContaining({ code: RPC_ERROR.INVALID_PARAMS, message: expect.stringContaining('begins with /model') }));
+    for (const text of ['/code-review max src', '/heapdump']) expect(() => sessions.send('s1', text, true, ['2']), text).toThrow(expect.objectContaining({ code: RPC_ERROR.INVALID_PARAMS }));
+    expect(sessions.turns.inTurn).toEqual([]);
+    // Not taken, so the same message in other words is no repeat.
+    expect(sessions.send('s1', 'What does /model haiku do?', false, ['1'])).toEqual({});
+    await until(() => queries[0]!.received.length === 1);
+    expect(queries[0]!.received).toEqual(['What does /model haiku do?']);
   });
 
   it('closes on request, then allows a resume', async () => {

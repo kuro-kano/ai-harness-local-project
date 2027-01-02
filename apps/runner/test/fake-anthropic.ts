@@ -8,6 +8,7 @@ import { connect } from 'node:net';
 import type { AddressInfo, Server } from 'node:net';
 import path from 'node:path';
 import { NO_RETRY } from '../../app/src/gateway/errors.ts';
+import { isConversation } from '../../app/src/gateway/usage.ts';
 
 type Block = Record<string, unknown> & { type: string };
 export type ApiMessage = { role: string; content: string | Block[] };
@@ -18,6 +19,8 @@ export type ApiCall = {
   method: string;
   path: string;
   headers: IncomingHttpHeaders;
+  /** What the gateway would make of its bytes. */
+  conversation: boolean;
   body: {
     messages?: ApiMessage[];
     tools?: ApiTool[];
@@ -62,7 +65,8 @@ export async function fakeAnthropic(dir: string) {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
-      const text = Buffer.concat(chunks).toString('utf8');
+      const bytes = Buffer.concat(chunks);
+      const text = bytes.toString('utf8');
       let body: ApiCall['body'] = null;
       try {
         body = JSON.parse(text) as ApiCall['body'];
@@ -70,7 +74,7 @@ export async function fakeAnthropic(dir: string) {
         // Not JSON: recorded without a body.
       }
       const path = (req.url ?? '').split('?', 1)[0]!;
-      calls.push({ via, method: req.method ?? '', path, headers: req.headers, body });
+      calls.push({ via, method: req.method ?? '', path, headers: req.headers, conversation: isConversation(bytes), body });
       if (via === 'anthropic' && path === '/v1/messages') {
         for (const [name, value] of Object.entries(plan.headers)) res.setHeader(name, value);
         if (plan.refuse) return sendJson(res, 429, { type: 'error', error: { type: 'rate_limit_error', message: 'Over the limit' } });
